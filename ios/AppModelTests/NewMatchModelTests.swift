@@ -67,7 +67,6 @@ import XCTest
         let model = makeModel()
         fill(model)
         model.draft.team2.color = "#16a34a"
-        model.draft.recordIn4K = true
         let sessionValue = await model.start(recordOnly: true)
         let session = try XCTUnwrap(sessionValue)
         XCTAssertTrue(session.recordOnly)
@@ -79,7 +78,6 @@ import XCTest
         XCTAssertEqual(next.draft.team1.name, "Cascade 14 Black")
         XCTAssertEqual(next.draft.team2.name, "Summit 14 Red", "the last opponent is remembered")
         XCTAssertEqual(next.draft.team2.color, "#16a34a")
-        XCTAssertTrue(next.draft.recordIn4K)
     }
 
     func testAnotherTeamReplacesTeam1() async {

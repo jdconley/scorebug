@@ -64,11 +64,11 @@ final class StoreMediaTests: XCTestCase {
         team2.tap(); team2.typeText("Mustangs 14 Red\n")
         shot(app, "new-match")
         app.swipeUp()
-        let goLive = app.buttons["newMatch.goLive"]
-        XCTAssertTrue(goLive.waitForExistence(timeout: 5) && goLive.isEnabled, "Go Live needs the team's channel")
         XCUIDevice.shared.orientation = .landscapeLeft
-        goLive.tap()
-        XCTAssertTrue(app.buttons["live.watchLink"].waitForExistence(timeout: 40))
+        openCamera(app)
+        shot(app, "camera")
+        app.buttons["live.shutter"].tap()
+        XCTAssertTrue(app.staticTexts["live.livePill"].waitForExistence(timeout: 40), "the stream should be live")
 
         // Play a set: 25-21, then the second set to 18-15.
         let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
@@ -79,7 +79,8 @@ final class StoreMediaTests: XCTestCase {
         Thread.sleep(forTimeInterval: 4)
         shot(app, "live")
 
-        app.buttons["live.invite"].tap()
+        app.buttons["live.menu"].tap()
+        app.buttons["Invite scorer"].tap()
         Thread.sleep(forTimeInterval: 2)
         shot(app, "invite-scorer")
         app.buttons["Done"].firstMatch.tap()
@@ -119,10 +120,10 @@ final class StoreMediaTests: XCTestCase {
         team2.tap(); team2.typeText("Mustangs 14 Red\n")
         app.swipeUp()
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.buttons["newMatch.goLive"].tap()
-        XCTAssertTrue(app.buttons["live.watchLink"].waitForExistence(timeout: 40))
+        openCamera(app)
+        app.buttons["live.shutter"].tap()
         let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
-        XCTAssertTrue(app.staticTexts["LIVE"].waitForExistence(timeout: 30), "the stream should be live")
+        XCTAssertTrue(app.staticTexts["live.livePill"].waitForExistence(timeout: 40), "the stream should be live")
         // Quickly to 21-19, then the end of the set at a watchable pace.
         try rally(app, left: 21, right: 19, leftButton: left, rightButton: right)
         Thread.sleep(forTimeInterval: 2)
@@ -138,7 +139,8 @@ final class StoreMediaTests: XCTestCase {
         let swap = app.buttons["swap.yes"]
         if swap.waitForExistence(timeout: 4) { Thread.sleep(forTimeInterval: 1.5); swap.tap() }
         Thread.sleep(forTimeInterval: 2.5)
-        app.buttons["live.invite"].tap()
+        app.buttons["live.menu"].tap()
+        app.buttons["Invite scorer"].tap()
         Thread.sleep(forTimeInterval: 4)
         app.buttons["Done"].firstMatch.tap()
         Thread.sleep(forTimeInterval: 2)
@@ -195,6 +197,17 @@ final class StoreMediaTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// From the New match sheet to the camera, past the first-time tutorial.
+    private func openCamera(_ app: XCUIApplication) {
+        let start = app.buttons["newMatch.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5) && start.isEnabled)
+        start.tap()
+        let tutorial = app.buttons["live.tutorial"]
+        XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
+        tutorial.tap()
+        Thread.sleep(forTimeInterval: 1)
+    }
 
     /// Alternates points so the score reads naturally, confirming each set's end.
     private func rally(_ app: XCUIApplication, left: Int, right: Int, leftButton: XCUIElement, rightButton: XCUIElement) throws {

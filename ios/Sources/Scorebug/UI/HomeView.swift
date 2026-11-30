@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @ObservedObject var app: AppModel
     @ObservedObject var film: FilmModel
+    let camera: CameraModel
     @StateObject private var home = HomeModel()
     @State private var newMatchTeam: TeamMembership?
     @State private var joining = false
@@ -74,7 +75,7 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $joining) { JoinSheet(app: app) }
-        .sheet(isPresented: $settings) { SettingsSheet(app: app) }
+        .sheet(isPresented: $settings) { SettingsSheet(app: app, camera: camera) }
         .sheet(isPresented: $creatingTeam) {
             CreateTeamSheet(home: home, app: app) { id in path.append(Destination.team(id)) }
                 .presentationDetents([.medium])
@@ -327,6 +328,7 @@ struct LastMatchCard: View {
 
 struct SettingsSheet: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var camera: CameraModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmSignOut = false
     @State private var confirmDelete = false
@@ -339,6 +341,12 @@ struct SettingsSheet: View {
                 Section("Account") {
                     LabeledContent("Name", value: app.account?.person.name ?? "—")
                     LabeledContent("Email", value: app.account?.person.email ?? "—")
+                }
+                Section {
+                    NavigationLink { CameraSettingsView(camera: camera) } label: {
+                        LabeledContent("Camera", value: camera.settings.label)
+                    }
+                    .accessibilityIdentifier("settings.camera")
                 }
                 Section {
                     Button("Sign out", role: .destructive) { confirmSignOut = true }

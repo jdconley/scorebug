@@ -192,8 +192,10 @@ import ScorebugCore
         draining = true; sending = true
         onChange()
         defer { draining = false; sending = false; onChange() }
+        var resends = 0
         while !queue.isEmpty {
             let operation = queue.removeFirst()
+            let before = snapshot
             do {
                 var state: MatchCoordinatorState
                 do {
@@ -207,10 +209,20 @@ import ScorebugCore
                 }
                 apply(state)
                 if let outcome = state.outcome, !outcome.accepted {
+                    // Going live moves the match's revision without touching the score. The server
+                    // refused this change outright, so sending it again can't count twice.
+                    if outcome.error == "revision_conflict", resends < 3, let before, let now = snapshot,
+                       now.score == before.score, now.completedSets == before.completedSets,
+                       now.scorer == before.scorer, now.status == before.status {
+                        resends += 1
+                        queue.insert(operation, at: 0)
+                        continue
+                    }
                     queue.removeAll()
                     rejected(outcome.error)
                 } else {
                     problem = nil
+                    resends = 0
                 }
             } catch {
                 queue.removeAll()

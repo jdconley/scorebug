@@ -2,8 +2,17 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+/// Turns a point on the screen into a point of the sensor picture.
+@MainActor final class PreviewHandle: ObservableObject {
+    fileprivate weak var layer: AVCaptureVideoPreviewLayer?
+    func devicePoint(_ point: CGPoint) -> CGPoint {
+        layer?.captureDevicePointConverted(fromLayerPoint: point) ?? CGPoint(x: 0.5, y: 0.5)
+    }
+}
+
 struct CameraPreviewView: UIViewRepresentable {
     let session: AVCaptureSession
+    let handle: PreviewHandle
     /// Called with 0 (landscape right) or 180 (landscape left) as the screen turns, for the recording.
     var onLandscapeRotation: ((CGFloat) -> Void)?
 
@@ -12,6 +21,7 @@ struct CameraPreviewView: UIViewRepresentable {
         v.previewLayer.session = session
         v.previewLayer.videoGravity = .resizeAspectFill
         v.onLandscapeRotation = onLandscapeRotation
+        handle.layer = v.previewLayer
         return v
     }
 

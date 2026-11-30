@@ -22,6 +22,8 @@ public final class IOSCamera: Sendable {
               await AVCaptureDevice.requestAccess(for: .audio) else { throw CameraCaptureError.permissionDenied }
         return try await core.run { try $0.open(format: format, stabilization: stabilization, zoom: zoom) }
     }
+    /// What the cameras can do, without opening them.
+    public func capabilities() async -> CameraCapabilities? { try? await core.run { try $0.capabilities() } }
     /// Changes the picture before a recording. Refused while one is running.
     public func configure(format: CameraFormat, stabilization: Bool) async throws {
         try await core.run { try $0.configure(format: format, stabilization: stabilization) }
@@ -121,9 +123,7 @@ fileprivate final class CameraCore: NSObject, @unchecked Sendable,
         session.automaticallyConfiguresApplicationAudioSession = false
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         session.sessionPreset = .inputPriority
-        // The most lenses behind one zoom: the system switches between them.
-        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
-        guard let camera = types.lazy.compactMap({ AVCaptureDevice.default($0, for: .video, position: .back) }).first,
+        guard let camera = Self.backCamera(),
               let microphone = AVCaptureDevice.default(for: .audio) else { throw CameraCaptureError.unavailableDevice }
         let cameraInput = try AVCaptureDeviceInput(device: camera)
         let microphoneInput = try AVCaptureDeviceInput(device: microphone)
@@ -150,6 +150,12 @@ fileprivate final class CameraCore: NSObject, @unchecked Sendable,
             self?.gate.withLock { self?.diagnostics.cameraPressureLevel = name }
         }
         installObservers()
+    }
+
+    /// The most lenses behind one zoom: the system switches between them.
+    private static func backCamera() -> AVCaptureDevice? {
+        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
+        return types.lazy.compactMap { AVCaptureDevice.default($0, for: .video, position: .back) }.first
     }
 
     func configure(format wanted: CameraFormat, stabilization: Bool) throws {
@@ -200,8 +206,8 @@ fileprivate final class CameraCore: NSObject, @unchecked Sendable,
         return first.doubleValue
     }
 
-    private func capabilities() throws -> CameraCapabilities {
-        guard let camera else { throw CameraCaptureError.invalidState }
+    func capabilities() throws -> CameraCapabilities {
+        guard let camera = camera ?? Self.backCamera() else { throw CameraCaptureError.unavailableDevice }
         let wide = wideFactor(camera)
         // Past this the picture is mostly upscaling.
         let maximum = min(Double(camera.maxAvailableVideoZoomFactor) / wide, 15)
@@ -211,7 +217,7 @@ fileprivate final class CameraCore: NSObject, @unchecked Sendable,
             lenses: CameraCapabilities.lenses(switchOvers: camera.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue), wide: wide,
                                               hasUltraWide: wide > 1, maximum: maximum),
             zoomRange: minimum...max(minimum, maximum),
-            stabilization: video.connection(with: .video)?.isVideoStabilizationSupported ?? false,
+            stabilization: camera.formats.contains { $0.isVideoStabilizationModeSupported(.standard) },
             exposureBias: max(camera.minExposureTargetBias, -3)...min(camera.maxExposureTargetBias, 3))
     }
 
