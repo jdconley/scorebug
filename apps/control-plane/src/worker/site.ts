@@ -232,8 +232,8 @@ const home = (c: Context<AppEnv>) =>
           <div>
             <h3>Film on your iPhone</h3>
             <p>
-              Set the phone on a tripod courtside, name the teams and tap Go Live. Every match is
-              also recorded on the phone, in 1080p or 4K.
+              Set the phone on a tripod courtside, name the teams and press the shutter. Use any
+              lens or zoom, in 1080p or 4K. Every match is also recorded on the phone.
             </p>
             <div class="shot">
               ${picture('app-live', 'Scorebug filming a match: live, with the score at the top', 640, 294)}

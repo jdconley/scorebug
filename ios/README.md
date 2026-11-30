@@ -41,18 +41,21 @@ scoring screens use Team 1, Team 2 and the team names.
    joins. The Worker serves the `apple-app-site-association` file for these universal links.
 5. **New match.** Team 1 starts as your team. Set each team's name, short name (up to 8 characters,
    filled in from the name) and color, the format (best of 3 or best of 5), the scorebug style on the
-   stream (Bar, Lower third or Set card), **Stream to** (the team's channel or Record only) and
-   **Record in 4K**. The sheet remembers the last opponent. **Go live** starts recording and the
-   stream together. **Record only, don't stream** records without a stream. Go live is off, with the
-   reason, when the team has no channel or the channel needs attention.
-6. **Live (landscape).** The phone records 1080p, or 4K when Record in 4K is on. When live, it also
-   publishes SRT to the match's own Cloudflare Stream input; the server burns in the score and sends
-   it to YouTube. Tap the left or right half of the picture to give the team on that side a point.
-   **Undo**, **Swap sides**, **Invite scorer** (a QR code, a six-character code and a share link),
-   **Watch link** (the match's YouTube link) and **End**, which saves the video at once and closes
-   the match and its stream in the background. The status line reads like
-   `REC 1080p · 720p out · good`. A stream problem shows as a banner, sometimes with **Go live
-   again**. The recording never stops because of the stream.
+   stream (Bar, Lower third or Set card) and **Stream to** (the team's channel or Record only). The
+   sheet remembers the last opponent. Streaming is off, with the reason, when the team has no channel
+   or the channel needs attention. **Open camera** creates the match; nothing records yet.
+6. **Live (landscape).** Opens on the camera preview. The lens buttons (or a pinch, or a drag on
+   them) zoom across the back cameras, before and during filming. Tap to focus, hold to lock, drag
+   up or down for exposure. The format chip (`1080p · 30`) sets resolution, frame rate (24 to 120,
+   as the phone allows), stabilization and a grid; it's fixed while filming. The shutter starts the
+   recording and, when streaming, the stream: SRT to the match's own Cloudflare Stream input, at 30
+   frames a second whatever is recorded; the server burns in the score and sends it to YouTube. Once
+   filming, tap the left or right half of the picture to give the team on that side a point; the
+   arrow undoes. **•••** has **Swap sides**, **Invite scorer** (a QR code, a six-character code and a
+   share link), **Share watch link** (the match's YouTube link) and **How it works**, the animation
+   shown the first time. The shutter again offers **End match** or **Stop recording** (the match stays
+   open). The video is saved at once; the match and its stream close in the background. A stream
+   problem shows as a banner, sometimes with **Go live again**, and never stops the recording.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
    **Undo last point**, or **Keep playing**. After a set ends: "Teams switching sides?" with **Yes,
    switch** or **Keep sides**.
@@ -63,7 +66,8 @@ scoring screens use Team 1, Team 2 and the team names.
 9. **Recordings.** Each recording with its teams and result, date, length, resolution and size.
    **Play** plays the saved fragments directly, in any orientation; **Save** (to Photos) and
    **Share** make an MP4 first. Recordings stay on the phone.
-10. **Settings.** Name and email, **Sign out**, and **Delete account**, which asks first, deletes
+10. **Settings.** Name and email, **Camera** (the format, stabilization, grid and the lens the camera
+    opens at), **Sign out**, and **Delete account**, which asks first, deletes
     the account on the server (`DELETE /v1/me`) and then signs out. Recordings stay on the phone.
 
 Debug builds can use another server: the **Server** button on the sign-in screen, Settings →
@@ -177,7 +181,8 @@ and upload them) lives in [`AppStore/`](AppStore/README.md).
 
 ## Needs a real device
 
-- Camera capture, the landscape preview and heat over a full match in 4K.
+- Camera capture, lens switching and zoom, every format, focus, the landscape preview, and heat over
+  a full match in 4K.
 - Universal links from Messages or Safari.
 - SRT streaming over a real network, and the stream banner on a weak network.
 - WatchConnectivity between a physical iPhone and Watch: taps score within a second, the haptic
