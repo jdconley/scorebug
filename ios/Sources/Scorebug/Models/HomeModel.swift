@@ -26,6 +26,7 @@ import ScorebugCore
     }
 
     func loadMatches(_ app: AppModel) async {
+        await app.closing?.value // or the match just ended would still show as open
         var found: [String: MatchSnapshot] = [:]
         var links: [String: MatchYouTube] = [:]
         var teamChannels: [String: TeamYouTube?] = [:]
@@ -59,6 +60,7 @@ import ScorebugCore
         guard !busy, let access = app.access(teamId: team.id) else { return nil }
         busy = true; error = nil
         defer { busy = false }
+        await app.closing?.value
         do {
             let client = clientFactory(app.server).team(team.id)
             let joined = try await client.join(gameId: snapshot.id, deviceId: access.deviceId, role: .score, token: access.token)

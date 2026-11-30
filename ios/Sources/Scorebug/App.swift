@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// Portrait everywhere except the live filming screen.
+    /// Portrait everywhere except the live filming screen and the video player.
     static var orientations: UIInterfaceOrientationMask = .portrait
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {

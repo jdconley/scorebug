@@ -21,18 +21,22 @@ import ScorebugCore
     private let preferences: AppPreferences
     private let clientFactory: AppModel.ClientFactory
     private let newID: () -> String
+    /// Waits for the last match to finish closing.
+    private let settled: () async -> Void
     /// Reused on retry so a lost reply can't create two matches.
     private var pendingCreationID: String?
 
     init(team: Team, isOwner: Bool = false, access: TeamAccess, preferences: AppPreferences,
          clientFactory: @escaping AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0) },
-         newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+         newID: @escaping () -> String = { UUID().uuidString.lowercased() },
+         settled: @escaping () async -> Void = {}) {
         self.team = team
         self.isOwner = isOwner
         self.access = access
         self.preferences = preferences
         self.clientFactory = clientFactory
         self.newID = newID
+        self.settled = settled
         var draft = preferences.lastDraft ?? NewMatchDraft()
         if draft.team1.trimmedName != team.name {
             // A different team than last time: Team 1 is this team, and the old Team 1 isn't its opponent.
@@ -86,6 +90,7 @@ import ScorebugCore
         }
         busy = true; error = nil; otherMatchOpen = false
         defer { busy = false }
+        await settled()
         let id = pendingCreationID ?? newID()
         pendingCreationID = id
         let token = access.token

@@ -6,7 +6,7 @@ import Foundation
 public struct ArchiveExportResult: Sendable, Equatable {
     public let url: URL
     public let videoFrames: Int64
-    public let audioSamples: Int64
+    public let audioPackets: Int64
     public let duration: Double
 }
 
@@ -20,8 +20,9 @@ public enum ArchiveExportError: Error, Equatable, Sendable {
     case posix(operation: String, code: Int32)
 }
 
-/// Remuxes a recovered part without reencoding, then decodes every output sample before
-/// publishing it. The original segment bundles are retained on every outcome.
+/// Remuxes a part without reencoding: every fragment's hash is checked as it's copied, and every
+/// output sample is read back (not decoded, which would take minutes for a match) before the MP4 is
+/// published. The original segment bundles are retained on every outcome.
 public actor ArchiveExporter {
     private let availableBytes: @Sendable (URL) -> Int64?
 
@@ -116,60 +117,45 @@ public actor ArchiveExporter {
             throw ArchiveExportError.invalidMedia("Expected one video track, one audio track, and a positive duration")
         }
         let reader = try AVAssetReader(asset: asset)
-        let video = AVAssetReaderTrackOutput(track: videos[0], outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        ])
-        let audio = AVAssetReaderTrackOutput(track: audios[0], outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false
-        ])
+        let video = AVAssetReaderTrackOutput(track: videos[0], outputSettings: nil)
+        let audio = AVAssetReaderTrackOutput(track: audios[0], outputSettings: nil)
         video.alwaysCopiesSampleData = false
         audio.alwaysCopiesSampleData = false
         guard reader.canAdd(video), reader.canAdd(audio) else {
-            throw ArchiveExportError.invalidMedia("Raw video/audio decoding is unavailable")
+            throw ArchiveExportError.invalidMedia("The exported tracks can't be read")
         }
         reader.add(video)
         reader.add(audio)
         guard reader.startReading() else {
-            throw ArchiveExportError.invalidMedia(reader.error?.localizedDescription ?? "Cannot start full decode")
+            throw ArchiveExportError.invalidMedia(reader.error?.localizedDescription ?? "Cannot read the exported MP4")
         }
         defer { if reader.status == .reading { reader.cancelReading() } }
         var videoFrames: Int64 = 0
-        var audioSamples: Int64 = 0
+        var audioPackets: Int64 = 0
         var videoEnded = false
         var audioEnded = false
-        // Each iteration releases both decoded buffers; memory is independent of duration.
+        // Each iteration releases both buffers; memory is independent of duration.
         while !videoEnded || !audioEnded {
             try Task.checkCancellation()
             try autoreleasepool {
                 if !videoEnded {
                     if let sample = video.copyNextSampleBuffer() {
-                        guard CMSampleBufferDataIsReady(sample), CMSampleBufferGetImageBuffer(sample) != nil,
-                              CMSampleBufferGetNumSamples(sample) > 0 else {
-                            throw ArchiveExportError.invalidMedia("Invalid decoded video sample")
-                        }
-                        videoFrames += Int64(CMSampleBufferGetNumSamples(sample))
+                        // A sample with no data is an edit boundary marker, not a frame.
+                        if CMSampleBufferGetTotalSampleSize(sample) > 0 { videoFrames += Int64(CMSampleBufferGetNumSamples(sample)) }
                     } else { videoEnded = true }
                 }
                 if !audioEnded {
                     if let sample = audio.copyNextSampleBuffer() {
-                        guard CMSampleBufferDataIsReady(sample), let data = CMSampleBufferGetDataBuffer(sample),
-                              CMBlockBufferGetDataLength(data) > 0, CMSampleBufferGetNumSamples(sample) > 0 else {
-                            throw ArchiveExportError.invalidMedia("Invalid decoded audio sample")
-                        }
-                        audioSamples += Int64(CMSampleBufferGetNumSamples(sample))
+                        if CMSampleBufferGetTotalSampleSize(sample) > 0 { audioPackets += Int64(CMSampleBufferGetNumSamples(sample)) }
                     } else { audioEnded = true }
                 }
             }
         }
         try Task.checkCancellation()
-        guard reader.status == .completed, videoFrames > 0, audioSamples > 0 else {
-            throw ArchiveExportError.invalidMedia(reader.error?.localizedDescription ?? "Full video/audio decode did not complete")
+        guard reader.status == .completed, videoFrames > 0, audioPackets > 0 else {
+            throw ArchiveExportError.invalidMedia(reader.error?.localizedDescription ?? "The exported MP4 could not be read to the end")
         }
-        return ArchiveExportResult(url: destination, videoFrames: videoFrames, audioSamples: audioSamples, duration: duration)
+        return ArchiveExportResult(url: destination, videoFrames: videoFrames, audioPackets: audioPackets, duration: duration)
     }
 }
 

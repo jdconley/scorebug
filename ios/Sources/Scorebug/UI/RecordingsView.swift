@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import Photos
 import ScorebugCore
+import ScorebugMedia
 import SwiftUI
 import UIKit
 
@@ -9,7 +10,8 @@ struct RecordingsView: View {
     @ObservedObject var film: FilmModel
     let preferences: AppPreferences
     @State private var exported: [String: URL] = [:]
-    @State private var playing: URL?
+    @State private var playing: Playback?
+    @State private var recaps: [String: MatchRecap] = [:]
     @State private var sharing: URL?
     @State private var note: String?
     @State private var working: (id: String, action: Action)?
@@ -27,7 +29,6 @@ struct RecordingsView: View {
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityIdentifier("recordings.note")
                 }
-                if film.isScanning && film.recordings.isEmpty { ProgressView("Checking saved recordings…").padding(.top, 40) }
                 if !film.isScanning && film.recordings.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "video").font(.largeTitle).foregroundStyle(Theme.secondary)
@@ -37,9 +38,10 @@ struct RecordingsView: View {
                     .frame(maxWidth: .infinity).padding(.top, 60)
                 }
                 ForEach(film.recordings) { entry in
-                    RecordingCard(entry: entry, recap: preferences.recordingMatches[entry.id], film: film,
+                    RecordingCard(entry: entry, recap: recaps[entry.id],
                                   working: working?.id == entry.id ? working?.action : nil,
-                                  disabled: working != nil || !film.canStart) { action in
+                                  exportDisabled: working != nil || !film.canStart,
+                                  loadThumbnail: { await film.thumbnail(id: $0) }) { action in
                         Task { await run(action, entry) }
                     }
                 }
@@ -51,11 +53,12 @@ struct RecordingsView: View {
         .navigationTitle("Recordings")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(Theme.ground, for: .navigationBar)
-        .task { await film.refreshRecordings() }
-        .refreshable { await film.refreshRecordings() }
-        .fullScreenCover(item: Binding(get: { playing.map(IdentifiedURL.init) }, set: { playing = $0?.url })) { item in
-            RecordingPlayer(url: item.url)
+        .task {
+            recaps = preferences.recordingMatches
+            await film.refreshRecordings()
         }
+        .refreshable { await film.refreshRecordings() }
+        .fullScreenCover(item: $playing) { RecordingPlayer(playback: $0.playback) }
         .sheet(item: Binding(get: { sharing.map(IdentifiedURL.init) }, set: { sharing = $0?.url })) { item in
             ActivitySheet(items: [item.url]).ignoresSafeArea()
         }
@@ -66,9 +69,14 @@ struct RecordingsView: View {
         return "Saved on this iPhone · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) free"
     }
 
-    /// Recordings are kept as fragments; Play, Save and Share make (and check) an MP4 first.
+    /// Play reads the saved fragments directly. Save and Share make (and check) an MP4 first.
     private func run(_ action: Action, _ entry: RecordingEntry) async {
         note = nil
+        if action == .play {
+            if let playback = await film.playback(id: entry.id) { playing = Playback(id: entry.id, playback: playback) }
+            else { note = film.message }
+            return
+        }
         working = (entry.id, action)
         defer { working = nil }
         var url = exported[entry.id]
@@ -78,12 +86,13 @@ struct RecordingsView: View {
             exported[entry.id] = url
         }
         guard let url else { note = film.message ?? "Couldn't prepare that video."; return }
-        switch action {
-        case .play: playing = url
-        case .share: sharing = url
-        case .save: note = await PhotoSaver.save(url)
-        }
+        if action == .share { sharing = url } else { note = await PhotoSaver.save(url) }
     }
+}
+
+private struct Playback: Identifiable {
+    let id: String
+    let playback: ArchivePlayback
 }
 
 private struct IdentifiedURL: Identifiable {
@@ -94,9 +103,9 @@ private struct IdentifiedURL: Identifiable {
 private struct RecordingCard: View {
     let entry: RecordingEntry
     let recap: MatchRecap?
-    @ObservedObject var film: FilmModel
     let working: RecordingsView.Action?
-    let disabled: Bool
+    let exportDisabled: Bool
+    let loadThumbnail: (String) async -> URL?
     let perform: (RecordingsView.Action) -> Void
     @State private var thumbnail: UIImage?
 
@@ -122,15 +131,20 @@ private struct RecordingCard: View {
             }
             HStack(spacing: 8) {
                 action("Play", .play, icon: "play.fill")
-                action("Save to Photos", .save, icon: "square.and.arrow.down")
-                action("Share", .share, icon: "square.and.arrow.up", iconOnly: true)
+                Group {
+                    action("Save", .save, icon: "square.and.arrow.down")
+                    action("Share", .share, icon: "square.and.arrow.up", iconOnly: true)
+                }
+                .disabled(exportDisabled)
             }
-            .disabled(!entry.canExport || disabled)
+            .disabled(!entry.canExport)
         }
         .padding(14)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .task(id: entry.id) {
-            if let url = await film.thumbnail(id: entry.id), let image = UIImage(contentsOfFile: url.path) { thumbnail = image }
+            if let url = await loadThumbnail(entry.id), let image = UIImage(contentsOfFile: url.path) {
+                thumbnail = await image.byPreparingForDisplay() ?? image
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recordings.\(entry.id)")
@@ -158,6 +172,7 @@ private struct RecordingCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+        .accessibilityIdentifier("recordings.\(kind)")
     }
 }
 
@@ -186,8 +201,9 @@ struct ActivitySheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+/// The system player, in any orientation the phone is held.
 private struct RecordingPlayer: View {
-    let url: URL
+    let playback: ArchivePlayback
     @State private var player: AVPlayer?
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -202,15 +218,17 @@ private struct RecordingPlayer: View {
             .accessibilityIdentifier("recordings.closePlayer")
         }
         .onAppear {
+            OrientationLock.allow(.allButUpsideDown)
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
-            let item = AVPlayer(url: url)
-            player = item
-            item.play()
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: playback.asset))
+            self.player = player
+            player.play()
         }
         .onDisappear {
             player?.pause(); player = nil
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            OrientationLock.set(.portrait, rotateTo: .portrait)
         }
     }
 }

@@ -132,10 +132,24 @@ private struct LinkConfirmSheet: View {
 
 enum OrientationLock {
     @MainActor static func set(_ mask: UIInterfaceOrientationMask, rotateTo target: UIInterfaceOrientationMask) {
+        allow(mask)
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
+    }
+
+    /// Follows how the phone is held, within `mask`, without turning the screen now.
+    @MainActor static func allow(_ mask: UIInterfaceOrientationMask) {
         AppDelegate.orientations = mask
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        for window in scene.windows { window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations() }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
+        for window in scene?.windows ?? [] {
+            var controller = window.rootViewController
+            while let current = controller {
+                current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                controller = current.presentedViewController
+            }
+        }
+    }
+
+    @MainActor private static var scene: UIWindowScene? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
 }
 

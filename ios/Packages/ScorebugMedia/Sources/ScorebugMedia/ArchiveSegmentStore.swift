@@ -135,29 +135,71 @@ public final class ArchiveSegmentStore: @unchecked Sendable {
         try Disk.syncDirectory(directory)
     }
 
+    /// Every committed segment, with each payload read and checked against its hash. Reads the
+    /// whole recording: use `index` to list, play or finish one.
     public static func recover(directory: URL) throws -> RecoveredArchive {
-        try Disk.requireDirectory(directory)
-        let headerURL = directory.appendingPathComponent("part.json")
-        let header = try JSONDecoder().decode(ArchiveHeader.self, from: Disk.readMetadata(headerURL))
-        guard header.version == 1 else { throw ArchiveStoreError.corruptArchive("Unsupported part version") }
-        try header.profile.validate()
-        let children = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let bundles = children.filter { $0.lastPathComponent.hasSuffix(".segment") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let profile = try readProfile(directory)
         var segments: [ArchiveSegment] = []
-        for bundle in bundles {
-            try Disk.requireDirectory(bundle)
-            let segment = try JSONDecoder().decode(ArchiveSegment.self, from: Disk.readMetadata(bundle.appendingPathComponent("metadata.json")))
-            guard segment.sequence == segments.count, bundle.lastPathComponent == Disk.bundleName(segment.sequence),
-                  segment.kind == (segments.isEmpty ? .initialization : .media),
-                  segment.byteCount > 0, segment.byteCount <= maximumSegmentBytes,
-                  segment.startTime.map({ $0.isFinite && $0 >= 0 }) ?? true,
-                  segment.duration.map({ $0.isFinite && $0 > 0 }) ?? true else {
-                throw ArchiveStoreError.corruptArchive("Invalid or noncontiguous segment \(bundle.lastPathComponent)")
-            }
+        for bundle in try bundles(directory) {
+            let segment = try readSegment(bundle, sequence: segments.count)
             try Disk.verifyAndCopy(bundle.appendingPathComponent("payload.bin"), segment: segment, output: nil)
             segments.append(segment)
         }
-        return RecoveredArchive(directory: directory, profile: header.profile, segments: segments)
+        return RecoveredArchive(directory: directory, profile: profile, segments: segments)
+    }
+
+    /// What was committed, without opening any media: the manifest, plus the metadata of segments
+    /// committed after it was last written (a crash between the two). Takes milliseconds for a whole
+    /// match. Payload hashes are checked when the media is copied out (`assemble`).
+    public static func index(directory: URL) throws -> RecoveredArchive {
+        let profile = try readProfile(directory)
+        let bundles = try bundles(directory)
+        var segments: [ArchiveSegment] = []
+        if let data = try? Disk.readMetadata(directory.appendingPathComponent("manifest.json"), limit: maximumManifestBytes),
+           let cached = try? JSONDecoder().decode([ArchiveSegment].self, from: data), cached.count <= bundles.count,
+           (try? cached.enumerated().forEach { try validate($1, sequence: $0) }) != nil {
+            segments = cached
+        }
+        for bundle in bundles.dropFirst(segments.count) { segments.append(try readSegment(bundle, sequence: segments.count)) }
+        guard bundles.enumerated().allSatisfy({ $1.lastPathComponent == Disk.bundleName($0) }) else {
+            throw ArchiveStoreError.corruptArchive("Noncontiguous segments")
+        }
+        return RecoveredArchive(directory: directory, profile: profile, segments: segments)
+    }
+
+    /// Six hours of two-second segments is about 3 MB.
+    private static let maximumManifestBytes = 16 * 1024 * 1024
+
+    private static func readProfile(_ directory: URL) throws -> ArchiveProfile {
+        try Disk.requireDirectory(directory)
+        let header = try JSONDecoder().decode(ArchiveHeader.self, from: Disk.readMetadata(directory.appendingPathComponent("part.json")))
+        guard header.version == 1 else { throw ArchiveStoreError.corruptArchive("Unsupported part version") }
+        try header.profile.validate()
+        return header.profile
+    }
+
+    private static func bundles(_ directory: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".segment") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private static func readSegment(_ bundle: URL, sequence: Int) throws -> ArchiveSegment {
+        try Disk.requireDirectory(bundle)
+        let segment = try JSONDecoder().decode(ArchiveSegment.self, from: Disk.readMetadata(bundle.appendingPathComponent("metadata.json")))
+        guard bundle.lastPathComponent == Disk.bundleName(segment.sequence) else {
+            throw ArchiveStoreError.corruptArchive("Invalid or noncontiguous segment \(bundle.lastPathComponent)")
+        }
+        try validate(segment, sequence: sequence)
+        return segment
+    }
+
+    private static func validate(_ segment: ArchiveSegment, sequence: Int) throws {
+        guard segment.sequence == sequence, segment.kind == (sequence == 0 ? .initialization : .media),
+              segment.byteCount > 0, segment.byteCount <= maximumSegmentBytes,
+              segment.startTime.map({ $0.isFinite && $0 >= 0 }) ?? true,
+              segment.duration.map({ $0.isFinite && $0 > 0 }) ?? true else {
+            throw ArchiveStoreError.corruptArchive("Invalid or noncontiguous segment \(segment.sequence)")
+        }
     }
 }
 
@@ -165,6 +207,21 @@ public struct RecoveredArchive: Sendable {
     public let directory: URL
     public let profile: ArchiveProfile
     public let segments: [ArchiveSegment]
+
+    /// Seconds of media, from the earliest fragment's start to the latest one's end.
+    public var duration: Double {
+        let spans = segments.compactMap { segment in
+            segment.startTime.flatMap { start in segment.duration.map { (start: start, end: start + $0) } }
+        }
+        return max(0, (spans.map(\.end).max() ?? 0) - (spans.map(\.start).min() ?? 0))
+    }
+    public var byteCount: Int64 { segments.reduce(0) { $0 + Int64($1.byteCount) } }
+    public var hasMedia: Bool { segments.contains { $0.kind == .media } }
+
+    /// The file holding a segment's bytes.
+    public func payload(_ segment: ArchiveSegment) -> URL {
+        directory.appendingPathComponent(Disk.bundleName(segment.sequence)).appendingPathComponent("payload.bin")
+    }
 
     /// Streams verified fragments into a new fragmented MP4; it does not remux them.
     public func assemble(to output: URL) throws {
@@ -188,9 +245,9 @@ public struct RecoveredArchive: Sendable {
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         for segment in segments {
-            let bundle = directory.appendingPathComponent(Disk.bundleName(segment.sequence))
-            try Disk.requireDirectory(bundle)
-            try Disk.verifyAndCopy(bundle.appendingPathComponent("payload.bin"), segment: segment, output: handle)
+            let payload = payload(segment)
+            try Disk.requireDirectory(payload.deletingLastPathComponent())
+            try Disk.verifyAndCopy(payload, segment: segment, output: handle)
         }
         try handle.synchronize()
         try handle.close()
@@ -250,11 +307,11 @@ private enum Disk {
         return (FileHandle(fileDescriptor: descriptor, closeOnDealloc: true), info.st_size)
     }
 
-    static func readMetadata(_ url: URL) throws -> Data {
+    static func readMetadata(_ url: URL, limit: Int = 64 * 1024) throws -> Data {
         let (handle, size) = try openRegular(url)
         defer { try? handle.close() }
-        guard size > 0, size <= 64 * 1024 else { throw ArchiveStoreError.corruptArchive("Invalid metadata size") }
-        let data = try handle.read(upToCount: 64 * 1024 + 1) ?? Data()
+        guard size > 0, size <= limit else { throw ArchiveStoreError.corruptArchive("Invalid metadata size") }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
         guard data.count == size else { throw ArchiveStoreError.corruptArchive("Metadata changed while reading") }
         return data
     }

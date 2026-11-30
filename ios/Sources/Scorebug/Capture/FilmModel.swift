@@ -51,6 +51,7 @@ struct CurrentCapture: Sendable {
     @Published private(set) var queueBytes = 0
     @Published private(set) var writtenSamples = 0
     @Published private(set) var isScanning = false
+    private var rescan = false
     #if os(iOS)
     @Published private(set) var captureSession: AVCaptureSession?
     #if os(iOS)
@@ -66,7 +67,7 @@ struct CurrentCapture: Sendable {
     #endif
     #endif
 
-    var canStart: Bool { (state == .idle || state == .failed) && exportingID == nil && !isScanning }
+    var canStart: Bool { state == .idle || state == .failed }
     var canStop: Bool { state == .starting || state == .recording }
     private let library: RecordingLibrary
     @Published private(set) var profile: ArchiveProfile
@@ -266,14 +267,24 @@ struct CurrentCapture: Sendable {
     }
 
     func refreshRecordings() async {
-        // Historical recovery hashes every committed fragment. Keep those reads
-        // out of the live capture/export workload, and serve cached rows instead.
-        guard (state == .idle || state == .failed), exportingID == nil, !isScanning else { return }
+        // Cached rows while the camera runs: the list can't change until it stops.
+        guard state == .idle || state == .failed else { return }
+        // One scan at a time; a request during it (a recording just finished) scans once more.
+        guard !isScanning else { rescan = true; return }
         isScanning = true
-        defer { isScanning = false }
-        do { recordings = try await library.list(excludingID: draft?.id) }
-        catch { message = "Recordings could not be read: \(error.localizedDescription)" }
-        freeBytes = await library.availableBytes()
+        repeat {
+            rescan = false
+            do { recordings = try await library.list(excludingID: draft?.id) }
+            catch { message = "Recordings could not be read: \(error.localizedDescription)" }
+        } while rescan
+        isScanning = false
+        await readFreeSpace()
+    }
+
+    /// Publishes only a change worth redrawing for; this runs twice a second.
+    private func readFreeSpace() async {
+        let bytes = await library.availableBytes()
+        if bytes.map({ $0 / 50_000_000 }) != freeBytes.map({ $0 / 50_000_000 }) { freeBytes = bytes }
     }
 
     func export(id: String) async {
@@ -285,7 +296,13 @@ struct CurrentCapture: Sendable {
             selectedExport = try await library.export(id: id)
             message = "MP4 exported. The original recording is still on this device."
         } catch { message = "Export failed: \(error.localizedDescription). The original recording was kept." }
-        freeBytes = await library.availableBytes()
+        await readFreeSpace()
+    }
+
+    /// Ready to play at once; nil (with a message) when the recording can't be read.
+    func playback(id: String) async -> ArchivePlayback? {
+        do { return try await library.playback(id: id) }
+        catch { message = "Couldn't play that video: \(error.localizedDescription)"; return nil }
     }
 
     func thumbnail(id: String) async -> URL? { await library.thumbnail(id: id) }
@@ -296,7 +313,7 @@ struct CurrentCapture: Sendable {
             await updateCounters(recorder)
             if self.recorder === recorder, recorder.snapshot.failure != nil, state == .recording { await stop() }
         }
-        freeBytes = await library.availableBytes()
+        await readFreeSpace()
     }
 
     private func updateCounters(_ recording: CaptureRecording) async {

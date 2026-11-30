@@ -57,6 +57,24 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.status == .unavailable && $0.reason != nil && !$0.canExport })
     }
 
+    func testCompletedRecordingsListFromTheirStatusWithoutReadingMedia() async throws {
+        let root = testRecordingRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = RecordingLibrary(rootDirectory: root)
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: draft.id, failure: nil)
+        let saved = try await library.list()
+        // Nothing but the status file may be needed to show the row.
+        for name in try FileManager.default.contentsOfDirectory(atPath: draft.directory.path) where name != "recording-status.json" {
+            try FileManager.default.removeItem(at: draft.directory.appendingPathComponent(name))
+        }
+        let listed = try await RecordingLibrary(rootDirectory: root).list()
+        XCTAssertEqual(listed, saved)
+        XCTAssertEqual(listed.first?.status, .completed)
+        XCTAssertEqual(listed.first?.duration, 1)
+        XCTAssertEqual(listed.first?.height, 1080)
+    }
+
     func testActiveArchiveCannotBeScannedOrExportedAndUnsafePathsAreRejected() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
