@@ -60,6 +60,9 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Cascade 14 Black")
         shot(app, "04-create-team")
+        // The keyboard moves the button as it slides in.
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
+        Thread.sleep(forTimeInterval: 1)
         app.buttons["createTeam.submit"].tap()
         XCTAssertTrue(app.buttons["team.invite"].waitForExistence(timeout: 15))
         shot(app, "05-team-new")
@@ -182,6 +185,26 @@ final class ScreenTourTests: XCTestCase {
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: app.buttons["matchOver.done"])
             wait(for: [enabled], timeout: 60)
             app.buttons["matchOver.done"].tap()
+
+            // The video just filmed plays at once, in any orientation.
+            let recordings = app.buttons["home.recordings"]
+            XCTAssertTrue(recordings.waitForExistence(timeout: 10))
+            recordings.tap()
+            let play = app.buttons["recordings.play"].firstMatch
+            XCTAssertTrue(play.waitForExistence(timeout: 3))
+            shot(app, "19-recordings")
+            play.tap()
+            let close = app.buttons["recordings.closePlayer"]
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            XCUIDevice.shared.orientation = .landscapeLeft
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertGreaterThan(app.frame.width, app.frame.height, "The player turns with the phone")
+            shot(app, "20-player-landscape")
+            XCUIDevice.shared.orientation = .portrait
+            Thread.sleep(forTimeInterval: 1)
+            close.tap()
+            XCTAssertTrue(play.waitForExistence(timeout: 5))
+            app.navigationBars.buttons.element(boundBy: 0).tap()
         } else {
             app.buttons["Cancel"].tap()
         }

@@ -367,12 +367,62 @@ import XCTest
         XCTAssertEqual(archive.snapshot.state, .finished)
     }
 
-    private func appendGeneratedMedia(to archive: SegmentedArchiveWriter) async throws {
+    private func finishedRecording(seconds: Int) async throws -> RecoveredArchive {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let profile = ArchiveProfile(width: 320, height: 240, videoBitRate: 200_000, segmentDuration: 1)
+        let writer = try SegmentedArchiveWriter(directory: root, profile: profile)
+        try writer.start(at: CMTime(value: 100_000, timescale: 1))
+        try await appendGeneratedMedia(to: writer, seconds: seconds, origin: 100_000)
+        return try await writer.finish()
+    }
+
+    func testFinishReturnsExactlyWhatWasCommitted() async throws {
+        let archive = try await finishedRecording(seconds: 4)
+        XCTAssertEqual(archive.segments, try ArchiveSegmentStore.recover(directory: archive.directory).segments)
+        XCTAssertEqual(archive.segments, try ArchiveSegmentStore.index(directory: archive.directory).segments)
+        XCTAssertEqual(archive.duration, 4, accuracy: 0.1)
+    }
+
+    /// Plays from the fragments with no export: the whole length is known, and a seek lands on the
+    /// right frame.
+    func testPlaybackReadsTheFragmentsDirectly() async throws {
+        let archive = try await finishedRecording(seconds: 6)
+        let playback = try ArchivePlayback(archive)
+        let item = AVPlayerItem(asset: playback.asset)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        let deadline = ContinuousClock.now + .seconds(10)
+        while item.status == .unknown, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(item.status, .readyToPlay, String(describing: item.error))
+        XCTAssertEqual(item.duration.seconds, 6, accuracy: 0.2)
+        let seeked = await player.seek(to: CMTime(seconds: 4, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        XCTAssertTrue(seeked)
+        XCTAssertEqual(player.currentTime().seconds, 4, accuracy: 0.05)
+        player.play()
+        while player.currentTime().seconds < 4.3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThanOrEqual(player.currentTime().seconds, 4.3, "playback must advance")
+        player.pause()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: archive.directory.path).filter { $0.hasSuffix(".mp4") }, [])
+    }
+
+    func testExportReadsBackEverySampleWithoutDecoding() async throws {
+        let archive = try await finishedRecording(seconds: 4)
+        let output = archive.directory.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).mp4")
+        addTeardownBlock { try? FileManager.default.removeItem(at: output) }
+        let result = try await ArchiveExporter().export(archive, to: output)
+        XCTAssertEqual(result.videoFrames, 120)
+        XCTAssertEqual(result.duration, 4, accuracy: 0.1)
+        XCTAssertGreaterThan(result.audioPackets, 180, "4 s of 48 kHz AAC is about 188 packets")
+    }
+
+    /// Samples start at `origin` seconds, as the camera's host clock does.
+    private func appendGeneratedMedia(to archive: SegmentedArchiveWriter, seconds: Int = 3, origin: Int64 = 0) async throws {
         // Three seconds forces at least one real fragment to commit before finish.
         // Samples are generated in memory; no fixture or ignored artifact is needed.
-        for frame in 0..<90 {
-            let video = try makeVideoSample(frame: frame, profile: archive.profile)
-            let audio = try makeAudioSample(frame: frame, profile: archive.profile)
+        for frame in 0..<(seconds * 30) {
+            let video = try makeVideoSample(frame: frame, profile: archive.profile, origin: origin)
+            let audio = try makeAudioSample(frame: frame, profile: archive.profile, origin: origin)
             for (sample, isVideo) in [(video, true), (audio, false)] {
                 let deadline = ContinuousClock.now + .seconds(5)
                 while try !archive.append(sample, isVideo: isVideo) {
@@ -388,7 +438,7 @@ import XCTest
         }
     }
 
-    private func makeVideoSample(frame: Int, profile: ArchiveProfile) throws -> CMSampleBuffer {
+    private func makeVideoSample(frame: Int, profile: ArchiveProfile, origin: Int64 = 0) throws -> CMSampleBuffer {
         var pixel: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, profile.width, profile.height,
             kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -404,7 +454,7 @@ import XCTest
         XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
                                                                    imageBuffer: buffer, formatDescriptionOut: &format), noErr)
         var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
-            presentationTimeStamp: CMTime(value: Int64(frame), timescale: 30), decodeTimeStamp: .invalid)
+            presentationTimeStamp: CMTime(value: origin * 30 + Int64(frame), timescale: 30), decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
             imageBuffer: buffer, formatDescription: try XCTUnwrap(format), sampleTiming: &timing,
@@ -412,7 +462,7 @@ import XCTest
         return try XCTUnwrap(sample)
     }
 
-    private func makeAudioSample(frame: Int, profile: ArchiveProfile) throws -> CMSampleBuffer {
+    private func makeAudioSample(frame: Int, profile: ArchiveProfile, origin: Int64 = 0) throws -> CMSampleBuffer {
         let sampleCount = Int(profile.audioSampleRate) / profile.framesPerSecond
         var description = AudioStreamBasicDescription(mSampleRate: profile.audioSampleRate,
             mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
@@ -430,7 +480,7 @@ import XCTest
         XCTAssertEqual(CMBlockBufferFillDataBytes(with: 0, blockBuffer: data, offsetIntoDestination: 0,
                                                dataLength: sampleCount * 2), kCMBlockBufferNoErr)
         var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 48_000),
-            presentationTimeStamp: CMTime(value: Int64(frame * sampleCount), timescale: 48_000), decodeTimeStamp: .invalid)
+            presentationTimeStamp: CMTime(value: origin * 48_000 + Int64(frame * sampleCount), timescale: 48_000), decodeTimeStamp: .invalid)
         var sampleSize = 2
         var sample: CMSampleBuffer?
         XCTAssertEqual(CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: data,

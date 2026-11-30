@@ -5,7 +5,7 @@ import ImageIO
 import ScorebugMedia
 import UniformTypeIdentifiers
 
-struct RecordingEntry: Identifiable, Sendable {
+struct RecordingEntry: Identifiable, Equatable, Sendable {
     enum Status: String, Sendable { case completed, recoverable, unavailable }
     let id: String
     let createdAt: Date
@@ -38,7 +38,8 @@ enum RecordingLibraryError: Error, LocalizedError {
     }
 }
 
-/// Filesystem work, recovery hashing and export run on this actor, never MainActor.
+/// Filesystem work and export run on this actor, never MainActor. Listing, playing and finishing a
+/// recording never read its media.
 /// Capture directories are immutable after finish; exporting always creates a new file.
 actor RecordingLibrary {
     typealias SinkFactory = @Sendable (URL, ArchiveProfile) throws -> any RecordingArchiveSink
@@ -51,6 +52,17 @@ actor RecordingLibrary {
         let createdAt: Date
         var completedAt: Date?
         var failure: String?
+        /// Written when the recording finishes, so a list row is one small file. A recording that
+        /// was interrupted has none; its row comes from the archive's index.
+        var summary: Summary?
+    }
+    struct Summary: Codable, Equatable {
+        let duration: Double
+        let byteCount: Int64
+        let height: Int
+        init(_ archive: RecoveredArchive) {
+            duration = archive.duration; byteCount = archive.byteCount; height = archive.profile.height
+        }
     }
     private let statusSync: @Sendable (URL) throws -> Void
     private let rootDirectory: URL
@@ -83,9 +95,10 @@ actor RecordingLibrary {
         if let failure {
             status.failure = failure
         } else {
-            let archive = try ArchiveSegmentStore.recover(directory: directory)
-            guard archive.segments.contains(where: { $0.kind == .media }) else { throw RecordingLibraryError.noMedia }
+            let archive = try ArchiveSegmentStore.index(directory: directory)
+            guard archive.hasMedia else { throw RecordingLibraryError.noMedia }
             status.completedAt = Date()
+            status.summary = Summary(archive)
         }
         try writeStatus(status, directory: directory)
     }
@@ -105,30 +118,22 @@ actor RecordingLibrary {
         try prepareRoot()
         let directory = try recordingURL(id)
         try requireDirectory(directory)
-        let archive = try ArchiveSegmentStore.recover(directory: directory)
-        guard archive.segments.contains(where: { $0.kind == .media }) else { throw RecordingLibraryError.noMedia }
+        let archive = try ArchiveSegmentStore.index(directory: directory)
+        guard archive.hasMedia else { throw RecordingLibraryError.noMedia }
         let exports = rootDirectory.appendingPathComponent("Exports", isDirectory: true)
         try createSafeDirectory(exports)
         let destination = exports.appendingPathComponent("\(id)-\(UUID().uuidString).mp4")
-        let result = try await exporter.export(archive, to: destination)
-        #if DEBUG && os(iOS) && !targetEnvironment(simulator)
-        // Persist only scalars after the production exporter has decoded the entire
-        // published MP4. This avoids a second 4K decode or copying the raw archive
-        // during qualification. Missing diagnostics never change successful export.
-        if let bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber {
-            let report: [String: Any] = ["contract": "scorebug-native-export-v1", "recordingID": id,
-                "fileName": destination.lastPathComponent, "bytes": bytes.int64Value,
-                "videoFrames": result.videoFrames, "audioSamples": result.audioSamples,
-                "duration": result.duration, "fullDecodeCompleted": true,
-                "completedUptimeSeconds": ProcessInfo.processInfo.systemUptime]
-            let qa = rootDirectory.deletingLastPathComponent().appendingPathComponent("QA", isDirectory: true)
-            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) {
-                try? FileManager.default.createDirectory(at: qa, withIntermediateDirectories: true)
-                try? data.write(to: qa.appendingPathComponent("export-validation-\(id).json"), options: .atomic)
-            }
-        }
-        #endif
-        return result.url
+        return try await exporter.export(archive, to: destination).url
+    }
+
+    /// The recording as something AVPlayer plays at once, read straight from its fragments.
+    func playback(id: String) throws -> ArchivePlayback {
+        guard active[id] == nil else { throw RecordingLibraryError.activeRecording }
+        let directory = try recordingURL(id)
+        try requireDirectory(directory)
+        let archive = try ArchiveSegmentStore.index(directory: directory)
+        guard archive.hasMedia else { throw RecordingLibraryError.noMedia }
+        return try ArchivePlayback(archive)
     }
 
     /// A JPEG still from early in the recording, cached beside the recordings.
@@ -140,8 +145,8 @@ actor RecordingLibrary {
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
         do {
             try createSafeDirectory(thumbnails)
-            let archive = try ArchiveSegmentStore.recover(directory: directory)
-            guard archive.segments.contains(where: { $0.kind == .media }) else { return nil }
+            let archive = try ArchiveSegmentStore.index(directory: directory)
+            guard archive.hasMedia else { return nil }
             let preview = thumbnails.appendingPathComponent(".preview-\(UUID().uuidString).mp4")
             defer { try? FileManager.default.removeItem(at: preview) }
             try archive.assemblePrefix(mediaSegments: 2, to: preview)
@@ -177,18 +182,18 @@ actor RecordingLibrary {
             statusIssue = "Completion status is missing or unreadable; this recording may have been interrupted."
         }
         do {
-            let archive = try ArchiveSegmentStore.recover(directory: directory)
-            guard archive.segments.contains(where: { $0.kind == .media }) else { throw RecordingLibraryError.noMedia }
-            let mediaTimes = archive.segments.compactMap { segment -> (start: Double, end: Double)? in
-                guard let start = segment.startTime, let duration = segment.duration else { return nil }
-                return (start, start + duration)
-            }
-            let duration = max(0, (mediaTimes.map(\.end).max() ?? 0) - (mediaTimes.map(\.start).min() ?? 0))
-            let bytes = archive.segments.reduce(Int64(0)) { $0 + Int64($1.byteCount) }
             let completed = status?.completedAt != nil && status?.failure == nil
+            let summary: Summary
+            if completed, let saved = status?.summary {
+                summary = saved
+            } else {
+                let archive = try ArchiveSegmentStore.index(directory: directory)
+                guard archive.hasMedia else { throw RecordingLibraryError.noMedia }
+                summary = Summary(archive)
+            }
             let reason = completed ? nil : status?.failure ?? statusIssue ?? "Recording was interrupted. Recover the video saved so far."
             return RecordingEntry(id: id, createdAt: createdAt, status: completed ? .completed : .recoverable,
-                                  reason: reason, duration: duration, byteCount: bytes, height: archive.profile.height)
+                                  reason: reason, duration: summary.duration, byteCount: summary.byteCount, height: summary.height)
         } catch {
             return RecordingEntry(id: id, createdAt: createdAt, status: .unavailable,
                                   reason: "Archive unavailable: \(error.localizedDescription)", duration: 0, byteCount: 0)

@@ -69,7 +69,8 @@ struct HomeView: View {
         .sheet(item: $newMatchTeam) { team in
             if let access = app.access(teamId: team.id) {
                 NewMatchSheet(app: app, model: NewMatchModel(team: team.team, isOwner: team.isOwner, access: access,
-                                                            preferences: app.preferences))
+                                                            preferences: app.preferences,
+                                                            settled: { await app.closing?.value }))
             }
         }
         .sheet(isPresented: $joining) { JoinSheet(app: app) }

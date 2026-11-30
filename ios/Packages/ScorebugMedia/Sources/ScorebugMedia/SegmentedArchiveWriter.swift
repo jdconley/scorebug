@@ -249,7 +249,9 @@ public final class SegmentedArchiveWriter: @unchecked Sendable {
                 continuation.resume(throwing: error)
             }
         }
-        return try ArchiveSegmentStore.recover(directory: directory)
+        // The store hashed, synced and committed every segment as it was written; reading the whole
+        // recording back here would make ending a match take as long as the match is big.
+        return RecoveredArchive(directory: directory, profile: profile, segments: receiver.store.segments)
     }
 
     private func completeFinish() {

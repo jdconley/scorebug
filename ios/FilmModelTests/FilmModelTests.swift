@@ -166,36 +166,28 @@ import XCTest
         XCTAssertEqual(creations, 1)
     }
 
-    func testStartIsRejectedWhileFilesystemScanIsPending() async throws {
+    func testRecordingStartsWhileSavedRecordingsAreBeingRead() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = FilmScanStorageGate()
         let library = RecordingLibrary(rootDirectory: root, statusSync: { gate.waitOnce($0) })
         let preparingDisk = Task { try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink) }
         await fulfillment(of: [gate.entered], timeout: 3)
-        var creations = 0
-        let model = FilmModel(library: library, sourceFactory: {
-            creations += 1
-            return FilmTestSource()
-        }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: library, sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
         let scan = Task { await model.refreshRecordings() }
         while !model.isScanning { await Task.yield() }
-        XCTAssertFalse(model.canStart)
-        var startReturned = false
-        let attemptedStart = Task { await model.start(); startReturned = true }
-        // A correct rejection returns immediately. The old behavior enters starting
-        // and waits behind the disk gate, which must still be released for cleanup.
-        while !startReturned && model.state == .idle { await Task.yield() }
-        XCTAssertEqual(model.state, .idle)
+        XCTAssertTrue(model.canStart)
+        let start = Task { await model.start() }
+        while model.state == .idle { await Task.yield() }
         gate.release()
         let historical = try await preparingDisk.value
         await scan.value
-        await attemptedStart.value
-        XCTAssertEqual(creations, 0)
-        XCTAssertTrue(model.canStart)
-        XCTAssertFalse(model.isScanning)
+        await start.value
+        XCTAssertEqual(model.state, .recording)
         XCTAssertFalse(gate.timedOut)
-        if model.canStop { await model.stop() }
+        XCTAssertFalse(model.recordings.contains { $0.id == model.currentCapture?.id })
+        await model.stop()
+        XCTAssertEqual(model.recordings.map(\.status), [.completed])
         try await library.finish(id: historical.id, failure: nil)
     }
 

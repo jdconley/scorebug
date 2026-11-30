@@ -71,6 +71,40 @@ final class ArchiveSegmentStoreTests: XCTestCase {
         XCTAssertEqual(size?.int64Value, 128 * 1024 * 1024 + 1)
     }
 
+    func testIndexReadsNoMediaAndMatchesRecovery() throws {
+        let directory = try largeArchive()
+        let clock = ContinuousClock()
+        var indexed: RecoveredArchive?
+        let quick = try clock.measure { indexed = try ArchiveSegmentStore.index(directory: directory) }
+        let full = try clock.measure { XCTAssertEqual(try ArchiveSegmentStore.recover(directory: directory).segments, indexed?.segments) }
+        XCTAssertLessThan(quick * 5, full, "Listing must not read the media")
+        XCTAssertEqual(indexed?.duration, 32)
+        // Unreadable media doesn't matter to a listing; copying it out still checks it.
+        try Data([0]).write(to: directory.appendingPathComponent("000003.segment/payload.bin"))
+        let damaged = try ArchiveSegmentStore.index(directory: directory)
+        XCTAssertEqual(damaged.segments, indexed?.segments)
+        XCTAssertThrowsError(try damaged.assemble(to: directory.deletingLastPathComponent().appendingPathComponent("damaged.mp4")))
+    }
+
+    func testIndexCompletesAStaleOrMissingManifestFromTheSegments() throws {
+        let directory = try temporaryRoot().appendingPathComponent("part")
+        let writer = try store(at: directory)
+        try writer.append(data: Data([1]), kind: .initialization)
+        try writer.append(data: Data([2]), kind: .media, startTime: 0, duration: 2)
+        let manifest = directory.appendingPathComponent("manifest.json")
+        let stale = try Data(contentsOf: manifest)
+        try writer.append(data: Data([3]), kind: .media, startTime: 2, duration: 2)
+        // A crash after the third segment committed, before its manifest.
+        try stale.write(to: manifest)
+        XCTAssertEqual(try ArchiveSegmentStore.index(directory: directory).segments, writer.segments)
+        try Data("not json".utf8).write(to: manifest)
+        XCTAssertEqual(try ArchiveSegmentStore.index(directory: directory).segments, writer.segments)
+        try FileManager.default.removeItem(at: manifest)
+        XCTAssertEqual(try ArchiveSegmentStore.index(directory: directory).segments, writer.segments)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("000001.segment"))
+        XCTAssertThrowsError(try ArchiveSegmentStore.index(directory: directory))
+    }
+
     func testProfileDefaultsAndValidation() throws {
         let profile = ArchiveProfile()
         XCTAssertEqual(profile.width, 1920)

@@ -13,7 +13,6 @@ struct LiveScreen: View {
     @StateObject private var watchLink = WatchLinkModel()
     @State private var confirmEnd = false
     @State private var inviting = false
-    @State private var savingVideo = false
 
     init(app: AppModel, session: MatchSession, film: FilmModel, streaming: CaptureStreamingModel, watch: PhoneWatchLink) {
         self.app = app
@@ -41,7 +40,7 @@ struct LiveScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .confirmationDialog("End the match?", isPresented: $confirmEnd, titleVisibility: .visible) {
-            Button("End match", role: .destructive) { Task { await end(endMatch: true) } }
+            Button("End match", role: .destructive) { end(endMatch: true) }
         } message: {
             Text("Stops recording and the stream. The score is saved as it stands.")
         }
@@ -58,7 +57,7 @@ struct LiveScreen: View {
                 board.isLiveForWatch = live.isLive
                 live.noteRecording()
                 await board.poll()
-                if board.isEnded, !live.finishing { await end(endMatch: false) }
+                if board.isEnded { end(endMatch: false) }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -205,9 +204,9 @@ struct LiveScreen: View {
     }
 
     @ViewBuilder private var modal: some View {
-        if board.isEnded {
+        if board.isEnded || live.finishing {
             Theme.ground.opacity(0.6).ignoresSafeArea()
-            MatchOverCard(board: board, savingVideo: savingVideo || live.film.state == .stopping) {
+            MatchOverCard(board: board, savingVideo: !live.isSaved) {
                 app.finish(lastSnapshot: board.snapshot)
             }
         } else if let prompt = board.flow.prompt {
@@ -219,11 +218,8 @@ struct LiveScreen: View {
         }
     }
 
-    private func end(endMatch: Bool) async {
-        savingVideo = true
-        await live.finish(endMatch: endMatch)
-        savingVideo = false
-        if !board.isEnded { app.finish(lastSnapshot: board.snapshot) }
+    private func end(endMatch: Bool) {
+        if let closing = live.finish(endMatch: endMatch) { app.close(closing) }
     }
 }
 

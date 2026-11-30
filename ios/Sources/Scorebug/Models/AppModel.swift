@@ -1,6 +1,9 @@
 import Combine
 import Foundation
 import ScorebugCore
+#if os(iOS)
+import UIKit
+#endif
 
 /// Opens the Google sign-in page and returns the `scorebug://auth` callback URL.
 /// `ASWebAuthenticationSession` in the app; a fake in tests.
@@ -310,6 +313,7 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         guard !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
+        await closing?.value
         do {
             let redeemed = try await client.redeemInvite(code: code, deviceId: deviceId)
             guard redeemed.credential.role == .score, redeemed.credential.deviceId == deviceId,
@@ -339,6 +343,22 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         session.layout = layout
         try? store.setValue(session, for: StoreKey.session)
         route = session.kind == .filming ? .filming(session) : .scoring(session)
+    }
+
+    /// The last match closing on the server after its screen has gone. Opening or creating a
+    /// match waits for it, so one match never inherits another's stream or unsent changes.
+    private(set) var closing: Task<Void, Never>?
+
+    func close(_ work: Task<Void, Never>) {
+        let previous = closing
+        closing = Task {
+            #if os(iOS)
+            let background = UIApplication.shared.beginBackgroundTask(withName: "Close match")
+            defer { UIApplication.shared.endBackgroundTask(background) }
+            #endif
+            await previous?.value
+            await work.value
+        }
     }
 
     /// Leaves the match screen. A finished match becomes the Home card.

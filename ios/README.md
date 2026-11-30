@@ -49,7 +49,8 @@ scoring screens use Team 1, Team 2 and the team names.
    publishes SRT to the match's own Cloudflare Stream input; the server burns in the score and sends
    it to YouTube. Tap the left or right half of the picture to give the team on that side a point.
    **Undo**, **Swap sides**, **Invite scorer** (a QR code, a six-character code and a share link),
-   **Watch link** (the match's YouTube link) and **End**. The status line reads like
+   **Watch link** (the match's YouTube link) and **End**, which saves the video at once and closes
+   the match and its stream in the background. The status line reads like
    `REC 1080p · 720p out · good`. A stream problem shows as a banner, sometimes with **Go live
    again**. The recording never stops because of the stream.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
@@ -60,7 +61,8 @@ scoring screens use Team 1, Team 2 and the team names.
    and the same set-point prompts. Scoring moves to the phone that last took it; the other phone
    shows **Take over**.
 9. **Recordings.** Each recording with its teams and result, date, length, resolution and size.
-   **Play**, **Save to Photos** and **Share**. Recordings stay on the phone.
+   **Play** plays the saved fragments directly, in any orientation; **Save** (to Photos) and
+   **Share** make an MP4 first. Recordings stay on the phone.
 10. **Settings.** Name and email, **Sign out**, and **Delete account**, which asks first, deletes
     the account on the server (`DELETE /v1/me`) and then signs out. Recordings stay on the phone.
 
