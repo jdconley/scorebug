@@ -1,7 +1,8 @@
 @preconcurrency import AVFoundation
 
-/// Constant, non-sensitive capture failures. Any loss makes the archive incomplete.
-public enum CaptureSourceEvent: Sendable { case droppedSample, interrupted, failed }
+/// Constant, non-sensitive capture failures; either ends the recording. A single dropped
+/// frame isn't one: sources count those and carry on.
+public enum CaptureSourceEvent: Sendable { case interrupted, failed }
 
 public struct CaptureSourceCallbacks: Sendable {
     public let sample: @Sendable (CapturedMediaSample) -> Void

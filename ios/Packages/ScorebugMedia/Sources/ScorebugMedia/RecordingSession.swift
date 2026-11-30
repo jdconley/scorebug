@@ -33,6 +33,7 @@ public struct RecordingSessionSnapshot: Sendable {
     public let state: RecordingSessionState
     public let failure: RecordingSessionError?
     public let writtenSamples: Int
+    public let droppedVideoFrames: Int
     public let queue: BoundedMailbox<CapturedMediaSample>.Statistics
 }
 
@@ -40,6 +41,9 @@ public struct RecordingSessionSnapshot: Sendable {
 /// path uses short locks and bounded FIFO admission, without tasks per sample or
 /// writer calls. Queue limits exclude one in-flight sample of at most maxBytes;
 /// encoder/internal allocations and samples retained by other branches are separate.
+///
+/// With `dropsVideoWhenBusy`, a nearly full queue skips video frames (counted in the
+/// snapshot) instead of ending the recording; audio keeps its share of the queue.
 ///
 /// start/stop waiter cancellation does not cancel recording: stop always joins the
 /// same worker and drains accepted samples. Use cancel() to explicitly abandon
@@ -51,20 +55,21 @@ public final class RecordingSession: Sendable {
     public convenience init(sink: any RecordingArchiveSink, maxItems: Int = 24,
                             maxBytes: Int = 24 * 1024 * 1024,
                             backpressureLimit: Duration = .seconds(2),
-                            retryInterval: Duration = .milliseconds(2)) throws {
+                            retryInterval: Duration = .milliseconds(2), dropsVideoWhenBusy: Bool = false) throws {
         try self.init(sink: sink, maxItems: maxItems, maxBytes: maxBytes,
                       backpressureLimit: backpressureLimit, retryInterval: retryInterval,
-                      retryClock: .continuous)
+                      retryClock: .continuous, dropsVideoWhenBusy: dropsVideoWhenBusy)
     }
 
     init(sink: any RecordingArchiveSink, maxItems: Int = 24, maxBytes: Int = 24 * 1024 * 1024,
          backpressureLimit: Duration = .seconds(2), retryInterval: Duration = .milliseconds(2),
-         retryClock: RecordingRetryClock) throws {
+         retryClock: RecordingRetryClock, dropsVideoWhenBusy: Bool = false) throws {
         guard backpressureLimit > .zero, retryInterval > .zero else {
             throw RecordingSessionError.invalidRetryPolicy
         }
         core = try RecordingCore(sink: sink, maxItems: maxItems, maxBytes: maxBytes,
-                                 limit: backpressureLimit, interval: retryInterval, clock: retryClock)
+                                 limit: backpressureLimit, interval: retryInterval, clock: retryClock,
+                                 dropsVideoWhenBusy: dropsVideoWhenBusy)
     }
 
     deinit { core.cancel() }
@@ -111,6 +116,8 @@ private final class RecordingCore: @unchecked Sendable {
     private var state = RecordingSessionState.prepared
     private var failure: RecordingSessionError?
     private var writtenSamples = 0
+    private var droppedVideoFrames = 0
+    private let dropsVideoWhenBusy: Bool
     private var task: Task<RecoveredArchive, Error>?
     private var sinkCancelled = false
     private var failureCancellationScheduled = false
@@ -127,7 +134,8 @@ private final class RecordingCore: @unchecked Sendable {
     #endif
 
     init(sink: any RecordingArchiveSink, maxItems: Int, maxBytes: Int,
-         limit: Duration, interval: Duration, clock: RecordingRetryClock) throws {
+         limit: Duration, interval: Duration, clock: RecordingRetryClock, dropsVideoWhenBusy: Bool) throws {
+        self.dropsVideoWhenBusy = dropsVideoWhenBusy
         self.sink = sink; self.limit = limit; self.interval = interval; self.clock = clock
         mailbox = try BoundedMailbox(maxItems: maxItems, maxBytes: maxBytes, overflowPolicy: .rejectNew)
     }
@@ -135,7 +143,8 @@ private final class RecordingCore: @unchecked Sendable {
     var snapshot: RecordingSessionSnapshot {
         lock.withLock {
             RecordingSessionSnapshot(state: state, failure: failure,
-                                     writtenSamples: writtenSamples, queue: mailbox.statistics)
+                                     writtenSamples: writtenSamples, droppedVideoFrames: droppedVideoFrames,
+                                     queue: mailbox.statistics)
         }
     }
 
@@ -160,6 +169,13 @@ private final class RecordingCore: @unchecked Sendable {
                 diagnostics?.observeOffer(kind: sample.kind == .video ? .video : .audio, accepted: false)
                 #endif
                 return false
+            }
+            if dropsVideoWhenBusy, sample.kind == .video {
+                let queue = mailbox.statistics
+                if queue.currentItems >= mailbox.maxItems * 3 / 4 || queue.currentBytes + sample.retainedByteCount > mailbox.maxBytes * 3 / 4 {
+                    droppedVideoFrames += 1
+                    return false
+                }
             }
             let admission = mailbox.offer(sample, bytes: sample.retainedByteCount)
             #if DEBUG

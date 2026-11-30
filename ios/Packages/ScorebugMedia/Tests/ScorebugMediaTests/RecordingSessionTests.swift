@@ -181,6 +181,23 @@ import XCTest
         XCTAssertEqual(sink.finishCount, 0)
     }
 
+    func testBusyQueueSkipsVideoAndKeepsAudioWhenAskedTo() async throws {
+        let gate = RecordingGate()
+        let sink = RecordingTestSink(appendGate: gate)
+        let session = try RecordingSession(sink: sink, maxItems: 8, dropsVideoWhenBusy: true)
+        try await session.start(at: .zero)
+        XCTAssertTrue(session.offer(try audio(0)))
+        await gate.waitUntilEntered()
+        // Six of eight places may hold video; the rest is audio's.
+        for index in 0..<9 { _ = session.offer(try video(index)) }
+        XCTAssertEqual(session.snapshot.droppedVideoFrames, 3)
+        XCTAssertTrue(session.offer(try audio(1)))
+        XCTAssertEqual(session.snapshot.state, .recording)
+        gate.release()
+        _ = try await session.stop()
+        XCTAssertEqual(session.snapshot.writtenSamples, 8)
+    }
+
     func testCaptureFailureDuringFinishCannotBecomeSuccess() async throws {
         let gate = RecordingAsyncGate()
         let sink = RecordingTestSink(finishGate: gate)
@@ -541,7 +558,9 @@ private func audio(_ index: Int) throws -> CapturedMediaSample {
     return try CapturedMediaSample(sampleBuffer: XCTUnwrap(sample), kind: .audio)
 }
 
-private func video(_ index: Int) throws -> CapturedMediaSample {
+private func video(_ index: Int) throws -> CapturedMediaSample { try testVideoSample(index, rate: 30) }
+
+func testVideoSample(_ index: Int, rate: Int32) throws -> CapturedMediaSample {
     var pixel: CVPixelBuffer?
     XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 320, 240,
         kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -556,8 +575,8 @@ private func video(_ index: Int) throws -> CapturedMediaSample {
     var format: CMVideoFormatDescription?
     XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
         imageBuffer: buffer, formatDescriptionOut: &format), noErr)
-    var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
-        presentationTimeStamp: CMTime(value: Int64(index), timescale: 30), decodeTimeStamp: .invalid)
+    var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: rate),
+        presentationTimeStamp: CMTime(value: Int64(index), timescale: rate), decodeTimeStamp: .invalid)
     var sample: CMSampleBuffer?
     XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
         imageBuffer: buffer, formatDescription: try XCTUnwrap(format), sampleTiming: &timing,

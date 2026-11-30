@@ -150,7 +150,6 @@ private final class CaptureIngress: @unchecked Sendable {
             guard !closed else { return false }
             let reason: String
             switch event {
-            case .droppedSample: reason = "Capture dropped a sample"
             case .interrupted: reason = "Capture interrupted"
             case .failed: reason = "Capture failed"
             }

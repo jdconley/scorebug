@@ -181,6 +181,20 @@ import XCTest
         await first.stop(); await second.stop()
     }
 
+    func testTapThinsAFasterRecordingForTheStream() async throws {
+        for (rate, kept) in [(Int32(24), 24), (30, 30), (60, 30), (120, 30)] {
+            let session = try PublishingSession(publisher: PublisherFixture(), maxItems: 200, maxBytes: 64 * 1024 * 1024)
+            try await session.start()
+            let tap = PublishingTap(maxVideoRate: 30)
+            tap.attach(session)
+            let accepted = try (0..<Int(rate)).filter { tap.offer(try testVideoSample($0, rate: rate)) }.count
+            XCTAssertEqual(accepted, kept, "\(rate) fps")
+            XCTAssertTrue(tap.offer(try publishingAudio(1)))
+            XCTAssertTrue(tap.offer(try publishingAudio(1)), "Sound is never thinned")
+            await session.stop()
+        }
+    }
+
     func testDefaultLimitsBoundEightItemsAndTwelveMiBIndependently() async throws {
         for bytes in [2, 2 * 1024 * 1024] {
             let gate = PublishingGate()
