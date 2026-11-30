@@ -40,7 +40,7 @@ struct LiveScreen: View {
             if camera.settings.grid { GridLines().ignoresSafeArea() }
             Group {
                 if live.tapsScore { tapHalves }
-                else { FocusLayer(camera: camera, convert: preview.devicePoint) }
+                else { FocusLayer(camera: camera, pinching: pinching, convert: preview.devicePoint) }
             }
             .ignoresSafeArea()
             controls
@@ -195,6 +195,8 @@ struct LiveScreen: View {
                 pill
             }
         }
+        .lineLimit(1)
+        .fixedSize()
         .frame(minHeight: 44)
     }
 

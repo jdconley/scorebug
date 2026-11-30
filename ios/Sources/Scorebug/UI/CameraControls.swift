@@ -13,7 +13,7 @@ struct ShutterButton: View {
             .animation(.snappy(duration: 0.2), value: recording)
             .accessibilityLabel(recording ? "Stop" : "Start")
             .accessibilityIdentifier("live.shutter")
-            .accessibilityValue(recording ? "Recording" : "Ready")
+            .accessibilityValue(busy ? (recording ? "Starting" : "Saving") : recording ? "Recording" : "Ready")
     }
 }
 
@@ -147,29 +147,42 @@ struct CameraSettingsView: View {
 /// Tap to focus and expose, hold to lock, drag up or down to brighten or darken.
 struct FocusLayer: View {
     @ObservedObject var camera: CameraModel
+    /// Two fingers are zooming.
+    let pinching: Bool
     /// View point to sensor point.
     let convert: (CGPoint) -> CGPoint
     @State private var spot: CGPoint?
+    @State private var touch: CGPoint?
     @State private var biasStart: Float?
+    @State private var handled = false
     @State private var shown = 0
 
     var body: some View {
         GeometryReader { _ in
             Color.clear.contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 14)
+                .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { drag in
-                        guard spot != nil else { return }
+                        if touch == nil { touch = drag.startLocation; handled = false }
+                        guard !pinching, abs(drag.translation.height) > 14, spot != nil else { return }
+                        handled = true
                         let start = biasStart ?? camera.exposureBias
                         biasStart = start
                         camera.setExposureBias(start - Float(drag.translation.height / 90))
                         shown += 1
                     }
-                    .onEnded { _ in biasStart = nil })
-                .simultaneousGesture(SpatialTapGesture().onEnded { tap in focus(tap.location, locked: false) })
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.7).sequenced(before: DragGesture(minimumDistance: 0))
-                    .onChanged { value in
-                        if case .second(true, let drag?) = value, !camera.focusLocked { focus(drag.startLocation, locked: true) }
+                    .onEnded { drag in
+                        if !handled, !pinching, hypot(drag.translation.width, drag.translation.height) < 14 {
+                            focus(drag.startLocation, locked: false)
+                        }
+                        touch = nil; biasStart = nil
                     })
+                .task(id: touch) {
+                    guard let touch else { return }
+                    try? await Task.sleep(for: .milliseconds(650))
+                    guard !Task.isCancelled, !handled, !pinching else { return }
+                    handled = true
+                    focus(touch, locked: true)
+                }
             if let spot {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 3).stroke(Theme.warn, lineWidth: 1.5).frame(width: 70, height: 70)

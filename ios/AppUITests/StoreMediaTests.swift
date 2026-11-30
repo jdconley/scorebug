@@ -31,6 +31,9 @@ final class StoreMediaTests: XCTestCase {
         let name = app.textFields["createTeam.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Wildcats 14 Blue")
+        // The keyboard moves the button as it slides in.
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
+        Thread.sleep(forTimeInterval: 1)
         app.buttons["createTeam.submit"].tap()
         XCTAssertTrue(app.buttons["team.invite"].waitForExistence(timeout: 15))
         if app.buttons["team.channel.connect"].waitForExistence(timeout: 5) {
@@ -107,6 +110,9 @@ final class StoreMediaTests: XCTestCase {
         let name = app.textFields["createTeam.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Wildcats 14 Blue")
+        // The keyboard moves the button as it slides in.
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
+        Thread.sleep(forTimeInterval: 1)
         app.buttons["createTeam.submit"].tap()
         XCTAssertTrue(app.buttons["team.channel.connect"].waitForExistence(timeout: 15))
         signIn(app, button: "team.channel.connect")
