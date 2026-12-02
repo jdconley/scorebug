@@ -196,6 +196,17 @@ import XCTest
         XCTAssertTrue(feedback.contains(.problem))
     }
 
+    func testPointTappedAsTheStreamStartsStillCounts() async {
+        let board = await makeBoard()
+        await server.bumpRevision("m1")
+        board.tap(.left)
+        await settle(board)
+        XCTAssertNil(board.problem)
+        XCTAssertEqual(board.snapshot?.score.home, 1)
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.home, 1, "counted once")
+    }
+
     func testOfflinePointIsCheckedThenSentWhenBack() async {
         let board = await makeBoard()
         await server.set(dropNextReply: true) // the point arrives, the reply is lost

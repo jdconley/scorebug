@@ -140,7 +140,7 @@ struct MatchRecap: Codable, Equatable {
     }
 }
 
-/// Non-secret preferences: the last New match sheet, the last match card and (Debug) the server.
+/// Non-secret preferences: the last New match sheet, the last match card, the camera and (Debug) the server.
 final class AppPreferences {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -159,6 +159,15 @@ final class AppPreferences {
     var lastMatch: MatchRecap? {
         get { read("scorebug.lastMatch") }
         set { write(newValue, "scorebug.lastMatch") }
+    }
+    var cameraSettings: CameraSettings {
+        get { read("scorebug.camera") ?? CameraSettings() }
+        set { write(newValue, "scorebug.camera") }
+    }
+    /// The live screen has shown how it works once.
+    var sawLiveTutorial: Bool {
+        get { defaults.bool(forKey: "scorebug.sawLiveTutorial") }
+        set { defaults.set(newValue, forKey: "scorebug.sawLiveTutorial") }
     }
     /// Debug builds only: another server for local development, like http://localhost:8787.
     var serverOverride: String? {

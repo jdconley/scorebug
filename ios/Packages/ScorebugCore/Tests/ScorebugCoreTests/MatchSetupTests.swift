@@ -82,7 +82,7 @@ final class MatchSetupTests: XCTestCase {
     }
 
     func testDraftPersistsAsJSON() throws {
-        var draft = NewMatchDraft(recordIn4K: true)
+        var draft = NewMatchDraft(format: .bestOf5)
         draft.team1.setName("Cascade")
         draft.team1.setShortName("CAS")
         let decoded = try JSONDecoder().decode(NewMatchDraft.self, from: JSONEncoder().encode(draft))

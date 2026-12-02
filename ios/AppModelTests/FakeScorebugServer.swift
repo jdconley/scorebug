@@ -393,6 +393,8 @@ actor FakeScorebugServer {
     }
 
     /// Jumps a match straight to a score (test setup only).
+    /// A change that isn't the score, like going live.
+    func bumpRevision(_ id: String) { matches[id]?.snapshot.revision += 1 }
     func force(_ gameId: String, home: Int, away: Int, set: Int = 1, homeSets: Int = 0, awaySets: Int = 0) {
         guard var match = matches[gameId] else { return }
         match.snapshot.score = MatchScore(home: home, away: away, set: set, homeSets: homeSets, awaySets: awaySets)

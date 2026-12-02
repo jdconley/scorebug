@@ -2,53 +2,53 @@ import Combine
 import Foundation
 import ScorebugCore
 
-/// The filming phone's live screen: recording and the stream start together,
-/// and the stream can fail, reconnect or be skipped without touching the recording.
+/// The filming phone's live screen. The camera opens first; recording and the stream start
+/// together with the shutter, and the stream can fail, reconnect or be skipped without
+/// touching the recording.
 @MainActor final class LiveModel: ObservableObject {
     let scoreboard: ScoreboardModel
     let film: FilmModel
+    let camera: CameraModel
     let streaming: CaptureStreamingModel
     let session: MatchSession
 
-    @Published private(set) var began = false
+    /// Filmed at least once here, so taps score rather than focus.
+    @Published private(set) var hasFilmed = false
     @Published private(set) var finishing = false
 
     /// Nil on a phone that joined with a code: it records but doesn't stream.
     private let access: TeamAccess?
     private let preferences: AppPreferences
-    private let recordIn4K: Bool
     private var bag: Set<AnyCancellable> = []
 
-    init(session: MatchSession, access: TeamAccess?, scoreboard: ScoreboardModel, film: FilmModel,
-         streaming: CaptureStreamingModel, preferences: AppPreferences, recordIn4K: Bool) {
+    init(session: MatchSession, access: TeamAccess?, scoreboard: ScoreboardModel, film: FilmModel, camera: CameraModel,
+         streaming: CaptureStreamingModel, preferences: AppPreferences) {
         self.session = session
         self.access = access
         self.scoreboard = scoreboard
         self.film = film
+        self.camera = camera
         self.streaming = streaming
         self.preferences = preferences
-        self.recordIn4K = recordIn4K
         // Re-publish engine changes so one observed object drives the screen.
         film.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &bag)
+        camera.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &bag)
         streaming.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &bag)
         scoreboard.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &bag)
     }
 
-    /// Go live: start recording, then (unless record only) the stream.
-    func begin() async {
-        guard !began else { return }
-        began = true
-        await startRecording()
-    }
-
-    /// Starts (or restarts) the recording.
+    /// The shutter: starts recording, then (unless record only) the stream.
     func startRecording() async {
-        guard film.canStart, !Task.isCancelled, !finishing else { return }
-        film.selectQuality(recordIn4K ? .uhd2160 : .hd1080)
+        guard film.canStart, !finishing else { return }
+        await camera.settle()
+        guard film.canStart, !finishing, camera.state == .ready else { return }
+        film.select(camera.settings.profile)
         await film.start()
         noteRecording()
+        guard film.state == .recording else { return }
+        hasFilmed = true
         // The stream rides on the recording, never the other way round.
-        guard film.state == .recording, !session.recordOnly, let access else { return }
+        guard !session.recordOnly, let access else { return }
         streaming.endpoint = access.endpoint
         streaming.sessionToken = access.token
         streaming.teamId = access.teamId
@@ -56,37 +56,59 @@ import ScorebugCore
         streaming.requestStartStreaming()
     }
 
-    /// Shown when the camera isn't recording (start failed, or it stopped with an error).
-    var canStartRecording: Bool { began && !finishing && !film.canStop && film.state != .stopping }
+    /// Saves the video and stops the stream; the match stays open and can be filmed again.
+    func stopRecording() async {
+        guard film.canStop, !finishing else { return }
+        noteRecording()
+        scoreboard.isLiveForWatch = false
+        let stream = Task { [streaming] in await streaming.stopStreaming() }
+        await film.stop()
+        await stream.value
+    }
 
-    var isRecording: Bool { film.state == .recording || film.state == .starting }
-    var isLive: Bool { streaming.status == .live || streaming.status == .reconnecting }
-
-    /// "REC 1080p"
-    var recordingLabel: String {
-        switch film.state {
-        case .starting: "Starting camera…"
-        case .recording: "REC \(film.recordingQuality.label)"
-        case .stopping: "Saving…"
-        case .idle, .failed: "Not recording"
+    /// Back to Home with the match left open. Only while nothing is recording.
+    func leave() -> Task<Void, Never>? {
+        guard !finishing, film.canStart else { return nil }
+        scoreboard.isLiveForWatch = false
+        return Task { [streaming] in
+            await streaming.stopStreaming()
+            await streaming.releaseMatch()
         }
     }
 
-    /// "720p out · good", or nil when record only.
-    var streamLabel: String? {
+    var isRecording: Bool { film.state == .recording || film.state == .starting }
+    var isLive: Bool { streaming.status == .live || streaming.status == .reconnecting }
+    var canPressShutter: Bool { !finishing && (isRecording || (film.canStart && camera.state == .ready)) }
+    /// A match in progress scores on tap; before that, a tap focuses.
+    var tapsScore: Bool {
+        if isRecording || hasFilmed { return true }
+        guard let score = scoreboard.snapshot?.score else { return false }
+        return score.set > 1 || score.points(.team1) + score.points(.team2) > 0
+    }
+    /// The stream got through, but at low quality.
+    var streamIsWeak: Bool {
+        guard streaming.status == .live, let rung = streaming.streamQuality else { return false }
+        return rung < .p720
+    }
+
+    /// The stream in words, for VoiceOver and tests.
+    var streamLabel: String {
         guard !session.recordOnly else { return "Record only" }
         switch streaming.status {
-        case .live:
-            guard let rung = streaming.streamQuality else { return "Live" }
-            return "\(rung.label) out · \(rung >= .p720 ? "good" : "weak")"
-        case .reconnecting: return "Reconnecting stream…"
-        case .starting: return "Going live…"
-        case .recordingOnly, .off: return began && film.state == .recording ? "Stream off" : nil
+        case .live: return streaming.streamQuality.map { "Live, \($0.label)" } ?? "Live"
+        case .reconnecting: return "Reconnecting"
+        case .starting: return "Going live"
+        case .recordingOnly, .off: return "Not streaming"
         }
     }
 
     /// A non-blocking stream problem. Recording keeps going regardless.
     var banner: String? {
+        switch camera.state {
+        case .denied: return "Scorebug needs the camera and microphone."
+        case .failed: return "The camera didn't start."
+        default: break
+        }
         if film.state == .failed { return film.message }
         guard !session.recordOnly, streaming.status != .live else { return nil }
         return streaming.message

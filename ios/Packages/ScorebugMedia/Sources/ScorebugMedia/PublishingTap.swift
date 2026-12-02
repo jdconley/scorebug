@@ -9,7 +9,9 @@ public final class PublishingTap: @unchecked Sendable {
     private let lock = NSLock()
     private var attachment: CapturePublishingAttachment?
     private var closed = false
-    public init() {}
+    private let maxVideoRate: Int?
+    /// `maxVideoRate` thins a faster recording for the stream.
+    public init(maxVideoRate: Int? = nil) { self.maxVideoRate = maxVideoRate }
 
     /// Replaces the attachment, including while the publisher is prepared or
     /// starting. False means the recording has closed this tap. Observation owner
@@ -20,7 +22,7 @@ public final class PublishingTap: @unchecked Sendable {
             guard !closed else { return false }
             previous = attachment
             previous?.invalidatePublication()
-            attachment = CapturePublishingAttachment(session: session)
+            attachment = CapturePublishingAttachment(session: session, maxVideoRate: maxVideoRate)
             return true
         }
         withExtendedLifetime(previous) {}
@@ -82,9 +84,23 @@ final class CapturePublishingAttachment: @unchecked Sendable {
     let session: PublishingSession
     private let lock = NSLock()
     private var acceptsPublication = true
-    init(session: PublishingSession) { self.session = session }
+    private let minimumInterval: Double?
+    private var lastVideo: Double?
+    init(session: PublishingSession, maxVideoRate: Int?) {
+        self.session = session
+        // Capture timestamps wander a little; an exact interval would skip frames it should keep.
+        minimumInterval = maxVideoRate.map { 1 / Double($0) - 0.004 }
+    }
     func invalidatePublication() { lock.withLock { acceptsPublication = false } }
     @discardableResult func offer(_ sample: CapturedMediaSample) -> Bool {
-        lock.withLock { acceptsPublication && session.offer(sample) }
+        lock.withLock {
+            guard acceptsPublication else { return false }
+            if sample.kind == .video, let minimumInterval {
+                let time = sample.sampleBuffer.presentationTimeStamp.seconds
+                if let lastVideo, time - lastVideo < minimumInterval { return false }
+                lastVideo = time
+            }
+            return session.offer(sample)
+        }
     }
 }

@@ -18,6 +18,7 @@ struct ScorebugApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var app: AppModel
     @StateObject private var film: FilmModel
+    @StateObject private var camera: CameraModel
     @StateObject private var streaming: CaptureStreamingModel
     @StateObject private var watch = PhoneWatchLink()
     #if DEBUG
@@ -43,21 +44,24 @@ struct ScorebugApp: App {
         #endif
         let streaming = CaptureStreamingModel()
         #if DEBUG && targetEnvironment(simulator)
-        let film = FilmModel(preferences: .standard, configuredSourceFactory: { profile in
+        let backend = SimulatedCamera { profile in
             try SimulatorCaptureSource.make(environment: ProcessInfo.processInfo.environment,
                 supportDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0], profile: profile)
-        }, sinkFactory: { directory, profile in
+        }
+        let film = FilmModel(configuredSourceFactory: { try backend.recordingSource(profile: $0) }, sinkFactory: { directory, profile in
             try SimulatorCaptureSource.makeSink(directory: directory, profile: profile,
                 environment: ProcessInfo.processInfo.environment)
         }, durationReader: { SimulatorCaptureSource.acceptedDuration($0) })
         #else
-        let film = FilmModel(preferences: .standard, configuredSourceFactory: { IOSCameraCaptureSource(profile: $0) })
+        let backend = DeviceCamera()
+        let film = FilmModel(configuredSourceFactory: { try backend.recordingSource(profile: $0) })
         #endif
         film.onCaptureChanged = { [weak streaming] context in streaming?.captureChanged(context, terminalStatus: nil) }
         film.onCaptureFinished = { [weak streaming] context, interrupted in streaming?.captureFinished(context, interrupted: interrupted) }
         _film = StateObject(wrappedValue: film)
         _streaming = StateObject(wrappedValue: streaming)
         let preferences = AppPreferences()
+        _camera = StateObject(wrappedValue: CameraModel(backend: backend, preferences: preferences))
         var server = try! ScoringEndpoint(ScorebugService.url.absoluteString)
         #if DEBUG
         // The Debug menu's server, or SCOREBUG_TEST_API_URL for simulator QA.
@@ -78,7 +82,7 @@ struct ScorebugApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(app: app, film: film, streaming: streaming, watch: watch)
+            RootView(app: app, film: film, camera: camera, streaming: streaming, watch: watch)
                 .preferredColorScheme(.dark)
                 .tint(Theme.text)
                 .onAppear {

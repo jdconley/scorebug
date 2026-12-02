@@ -220,7 +220,7 @@ import XCTest
     func testFourKRecordingStillStreamsAtMost1080p() async throws {
         let model = makeModel()
         let uhd = CurrentCapture(id: "recording-4k", startedAt: "2026-11-15T00:00:00Z", tap: PublishingTap(),
-                                 profile: RecordingQuality.uhd2160.profile)
+                                 profile: ArchiveProfile(CameraFormat(resolution: .uhd2160)))
         await goLive(model, uhd)
         XCTAssertEqual(profiles, [.hd720])
         for _ in 0..<80 { await tick(model, bufferMs: 50) }

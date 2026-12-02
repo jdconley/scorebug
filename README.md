@@ -15,7 +15,7 @@ with a Google account. The iPhone app is headed to the App Store; until then, bu
 go to an internal TestFlight group.
 
 The full path works in production: sign in with Google, connect a YouTube channel
-once, tap **Go live**, and the match appears on YouTube with the score drawn on it.
+once, press the shutter, and the match appears on YouTube with the score drawn on it.
 
 ## How it works
 

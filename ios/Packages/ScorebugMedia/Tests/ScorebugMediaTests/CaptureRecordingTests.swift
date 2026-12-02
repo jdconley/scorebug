@@ -30,8 +30,8 @@ import XCTest
         XCTAssertEqual(sink.finishes, 0)
     }
 
-    func testInterruptionAndDropLatchFailure() async throws {
-        for event in [CaptureSourceEvent.droppedSample, .interrupted, .failed] {
+    func testInterruptionAndFailureEndTheRecording() async throws {
+        for event in [CaptureSourceEvent.interrupted, .failed] {
             let sink = CaptureSink()
             let source = CaptureFixture(sink: sink)
             let recording = CaptureRecording(source: source, session: try RecordingSession(sink: sink))

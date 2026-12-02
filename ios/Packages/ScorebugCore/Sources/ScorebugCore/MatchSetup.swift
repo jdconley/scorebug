@@ -160,13 +160,11 @@ public struct NewMatchDraft: Codable, Equatable, Sendable {
     public var team2: TeamDraft
     public var format: MatchFormat
     public var style: ScorebugStyle
-    public var recordIn4K: Bool
 
     public init(team1: TeamDraft = TeamDraft(color: TeamPalette.team1Default),
                 team2: TeamDraft = TeamDraft(color: TeamPalette.team2Default),
-                format: MatchFormat = .bestOf3, style: ScorebugStyle = .bar, recordIn4K: Bool = false) {
+                format: MatchFormat = .bestOf3, style: ScorebugStyle = .bar) {
         self.team1 = team1; self.team2 = team2; self.format = format; self.style = style
-        self.recordIn4K = recordIn4K
     }
 
     public subscript(slot: TeamSlot) -> TeamDraft {

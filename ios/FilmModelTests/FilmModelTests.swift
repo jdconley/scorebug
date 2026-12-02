@@ -4,28 +4,10 @@ import ScorebugMedia
 import ScorebugCore
 import XCTest
 
-@MainActor final class FilmModelTests: XCTestCase {
-    func testRecordingQualityDefaultsTo1080pAndPersistsThe4KSetting() throws {
-        XCTAssertEqual(RecordingQuality.uhd2160.profile.captureQueueScale, 4)
-        XCTAssertEqual(RecordingQuality.hd1080.profile.captureQueueScale, 1)
-        XCTAssertEqual(RecordingQuality.hd1080.profile, ArchiveProfile())
-        XCTAssertEqual(ArchiveProfile().height, 1080)
-        XCTAssertEqual(ArchiveProfile().framesPerSecond, 30)
-        let suite = "scorebug.film.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let first = FilmModel(preferences: defaults, configuredSourceFactory: { _ in FilmTestSource() })
-        XCTAssertFalse(first.recordsIn4K, "4K is opt-in")
-        XCTAssertEqual(first.profile, RecordingQuality.hd1080.profile)
-        XCTAssertTrue(first.selectQuality(.uhd2160))
-        let relaunched = FilmModel(preferences: defaults, configuredSourceFactory: { _ in FilmTestSource() })
-        XCTAssertTrue(relaunched.recordsIn4K)
-        XCTAssertEqual(relaunched.profile, RecordingQuality.uhd2160.profile)
-        XCTAssertTrue(relaunched.selectQuality(.hd1080))
-        XCTAssertFalse(FilmModel(preferences: defaults, configuredSourceFactory: { _ in FilmTestSource() }).recordsIn4K)
-    }
+private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSecond: 60))
 
-    func testRecordingQualityConfiguresSourceAndArchiveAndLocksDuringCapture() async throws {
+@MainActor final class FilmModelTests: XCTestCase {
+    func testProfileConfiguresSourceAndArchiveAndLocksDuringCapture() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         var sourceProfiles: [ArchiveProfile] = []
@@ -33,20 +15,20 @@ import XCTest
             sourceProfiles.append(profile)
             return FilmTestSource()
         }, sinkFactory: testArchiveSink)
-        XCTAssertEqual(model.profile, RecordingQuality.hd1080.profile)
-        XCTAssertTrue(model.selectQuality(.uhd2160))
+        XCTAssertEqual(model.profile, ArchiveProfile())
+        XCTAssertTrue(model.select(uhd))
         await model.start()
         XCTAssertEqual(model.state, .recording)
-        XCTAssertFalse(model.selectQuality(.hd1080))
-        XCTAssertEqual(model.currentCapture?.profile, RecordingQuality.uhd2160.profile)
+        XCTAssertFalse(model.select(ArchiveProfile()))
+        XCTAssertEqual(model.currentCapture?.profile, uhd)
         let id = try XCTUnwrap(model.currentCapture?.id)
-        XCTAssertEqual(sourceProfiles, [RecordingQuality.uhd2160.profile])
+        XCTAssertEqual(sourceProfiles, [uhd])
         let archive = try ArchiveSegmentStore.recover(directory: root.appendingPathComponent(id))
-        XCTAssertEqual(archive.profile, RecordingQuality.uhd2160.profile)
+        XCTAssertEqual(archive.profile, uhd)
         await model.stop()
-        XCTAssertTrue(model.selectQuality(.hd1080))
+        XCTAssertTrue(model.select(ArchiveProfile()))
         await model.start()
-        XCTAssertEqual(sourceProfiles, [RecordingQuality.uhd2160.profile, RecordingQuality.hd1080.profile])
+        XCTAssertEqual(sourceProfiles, [uhd, ArchiveProfile()])
         await model.stop()
     }
 
@@ -242,10 +224,10 @@ import XCTest
         let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { source }, sinkFactory: testArchiveSink)
         let starting = Task { await model.start() }
         await gate.waitUntilEntered()
-        XCTAssertFalse(model.selectQuality(.uhd2160), "Quality locks during source preparation")
+        XCTAssertFalse(model.select(uhd), "Quality locks during source preparation")
         let stopping = Task { await model.stop() }
         while model.state != .stopping { await Task.yield() }
-        XCTAssertFalse(model.selectQuality(.uhd2160), "Quality locks until shutdown joins")
+        XCTAssertFalse(model.select(uhd), "Quality locks until shutdown joins")
         await gate.release()
         await starting.value
         await stopping.value

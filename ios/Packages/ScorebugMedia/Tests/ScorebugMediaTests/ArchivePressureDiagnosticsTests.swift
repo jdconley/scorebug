@@ -140,7 +140,7 @@ final class ArchivePressureDiagnosticsTests: XCTestCase {
         XCTAssertFalse(owner.snapshot.validity.timingValid)
         XCTAssertNil(owner.snapshot.firstFailure?.detectedAt)
         let mailbox = try BoundedMailbox<CapturedMediaSample>(maxItems: 1, maxBytes: 1, overflowPolicy: .rejectNew)
-        let terminal = RecordingSessionSnapshot(state: .failed, failure: .captureFailed("sensitive"), writtenSamples: 0, queue: mailbox.statistics)
+        let terminal = RecordingSessionSnapshot(state: .failed, failure: .captureFailed("sensitive"), writtenSamples: 0, droppedVideoFrames: 0, queue: mailbox.statistics)
         let closed = owner.close(snapshot: terminal)
         let reads = clock.reads
         clock.advance(5)

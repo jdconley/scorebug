@@ -1,7 +1,7 @@
 import ScorebugCore
 import SwiftUI
 
-/// Everything for a match on one sheet. "Go live" starts recording and the stream together.
+/// Everything for a match on one sheet. Filming starts from the camera it opens.
 struct NewMatchSheet: View {
     @ObservedObject var app: AppModel
     @StateObject private var model: NewMatchModel
@@ -105,16 +105,6 @@ struct NewMatchSheet: View {
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("newMatch.streamTo")
-            Divider().overlay(Theme.line).padding(.leading, 14)
-            Toggle(isOn: $model.draft.recordIn4K) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Record in 4K")
-                    Text("Runs the phone hotter. The stream stays 1080p or lower.").font(.caption).foregroundStyle(Theme.secondary)
-                }
-            }
-            .tint(Theme.ok)
-            .padding(.horizontal, 14).frame(minHeight: 60)
-            .accessibilityIdentifier("newMatch.record4K")
         }
         .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -127,26 +117,12 @@ struct NewMatchSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("newMatch.goLiveBlocked")
             }
-            if recordOnlyChoice {
-                Button { start(recordOnly: true) } label: { busyLabel("Start recording") }
-                    .buttonStyle(BigButtonStyle())
-                    .disabled(!model.canStart)
-                    .accessibilityIdentifier("newMatch.record")
-            } else {
-                Button { start(recordOnly: false) } label: {
-                    HStack(spacing: 10) {
-                        Circle().fill(.white).frame(width: 10, height: 10).accessibilityHidden(true)
-                        busyLabel("Go live")
-                    }
-                }
-                .buttonStyle(BigButtonStyle(kind: .live))
-                .disabled(!model.canStart)
-                .accessibilityIdentifier("newMatch.goLive")
-                Button("Record only, don't stream") { start(recordOnly: true) }
-                    .foregroundStyle(Theme.muted).frame(minHeight: 44)
-                    .disabled(!model.canStart)
-                    .accessibilityIdentifier("newMatch.recordOnly")
+            Button { start() } label: {
+                if model.busy { ProgressView().tint(Theme.ground) } else { Label("Open camera", systemImage: "video.fill") }
             }
+            .buttonStyle(BigButtonStyle())
+            .disabled(!model.canStart)
+            .accessibilityIdentifier("newMatch.start")
             if !model.draft.isValid, let issue = model.issues.first {
                 Text(issue.message).font(.footnote).foregroundStyle(Theme.secondary)
             }
@@ -154,13 +130,9 @@ struct NewMatchSheet: View {
         .padding(.top, 6)
     }
 
-    @ViewBuilder private func busyLabel(_ title: String) -> some View {
-        if model.busy { ProgressView().tint(.white) } else { Text(title) }
-    }
-
-    private func start(recordOnly: Bool) {
+    private func start() {
         Task {
-            guard let session = await model.start(recordOnly: recordOnly) else { return }
+            guard let session = await model.start(recordOnly: recordOnlyChoice) else { return }
             dismiss()
             app.begin(session)
         }

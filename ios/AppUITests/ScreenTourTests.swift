@@ -150,6 +150,10 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["home.settings"].tap()
         XCTAssertTrue(app.buttons["settings.signOut"].waitForExistence(timeout: 5))
         shot(app, "14-settings")
+        app.buttons["settings.camera"].tap()
+        XCTAssertTrue(app.buttons["settings.camera.fps"].waitForExistence(timeout: 5))
+        shot(app, "14c-settings-camera")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["settings.deleteAccount"].tap()
         let confirm = app.alerts.buttons["settings.deleteAccount.confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
@@ -165,13 +169,35 @@ final class ScreenTourTests: XCTestCase {
         shot(app, "15-new-match")
         app.swipeUp()
         shot(app, "16-new-match-go-live")
-        let goLive = app.buttons["newMatch.goLive"]
-        if goLive.exists, goLive.isEnabled {
-            goLive.tap()
-            let watchLink = app.buttons["live.watchLink"]
-            XCTAssertTrue(watchLink.waitForExistence(timeout: 40))
-            Thread.sleep(forTimeInterval: 2)
-            shot(app, "17-live-watch-link")
+        let start = app.buttons["newMatch.start"]
+        if start.exists, start.isEnabled {
+            start.tap()
+            // The camera, with the first-time tutorial over it and nothing recording.
+            let tutorial = app.buttons["live.tutorial"]
+            XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
+            shot(app, "17-tutorial")
+            tutorial.tap()
+            let shutter = app.buttons["live.shutter"]
+            XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+            XCTAssertEqual(shutter.value as? String, "Ready")
+            XCTAssertFalse(app.buttons["live.tap.left"].exists, "taps focus until filming starts")
+            shot(app, "17b-camera")
+            app.buttons["camera.lens..5"].tap()
+            app.buttons["live.format"].tap()
+            XCTAssertTrue(app.buttons["60"].waitForExistence(timeout: 5))
+            app.buttons["60"].tap()
+            shot(app, "17c-camera-options")
+            app.buttons["30"].tap() // the Simulator's camera has one frame rate
+            app.buttons["camera.panel.close"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+            shutter.tap()
+            XCTAssertTrue(app.buttons["live.tap.left"].waitForExistence(timeout: 10))
+            app.buttons["live.tap.left"].tap()
+            Thread.sleep(forTimeInterval: 8)
+            shot(app, "17d-live")
+            app.buttons["live.menu"].tap()
+            let watchLink = app.buttons["Share watch link"]
+            XCTAssertTrue(watchLink.waitForExistence(timeout: 20))
+            shot(app, "17e-menu")
             watchLink.tap()
             Thread.sleep(forTimeInterval: 2)
             shot(app, "18-share-watch-link")
@@ -179,7 +205,7 @@ final class ScreenTourTests: XCTestCase {
             XCUIApplication().swipeDown(velocity: .fast)
             Thread.sleep(forTimeInterval: 1)
             if app.buttons["Close"].exists { app.buttons["Close"].tap() }
-            app.buttons["live.end"].tap()
+            shutter.tap()
             app.buttons["End match"].firstMatch.tap()
             XCTAssertTrue(app.buttons["matchOver.done"].waitForExistence(timeout: 30))
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: app.buttons["matchOver.done"])

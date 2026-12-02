@@ -213,7 +213,7 @@ import XCTest
         XCTAssertTrue(closed.coverage.session)
         XCTAssertTrue(closed.coverage.persistence)
         XCTAssertEqual(closed.profile, profile)
-        XCTAssertEqual(closed.queueLimits?.maxItems, "24")
+        XCTAssertEqual(closed.queueLimits?.maxItems, "96")
     }
 
     func testNativeComponentAttachmentsEncodeActualCoverageAndProfile() async throws {

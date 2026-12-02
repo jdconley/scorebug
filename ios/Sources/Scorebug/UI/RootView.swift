@@ -5,11 +5,12 @@ import UIKit
 struct RootView: View {
     @ObservedObject var app: AppModel
     @ObservedObject var film: FilmModel
+    let camera: CameraModel
     @ObservedObject var streaming: CaptureStreamingModel
     @ObservedObject var watch: PhoneWatchLink
 
     var body: some View {
-        withLinks.modifier(EngineMonitors(film: film, streaming: streaming))
+        withLinks.modifier(EngineMonitors(film: film, camera: camera, streaming: streaming))
     }
 
     private var withLinks: some View {
@@ -26,9 +27,9 @@ struct RootView: View {
         case .signIn:
             SignInView(app: app)
         case .home:
-            HomeView(app: app, film: film)
+            HomeView(app: app, film: film, camera: camera)
         case .filming(let session):
-            LiveScreen(app: app, session: session, film: film, streaming: streaming, watch: watch)
+            LiveScreen(app: app, session: session, film: film, camera: camera, streaming: streaming, watch: watch)
                 .id(session.credential.gameId)
         case .scoring(let session):
             ScorerScreen(app: app, session: session, watch: watch)
@@ -39,6 +40,7 @@ struct RootView: View {
 /// Recording health, stream control and stream health polling while the app is active.
 private struct EngineMonitors: ViewModifier {
     @ObservedObject var film: FilmModel
+    @ObservedObject var camera: CameraModel
     @ObservedObject var streaming: CaptureStreamingModel
     @Environment(\.scenePhase) private var scenePhase
 
@@ -47,12 +49,15 @@ private struct EngineMonitors: ViewModifier {
             .task(id: scenePhase) { await monitorRecording() }
             .task(id: scenePhase) { await monitorStreamingControl() }
             .task(id: scenePhase) { await monitorStreamingHealth() }
-            .onChange(of: film.state) { _, state in updateIdleTimer(state) }
+            .onChange(of: film.state) { _, _ in updateIdleTimer() }
+            .onChange(of: camera.state) { _, _ in updateIdleTimer() }
             .onChange(of: scenePhase) { _, phase in stopIfBackgrounded(phase) }
     }
 
-    @MainActor private func updateIdleTimer(_ state: FilmModel.State) {
-        UIApplication.shared.isIdleTimerDisabled = state == .starting || state == .recording || state == .stopping
+    /// The screen stays on while the camera is.
+    @MainActor private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = camera.state == .opening || camera.state == .ready ||
+            film.canStop || film.state == .stopping
     }
 
     /// Recording needs the app open; leaving it saves what was filmed.

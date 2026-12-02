@@ -3,27 +3,6 @@ import Combine
 import Foundation
 import ScorebugMedia
 
-/// Local recording resolution. 1080p30 by default; 4K is an opt-in that runs
-/// hotter. The live stream ladder is independent and never exceeds 1080p.
-enum RecordingQuality: String, CaseIterable, Identifiable {
-    case hd1080, uhd2160
-    static let recordIn4KKey = "scorebug.recording.recordIn4K"
-    var id: String { rawValue }
-    var label: String { self == .hd1080 ? "1080p" : "4K" }
-    var profile: ArchiveProfile {
-        self == .hd1080 ? ArchiveProfile() : ArchiveProfile(width: 3840, height: 2160, videoBitRate: 30_000_000)
-    }
-    static func saved(in defaults: UserDefaults) -> RecordingQuality {
-        defaults.bool(forKey: recordIn4KKey) ? .uhd2160 : .hd1080
-    }
-}
-
-extension ArchiveProfile {
-    var isUHDRecording: Bool { width == 3840 && height == 2160 }
-    // Preserve the same bounded number of NV12 frames at either offered quality.
-    var captureQueueScale: Int { isUHDRecording ? 4 : 1 }
-}
-
 struct CurrentCapture: Sendable {
     let id: String
     let startedAt: String
@@ -52,35 +31,16 @@ struct CurrentCapture: Sendable {
     @Published private(set) var writtenSamples = 0
     @Published private(set) var isScanning = false
     private var rescan = false
-    #if os(iOS)
-    @Published private(set) var captureSession: AVCaptureSession?
-    #if os(iOS)
-    /// 0 when the phone is held landscape right, 180 landscape left (see CameraPreviewView).
-    private(set) var captureRotationAngle: CGFloat = 0
-    private weak var liveCameraSource: IOSCameraCaptureSource?
-    /// Records and streams the way the screen shows it, including a turn mid-recording.
-    func setCaptureRotation(_ angle: CGFloat) {
-        guard angle == 0 || angle == 180, angle != captureRotationAngle else { return }
-        captureRotationAngle = angle
-        liveCameraSource?.setVideoRotationAngle(angle)
-    }
-    #endif
-    #endif
-
     var canStart: Bool { state == .idle || state == .failed }
     var canStop: Bool { state == .starting || state == .recording }
     private let library: RecordingLibrary
     @Published private(set) var profile: ArchiveProfile
-    var recordingQuality: RecordingQuality { profile.width == 3840 && profile.height == 2160 ? .uhd2160 : .hd1080 }
-    @discardableResult func selectQuality(_ quality: RecordingQuality) -> Bool {
+    /// What the next recording is. Refused while one runs.
+    @discardableResult func select(_ profile: ArchiveProfile) -> Bool {
         guard canStart else { return false }
-        profile = quality.profile
-        preferences?.set(quality == .uhd2160, forKey: RecordingQuality.recordIn4KKey)
+        self.profile = profile
         return true
     }
-    /// Persisted "Record in 4K" setting; off records 1080p30.
-    var recordsIn4K: Bool { recordingQuality == .uhd2160 }
-    private let preferences: UserDefaults?
     private let sourceFactory: (ArchiveProfile) throws -> any CaptureSource
     private let sinkFactory: RecordingLibrary.SinkFactory
     private let durationReader: @Sendable (any RecordingArchiveSink) -> Double?
@@ -128,16 +88,14 @@ struct CurrentCapture: Sendable {
                   sinkFactory: sinkFactory, durationReader: durationReader)
     }
 
-    init(library: RecordingLibrary = RecordingLibrary(), profile: ArchiveProfile? = nil,
-         preferences: UserDefaults? = nil,
+    init(library: RecordingLibrary = RecordingLibrary(), profile: ArchiveProfile = ArchiveProfile(),
          configuredSourceFactory: @escaping (ArchiveProfile) throws -> any CaptureSource,
          sinkFactory: @escaping RecordingLibrary.SinkFactory = RecordingLibrary.defaultSinkFactory,
          durationReader: @escaping @Sendable (any RecordingArchiveSink) -> Double? = {
              ($0 as? SegmentedArchiveSink)?.writer.acceptedDuration
          }) {
         self.library = library
-        self.preferences = preferences
-        self.profile = profile ?? preferences.map { RecordingQuality.saved(in: $0).profile } ?? ArchiveProfile()
+        self.profile = profile
         self.sourceFactory = configuredSourceFactory
         self.sinkFactory = sinkFactory
         self.durationReader = durationReader
@@ -166,13 +124,10 @@ struct CurrentCapture: Sendable {
                 created.sink.cancel()
                 throw error
             }
-            #if os(iOS)
-            captureSession = (source as? IOSCameraCaptureSource)?.previewSession
-            (source as? IOSCameraCaptureSource)?.setVideoRotationAngle(captureRotationAngle)
-            liveCameraSource = source as? IOSCameraCaptureSource
-            #endif
-            let tap = PublishingTap()
-            let session = try RecordingSession(sink: created.sink, maxBytes: 24 * 1024 * 1024 * profile.captureQueueScale)
+            // The stream is 30 frames a second at most, whatever is recorded.
+            let tap = PublishingTap(maxVideoRate: profile.framesPerSecond > 30 ? 30 : nil)
+            let session = try RecordingSession(sink: created.sink, maxItems: 96 * max(1, profile.framesPerSecond / 30),
+                                               maxBytes: 24 * 1024 * 1024 * profile.captureQueueScale, dropsVideoWhenBusy: true)
             #if DEBUG
             fileFixtureSource = source as? FileFixtureCameraSource
             if let owner = archivePressureFactory?(created.id), owner.snapshot.recordingID == created.id {
@@ -254,9 +209,6 @@ struct CurrentCapture: Sendable {
             self.recorder = nil
             draft = nil
             startup = nil
-            #if os(iOS)
-            captureSession = nil
-            #endif
             if let endedCapture { onCaptureFinished?(endedCapture, failure != nil) }
             state = failure == nil ? .idle : .failed
             message = failure ?? "Recording saved on this device."

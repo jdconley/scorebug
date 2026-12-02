@@ -361,9 +361,10 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         }
     }
 
-    /// Leaves the match screen. A finished match becomes the Home card.
-    func finish(lastSnapshot: MatchSnapshot?) {
-        if let lastSnapshot, activeSession?.kind == .filming || lastSnapshot.status == .ended {
+    /// Leaves the match screen. A finished match becomes the Home card; one left open stays
+    /// with its team.
+    func finish(lastSnapshot: MatchSnapshot?, leftOpen: Bool = false) {
+        if let lastSnapshot, !leftOpen, activeSession?.kind == .filming || lastSnapshot.status == .ended {
             preferences.lastMatch = MatchRecap(snapshot: lastSnapshot, date: Date())
         }
         try? store.setValue(MatchSession?.none, for: StoreKey.session)
