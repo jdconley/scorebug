@@ -137,7 +137,8 @@ final class ScoreboardTests: XCTestCase {
 
     func testWatchIntentsRoundTrip() throws {
         let intents: [WatchRemote.Intent] = [.hello, .point(.team1), .point(.team2), .undo, .swapSides,
-                                             .confirmSetEnd, .declineSetEnd, .answerSwap(true), .answerSwap(false)]
+                                             .confirmSetEnd, .declineSetEnd, .answerSwap(true), .answerSwap(false),
+                                             .endSet, .endMatch]
         for intent in intents {
             XCTAssertEqual(WatchRemote.decode(WatchRemote.Intent.self, from: try WatchRemote.message(intent)), intent)
         }

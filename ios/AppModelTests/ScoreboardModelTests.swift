@@ -241,4 +241,64 @@ import XCTest
         XCTAssertTrue(board.isEnded)
         XCTAssertEqual(board.snapshot?.endReason, "Ended by scorer")
     }
+
+    func testWatchEndsASetShortOfTheTargetForTheTeamAhead() async {
+        let board = await makeBoard()
+        await server.force("m1", home: 18, away: 21)
+        await board.poll()
+        XCTAssertNil(board.flow.prompt, "21 doesn't win a set to 25")
+        board.handle(.endSet)
+        await settle(board)
+        XCTAssertEqual(board.snapshot?.score.set, 2)
+        XCTAssertEqual(board.snapshot?.score.awaySets, 1)
+        XCTAssertEqual(board.snapshot?.completedSets.last?.overrideReason, "Ended by scorer")
+        XCTAssertTrue(board.flow.asksToSwap, "then the usual switching-sides question")
+    }
+
+    func testWatchEndingASetTheRulesDecideIsAPlainSetEnd() async {
+        let board = await makeBoard()
+        await server.force("m1", home: 24, away: 20)
+        await board.poll()
+        board.tap(.left)
+        await settle(board)
+        board.declineSetEnd()
+        board.handle(.endSet)
+        await settle(board)
+        XCTAssertEqual(board.snapshot?.score.homeSets, 1)
+        XCTAssertNil(board.snapshot?.completedSets.last?.overrideReason)
+    }
+
+    func testWatchEndingTheDecidingSetEndsTheMatch() async {
+        let board = await makeBoard()
+        await server.force("m1", home: 10, away: 8, set: 3, homeSets: 1, awaySets: 1)
+        await board.poll()
+        board.handle(.endSet)
+        await settle(board)
+        XCTAssertTrue(board.isEnded)
+        let operations = await server.operations("m1")
+        XCTAssertEqual(Array(operations.suffix(2)), ["end_set", "end_match"])
+    }
+
+    func testWatchCantEndATiedSet() async {
+        let board = await makeBoard()
+        await server.force("m1", home: 12, away: 12)
+        await board.poll()
+        board.handle(.endSet)
+        await settle(board)
+        XCTAssertEqual(board.snapshot?.score.set, 1)
+        let operations = await server.operations("m1")
+        XCTAssertFalse(operations.contains("end_set"))
+    }
+
+    func testWatchEndsTheMatchAtOneSetAll() async throws {
+        let board = await makeBoard()
+        await server.force("m1", home: 0, away: 0, set: 3, homeSets: 1, awaySets: 1)
+        await board.poll()
+        board.handle(.endMatch)
+        for _ in 0..<200 where !board.isEnded { try await Task.sleep(for: .milliseconds(10)) }
+        await settle(board)
+        XCTAssertTrue(board.isEnded)
+        XCTAssertEqual(board.snapshot?.endReason, "Ended by scorer")
+        XCTAssertEqual(board.watchState?.ended, true)
+    }
 }

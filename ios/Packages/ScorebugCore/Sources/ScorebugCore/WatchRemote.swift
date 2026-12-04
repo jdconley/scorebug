@@ -71,6 +71,9 @@ public enum WatchRemote {
         case confirmSetEnd
         case declineSetEnd
         case answerSwap(Bool)
+        /// End the set now: the team ahead wins it, even short of the target score.
+        case endSet
+        case endMatch
 
         private enum CodingKeys: String, CodingKey { case type, team, swap }
         public init(from decoder: Decoder) throws {
@@ -83,6 +86,8 @@ public enum WatchRemote {
             case "confirmSetEnd": self = .confirmSetEnd
             case "declineSetEnd": self = .declineSetEnd
             case "answerSwap": self = .answerSwap(try c.decode(Bool.self, forKey: .swap))
+            case "endSet": self = .endSet
+            case "endMatch": self = .endMatch
             default: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "Unknown intent")
             }
         }
@@ -96,6 +101,8 @@ public enum WatchRemote {
             case .confirmSetEnd: try c.encode("confirmSetEnd", forKey: .type)
             case .declineSetEnd: try c.encode("declineSetEnd", forKey: .type)
             case .answerSwap(let swap): try c.encode("answerSwap", forKey: .type); try c.encode(swap, forKey: .swap)
+            case .endSet: try c.encode("endSet", forKey: .type)
+            case .endMatch: try c.encode("endMatch", forKey: .type)
             }
         }
     }

@@ -159,6 +159,20 @@ import ScorebugCore
         onChange()
     }
 
+    /// Ends the set now, from the Watch: the team ahead wins it, even short of the target score
+    /// (a time cap, or a tournament's own rules). A set the rules already decide ends as usual.
+    func endSetNow() {
+        guard canScore, let snapshot else { return }
+        let home = snapshot.score.points(.team1), away = snapshot.score.points(.team2)
+        guard home != away else { return }
+        let winner: TeamSlot = home > away ? .team1 : .team2
+        flow.decline()
+        let decided = snapshot.pendingSetEnd != nil
+        enqueue(.endSet(winner: decided ? nil : winner.side, overrideReason: decided ? nil : "Ended by scorer"))
+        if snapshot.score.sets(winner) + 1 >= (snapshot.rules.bestOf + 1) / 2 { enqueue(.endMatch(reason: "Match complete")) }
+        onChange()
+    }
+
     /// Ends the match from the End button. Waits for the server so the caller can stop recording after.
     func endMatch(reason: String = "Ended by scorer") async {
         guard isActive else { return }
@@ -176,6 +190,8 @@ import ScorebugCore
         case .confirmSetEnd: confirmSetEnd()
         case .declineSetEnd: declineSetEnd()
         case .answerSwap(let switching): answerSwap(switching)
+        case .endSet: endSetNow()
+        case .endMatch: Task { await endMatch() }
         }
     }
 

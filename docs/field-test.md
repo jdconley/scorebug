@@ -35,7 +35,8 @@ You need the filming iPhone on a tripod, its paired Apple Watch, and a second ph
 - [ ] Tap each half of the picture. The score changes on the phone and, a few seconds later, on
       YouTube. The undo arrow removes the last point on both.
 - [ ] Watch: open Scorebug. The teams and score appear in the same left/right order as the phone.
-      Tap to score, then long-press to undo.
+      Tap to score, then long-press to undo. **•••** → **End set** ends the set for the team ahead,
+      even short of 25; **End match** asks first, then ends it and the phone saves the video.
 - [ ] **•••** → **Invite scorer** on the filming phone. On the second phone, point the camera at the QR code
       and tap **Join and score** (or **Join with a code** and type the code). Score a few points from
       it. The filming phone shows **Take over scoring**; tap it and check scoring

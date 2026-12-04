@@ -36,9 +36,11 @@ struct WatchRootView: View {
 }
 
 /// Two big team-colored halves ordered by court side; tap to score, long-press to undo.
+/// Everything else (end the set, swap, end the match) waits behind one button.
 struct WatchScoreView: View {
     @ObservedObject var link: WatchLink
     let state: WatchRemote.State
+    @State private var showsMore = false
 
     var body: some View {
         VStack(spacing: 4) {
@@ -61,8 +63,9 @@ struct WatchScoreView: View {
                 Button { link.send(.undo, haptic: .directionDown) } label: { Image(systemName: "arrow.uturn.backward") }
                     .disabled(!state.canUndo)
                     .accessibilityLabel("Undo")
-                Button { link.send(.swapSides) } label: { Image(systemName: "arrow.left.arrow.right") }
-                    .accessibilityLabel("Swap sides")
+                Button { showsMore = true } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
+                    .accessibilityIdentifier("watch.more")
             }
             .font(.system(size: 15, weight: .semibold))
             .buttonStyle(.bordered)
@@ -73,6 +76,7 @@ struct WatchScoreView: View {
         }
         .ignoresSafeArea(edges: .bottom)
         .opacity(link.sending ? 0.85 : 1)
+        .sheet(isPresented: $showsMore) { WatchMoreView(link: link) }
     }
 
     private func half(_ team: WatchRemote.Team) -> some View {
@@ -97,6 +101,49 @@ struct WatchScoreView: View {
         .accessibilityLabel("Point to \(team.shortName)")
         .accessibilityValue("\(team.points)")
         .accessibilityHint("Long-press to undo the last point")
+    }
+}
+
+/// End set · Swap sides · End match.
+struct WatchMoreView: View {
+    @ObservedObject var link: WatchLink
+    @State private var confirmsEnd = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                if let state = link.state {
+                    let leader = state.left.points == state.right.points ? nil
+                        : state.left.points > state.right.points ? state.left : state.right
+                    choice("End set \(state.set)",
+                           detail: leader.map { "\($0.shortName) \(max(state.left.points, state.right.points))–\(min(state.left.points, state.right.points))" } ?? "Tied",
+                           icon: "checkmark") { link.send(.endSet, haptic: .success) }
+                        .disabled(leader == nil || !state.canScore)
+                    choice("Swap sides", icon: "arrow.left.arrow.right") { link.send(.swapSides) }
+                    choice("End match", icon: "flag.checkered", tint: Color(hex: "#FF6B60"), closes: false) { confirmsEnd = true }
+                }
+            }
+        }
+        .confirmationDialog("End the match?", isPresented: $confirmsEnd, titleVisibility: .visible) {
+            Button("End match", role: .destructive) { link.send(.endMatch, haptic: .success); dismiss() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func choice(_ title: String, detail: String? = nil, icon: String, tint: Color = .white,
+                        closes: Bool = true, action: @escaping () -> Void) -> some View {
+        Button { action(); if closes { dismiss() } } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).font(.system(size: 17, weight: .semibold)).frame(width: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 16, weight: .semibold))
+                    if let detail { Text(detail).font(.system(size: 13)).foregroundStyle(Color(hex: "#9AA3AE")).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(tint)
+        }
     }
 }
 

@@ -363,12 +363,13 @@ actor FakeScorebugServer {
             if s.score.homeSets >= setsToWin || s.score.awaySets >= setsToWin { return reject("match_already_won") }
             match.history.append((s.score, s.completedSets))
             if side == .home { s.score.home += 1 } else { s.score.away += 1 }
-        case .endSet:
+        case .endSet(let override, let reason):
             if s.score.homeSets >= setsToWin || s.score.awaySets >= setsToWin { return reject("match_already_won") }
             if s.score.home == s.score.away { return reject("tied_set") }
-            guard let winner = Self.setWinner(s) else { return reject("set_not_won") }
+            if (override == nil) != (reason == nil) { return reject("invalid_override") }
+            guard let winner = override ?? Self.setWinner(s) else { return reject("set_not_won") }
             match.history.append((s.score, s.completedSets))
-            s.completedSets.append(MatchSetResult(set: s.score.set, home: s.score.home, away: s.score.away, winner: winner, overrideReason: nil))
+            s.completedSets.append(MatchSetResult(set: s.score.set, home: s.score.home, away: s.score.away, winner: winner, overrideReason: reason))
             if winner == .home { s.score.homeSets += 1 } else { s.score.awaySets += 1 }
             if s.score.homeSets < setsToWin && s.score.awaySets < setsToWin {
                 s.score.home = 0; s.score.away = 0; s.score.set += 1
