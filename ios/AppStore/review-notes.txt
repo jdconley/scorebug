@@ -15,7 +15,7 @@ WITH A YOUTUBE CHANNEL
 On the team screen tap "Connect a YouTube channel" and approve access, then New match, Open camera and the shutter to go live. The broadcast is unlisted; Share watch link in the ... menu shares it.
 
 APPLE WATCH
-With a match open on the iPhone, the Watch app shows the score; tap a team to add a point, and confirm set ends from the wrist.
+With a match open on the iPhone, the Watch app shows the score; tap a team to add a point, confirm set ends, and end a set or the match from the ... button.
 
 DELETING AN ACCOUNT
 Settings (gear on the home screen) > Delete account deletes the account and its data on our server.
