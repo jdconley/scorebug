@@ -313,6 +313,14 @@ final class FileFixtureCameraSourceTests: XCTestCase {
     }
 
     func testAdapterRecordsThroughNativeArchiveUntilExplicitStop() async throws {
+        // GitHub's virtual Macs sometimes fail the first video decode in a process
+        // (VTDecompression -12902, VTParavirtualization -19093), which ends the capture.
+        // That is the runner, not the code under test: try once more on a fresh source.
+        do { try await recordsThroughNativeArchiveUntilExplicitStop() }
+        catch RecordingSessionError.captureFailed { try await recordsThroughNativeArchiveUntilExplicitStop() }
+    }
+
+    private func recordsThroughNativeArchiveUntilExplicitStop() async throws {
         // Paced delivery never exceeds 30 fps, so after the 10th frame the 60-frame
         // file needs ~1.7 s more to reach its end (which reports .interrupted).
         let frames = 60
