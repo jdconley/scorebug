@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestApp, MEMBER_TOKEN, phoneAuth } from './helpers.js';
 import type { MatchStore } from '../src/matches-store.js';
 import type { RouteConfig } from '../src/config.js';
@@ -62,6 +62,41 @@ it('requires scoped credentials for media reads and capture role for recording r
   const publicState = await (await f.request('/v1/matches/match/media', f.scorer.token)).json();
   expect(publicState.snapshot.recordings).toHaveLength(1);
   expect(JSON.stringify(publicState)).not.toContain(f.capture.token);
+});
+it('logs the capture phone stream stats as one line, without credentials', async () => {
+  const f = await fixture();
+  const stats = {
+    publishingAttemptId: '0b6d8d1e-6a55-4c4e-9f2a-7f1c2b3a4d5e',
+    rung: '720p',
+    thermal: 'fair',
+    rttMs: 88.5,
+    sendRateMbps: 3.1,
+    senderBufferMs: 140,
+    sentPackets: 36686,
+    retransmittedPackets: 4779,
+    droppedPackets: 0,
+    queueDropped: 2,
+  };
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const path = '/v1/matches/match/media/stats';
+    expect((await f.request(path, f.scorer.token, stats)).status).toBe(403);
+    expect((await f.request(path, f.capture.token, { ...stats, rung: '4k' })).status).toBe(400);
+    expect((await f.request(path, f.capture.token, { ...stats, token: 'x' })).status).toBe(400);
+    expect(log).not.toHaveBeenCalled();
+    expect((await f.request(path, f.capture.token, stats)).status).toBe(204);
+    expect(log).toHaveBeenCalledTimes(1);
+    const line = String(log.mock.calls[0]?.[0]);
+    expect(JSON.parse(line)).toEqual({
+      event: 'stream_stats',
+      gameId: 'match',
+      deviceId: 'phone',
+      ...stats,
+    });
+    expect(line).not.toContain(f.capture.token);
+  } finally {
+    log.mockRestore();
+  }
 });
 it('reserves broadcast mutation and receipts for team members', async () => {
   const f = await fixture();

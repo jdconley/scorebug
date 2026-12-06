@@ -109,6 +109,25 @@ final class MediaClientTests: XCTestCase {
         XCTAssertEqual(response, fixture.recordingResponse)
     }
 
+    func testStreamStatsUseTheCaptureCredentialAndTheServerWireShape() async throws {
+        let attempt = UUID(uuidString: "0B6D8D1E-6A55-4C4E-9F2A-7F1C2B3A4D5E")!
+        let report = StreamStatsReport(publishingAttemptId: attempt, rung: .p720, thermal: .fair, rttMs: 88.5,
+            sendRateMbps: 3.1, senderBufferMs: 140, sentPackets: 36686, retransmittedPackets: 4779,
+            droppedPackets: 0, queueDropped: 2)
+        let client = try client(status: 204, body: Data()) { request in
+            XCTAssertEqual(request.url?.path, "/control/v1/matches/match/media/stats")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer capture-secret")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertEqual(body as NSDictionary, [
+                "publishingAttemptId": "0b6d8d1e-6a55-4c4e-9f2a-7f1c2b3a4d5e", "rung": "720p", "thermal": "fair",
+                "rttMs": 88.5, "sendRateMbps": 3.1, "senderBufferMs": 140, "sentPackets": 36686,
+                "retransmittedPackets": 4779, "droppedPackets": 0, "queueDropped": 2,
+            ] as NSDictionary)
+        }
+        try await client.reportStreamStats(report, credential: credential)
+    }
+
     func testBroadcastUsesTheSessionTokenAndReturnsNormalConflictOutcome() async throws {
         let fixture = try fixture()
         for status in [200, 409] {

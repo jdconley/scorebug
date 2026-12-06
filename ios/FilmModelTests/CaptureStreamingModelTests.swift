@@ -238,6 +238,55 @@ import XCTest
         XCTAssertEqual(model.status, .live)
     }
 
+    func testLiveStreamReportsItsHealthEveryFiveSeconds() async throws {
+        let model = makeModel()
+        await goLive(model)
+        thermal = .fair
+        await tick(model, bufferMs: 140, retransmits: 3)
+        await tick(model, bufferMs: 140, retransmits: 3)
+        await model.pollControl(); await settle(model)
+        var sent = await server.streamStats
+        XCTAssertEqual(sent.count, 1)
+        let first = try XCTUnwrap(sent.first)
+        XCTAssertEqual(first["rung"] as? String, "720p")
+        XCTAssertEqual(first["thermal"] as? String, "fair")
+        XCTAssertEqual(first["senderBufferMs"] as? Int, 140)
+        XCTAssertEqual(first["retransmittedPackets"] as? Int, 6)
+        XCTAssertEqual(first["droppedPackets"] as? Int, 0)
+        let attempt = try XCTUnwrap(first["publishingAttemptId"] as? String)
+        XCTAssertEqual(attempt, attempt.lowercased())
+        XCTAssertNotNil(UUID(uuidString: attempt))
+
+        await model.pollControl(); await settle(model)
+        sent = await server.streamStats
+        XCTAssertEqual(sent.count, 1, "no second report within 5 s")
+        now += 5
+        await model.pollControl(); await settle(model)
+        sent = await server.streamStats
+        XCTAssertEqual(sent.count, 2)
+    }
+
+    func testAFailedHealthReportLeavesTheStreamAlone() async throws {
+        let model = makeModel()
+        await goLive(model)
+        await tick(model)
+        await server.setStatsStatus(500)
+        await model.pollControl(); await settle(model)
+        XCTAssertEqual(model.status, .live)
+        XCTAssertNil(model.message)
+        let sent = await server.streamStats
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testNoHealthReportWhileOnlyRecording() async throws {
+        let model = makeModel()
+        await model.restore()
+        model.captureChanged(captureContext())
+        await model.pollControl(); await settle(model)
+        let sent = await server.streamStats
+        XCTAssertTrue(sent.isEmpty)
+    }
+
     func testSeriousThermalStepsDown() async throws {
         let model = makeModel()
         await goLive(model)
@@ -409,6 +458,10 @@ actor CaptureTestServer {
     /// What the app sent in each start command.
     var startSelections: [BroadcastSelection] = []
     var startRejection: String?
+    /// Stream health reports, as sent.
+    var streamStats: [[String: Any]] = []
+    var statsStatus = 204
+    func setStatsStatus(_ value: Int) { statsStatus = value }
     /// Matches this server has never heard of: their reports answer 404.
     var unknownGames: Set<String> = []
     var youtube: MatchYouTube?
@@ -468,6 +521,9 @@ actor CaptureTestServer {
         } else if path.contains("/commands/") {
             if let receipt = receipts[request.url!.lastPathComponent] { data = try JSONEncoder().encode(receipt) }
             else { return (Data("{\"error\":\"command_not_found\"}".utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!) }
+        } else if path.hasSuffix("/stats") {
+            streamStats.append(try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any])
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: statsStatus, httpVersion: nil, headerFields: nil)!)
         } else if path.hasSuffix("/publish") {
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             let response: [String: Any] = ["gameId": game, "recordingId": body["recordingId"]!, "generation": broadcast.generation,
