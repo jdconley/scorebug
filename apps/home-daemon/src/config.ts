@@ -8,7 +8,7 @@ const schema = z.object({
   VIDEO_PROFILE: z
     .enum(['240p30', '360p30', '540p30', '720p30', '1080p30', '2160p30'])
     .default('1080p30'),
-  /** Hold score changes this long so they line up with delayed video (hosted: 1100). */
+  /** Hold score changes this long so they line up with delayed video (hosted: 3000). */
   SCORE_DELAY_MS: z.coerce.number().int().min(0).max(5000).default(0),
   /** `fast` bounds FFmpeg's input analysis for the known Stream RTMPS source (hosted). */
   INPUT_PROBE: z.enum(['default', 'fast']).default('default'),

@@ -255,7 +255,7 @@ it('goes live: Stream input, one public broadcast, the container, and the watch 
     WORKER_ID: 'match',
     OUTPUT_ID: 'youtube',
     VIDEO_PROFILE: '1080p30',
-    SCORE_DELAY_MS: '1100',
+    SCORE_DELAY_MS: '3000',
     INPUT_PROBE: 'fast',
   });
   // No credential reaches the container's environment.

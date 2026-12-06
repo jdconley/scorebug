@@ -25,8 +25,9 @@
     "CF_ACCOUNT_ID": "7663a29f39aae38f68c8bc109f605079",
     // Service-wide live cap: concurrent live matches across every team, to bound the bill.
     "LIVE_MATCH_CAP": "5",
-    // The match container holds score changes this long (Stream's measured intake delay).
-    "SCORE_DELAY_MS": "1100",
+    // The match container holds score changes this long: Stream's measured intake delay, most of
+    // it the 2 s SRT latency (SRT_LATENCY_MS in src/worker/stream.ts).
+    "SCORE_DELAY_MS": "3000",
     // 720p30 is the fallback if 1080p30 ever runs out of CPU.
     "VIDEO_PROFILE": "1080p30",
   },

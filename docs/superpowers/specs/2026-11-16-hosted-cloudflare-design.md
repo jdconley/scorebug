@@ -303,13 +303,15 @@ connection work end to end, because Google's review is the long pole:
   by the team object's `/v1/worker/connection`.
 - **Startup:** the worker polls the same `/v1/worker/*` assignment as today, at
   `http://api.internal/`, an outbound intercept that goes straight to the team
-  object. Env vars carry only tuning: the score delay (1.1 s), fast SRT probing,
+  object. Env vars carry only tuning: the score delay (3 s), fast SRT probing,
   a 4 s read timeout, a 15 s output timeout and the gentler retry budget.
 - **Encoder:** x264 `veryfast` with `zerolatency`, on `standard-4`. 1080p30
   is the default (31% CPU in the spike); 720p30 is the fallback. Custom
   instance sizes are for enterprise plans only, so `standard-4` it is.
-- **Score delay:** the worker holds each score change 1.1 s, the measured
+- **Score delay:** the worker holds each score change 3 s, the measured
   intake delay through Stream, so the burned-in score matches the play.
+  (JD, 2026-12-05: 1.1 s at SRT's default 120 ms latency; the phone now asks
+  for 2 s so cellular stalls don't damage the picture, which adds ~1.9 s.)
 - **Dropped:** the NVENC and VideoToolbox paths stay in code but aren't used
   in production.
 

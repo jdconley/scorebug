@@ -141,8 +141,10 @@ then runs `wrangler deploy`, which also builds and pushes the container image.
 The phone publishes SRT to Stream, but the container reads Stream's RTMPS playback
 URL, not its SRT playback. Through Stream's SRT playback, the iPhone's HaishinKit
 feed arrived corrupted: every frame failed to decode a few macroblock rows in. The
-RTMPS playback of the same input decodes cleanly. The container holds score changes
-for `SCORE_DELAY_MS` (1100 ms) so the score lines up with Stream's intake delay.
+RTMPS playback of the same input decodes cleanly. The phone's SRT URL asks for 2 s of
+latency, so a cellular stall delays video instead of losing it (at SRT's default 120 ms,
+lost video reached YouTube as smeared blocks). The container holds score changes for
+`SCORE_DELAY_MS` (3000 ms) so the score lines up with Stream's intake delay.
 
 ## iPhone and Watch apps (`ios/`)
 
