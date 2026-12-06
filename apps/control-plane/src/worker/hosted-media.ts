@@ -360,7 +360,7 @@ export class HostedMedia implements MediaLifecycle {
       VIDEO_PROFILE: env.VIDEO_PROFILE || '1080p30',
       LOG_LEVEL: 'info',
       // Tuning from the Stream + Container spike (docs/superpowers/specs).
-      SCORE_DELAY_MS: env.SCORE_DELAY_MS || '1100',
+      SCORE_DELAY_MS: env.SCORE_DELAY_MS || '3000',
       INPUT_PROBE: 'fast',
       INPUT_READ_TIMEOUT_MS: '4000',
       OUTPUT_TIMEOUT_MS: '15000',

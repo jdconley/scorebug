@@ -44,7 +44,7 @@ export type WorkerSupervisorOptions = {
   maxAttempts?: number;
   /**
    * Hold each score change this long before the overlay shows it, so the burned-in score
-   * matches video that reaches the worker late (Stream intake adds ~1.1 s). 0 = immediate.
+   * matches video that reaches the worker late (Stream intake adds ~3 s). 0 = immediate.
    */
   scoreDelayMs?: number;
   /**

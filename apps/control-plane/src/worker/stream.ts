@@ -13,6 +13,15 @@ export function parseInputName(name: string | null | undefined): {
   return teamId && gameId && extra === undefined ? { teamId, gameId } : null;
 }
 
+/**
+ * How long SRT may spend resending lost video before it gives up on it. At SRT's default
+ * (120 ms) a cellular stall of a second or so makes the phone discard video, and Stream
+ * passes the damaged frames on: smeared blocks until the next keyframe. 2 s rides out such
+ * stalls for ~1.9 s more delay, which SCORE_DELAY_MS accounts for. The phone applies the
+ * URL's `latency`; Stream accepts it (negotiated as the larger side's).
+ */
+export const SRT_LATENCY_MS = 2000;
+
 /** Both URLs carry credentials (passphrase and stream ID). Never log them. */
 export type LiveInput = {
   uid: string;
@@ -67,6 +76,7 @@ function srtUrl(endpoint: SrtEndpoint | undefined): string {
   url.search = '';
   url.searchParams.set('passphrase', endpoint.passphrase);
   url.searchParams.set('streamid', endpoint.streamId);
+  url.searchParams.set('latency', String(SRT_LATENCY_MS));
   return formatSrtUrl(url);
 }
 

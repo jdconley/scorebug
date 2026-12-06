@@ -28,7 +28,7 @@ describe('realStream', () => {
     const input = await stream.createInput('scorebug:t:g');
     expect(input.readUrl).toBe('rtmps://live.cloudflare.com:443/live/playkey');
     expect(input.publishUrl).toMatch(
-      /^srt:\/\/live\.cloudflare\.com:778\?passphrase=pub&streamid=abc$/,
+      /^srt:\/\/live\.cloudflare\.com:778\?passphrase=pub&streamid=abc&latency=2000$/,
     );
   });
 
