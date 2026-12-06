@@ -264,7 +264,7 @@ const home = (c: Context<AppEnv>) =>
             <h3>Go live on YouTube</h3>
             <p>
               Scorebug draws the score onto the video and streams it to the YouTube channel your
-              team picks, as an unlisted broadcast. Share the watch link with a tap.
+              team picks, as a public broadcast. Share the watch link with a tap.
             </p>
             <div class="shot">
               ${clip('app', 'Scoring the end of a set in Scorebug while live', 1280, 591)}
@@ -374,8 +374,8 @@ const support = (c: Context<AppEnv>) =>
 
       <h2>Who can see the stream?</h2>
       <p>
-        Matches go live on the YouTube channel your team picks, as unlisted broadcasts: anyone with
-        the link can watch. You can change a broadcast's visibility in YouTube Studio.
+        Matches go live on the YouTube channel your team picks, as public broadcasts: they show on
+        the channel and anyone can watch. You can change a broadcast's visibility in YouTube Studio.
       </p>
 
       <h2>How does a second phone keep score?</h2>

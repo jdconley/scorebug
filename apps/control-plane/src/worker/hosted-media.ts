@@ -48,7 +48,7 @@ export type MatchYouTube = {
   watchUrl: string;
   channelTitle: string;
   channelThumbnail: string | null;
-  privacy: 'unlisted';
+  privacy: 'public';
 } | null;
 
 type HostedRow = {
@@ -203,7 +203,7 @@ export class HostedMedia implements MediaLifecycle {
           watchUrl: broadcast.watchUrl,
           channelTitle: broadcast.channelTitle,
           channelThumbnail: broadcast.channelThumbnail,
-          privacy: 'unlisted',
+          privacy: 'public',
         }
       : null;
   }

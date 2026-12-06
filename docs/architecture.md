@@ -95,7 +95,7 @@ credential for the API.
    Stream live input early so Go Live is fast.
 3. **Go Live** (a `start` media command). Before the command is accepted, the team
    object checks that the team has a usable YouTube channel, creates the match's
-   one `liveBroadcast` (unlisted, titled
+   one `liveBroadcast` (public, titled
    `<team 1> vs <team 2> · <date>`) and binds it to the connection's reusable
    `liveStream`, makes sure the Stream input exists, and claims a live slot under
    `LIVE_MATCH_CAP`. Any failure is refused with a reason such as

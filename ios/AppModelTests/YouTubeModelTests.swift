@@ -131,7 +131,7 @@ import XCTest
         await server.addChannel("c1", title: "Wildcats Volleyball", by: "jd@example.com", team: "t1")
         await server.addMatch(makeSnapshot(id: "m1"), team: "t1")
         let link = MatchYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
-                                channelTitle: "Wildcats Volleyball", channelThumbnail: nil, privacy: "unlisted")
+                                channelTitle: "Wildcats Volleyball", channelThumbnail: nil, privacy: "public")
         await server.setWatchLink("m1", link)
         let home = HomeModel(clientFactory: factory())
         await home.refresh(app)
@@ -151,14 +151,14 @@ import XCTest
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertNil(model.url, "no link before Go Live")
         await server.setWatchLink("m1", MatchYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
-                                                     channelTitle: "Wildcats", channelThumbnail: nil, privacy: "unlisted"))
+                                                     channelTitle: "Wildcats", channelThumbnail: nil, privacy: "public"))
         await watching.value
         XCTAssertEqual(model.url?.absoluteString, "https://www.youtube.com/watch?v=abc123")
         XCTAssertEqual(model.shareText(teams: "Cascade vs Summit"),
                        "Watch Cascade vs Summit live on YouTube: https://www.youtube.com/watch?v=abc123")
         let reads = await server.requests.filter { $0.path == "/v1/matches/m1" }.count
         model.found(MatchYouTube(broadcastId: "other", watchUrl: "https://www.youtube.com/watch?v=other",
-                                 channelTitle: "W", channelThumbnail: nil, privacy: "unlisted"))
+                                 channelTitle: "W", channelThumbnail: nil, privacy: "public"))
         XCTAssertEqual(model.youtube?.broadcastId, "abc123", "the link never changes within a match")
         XCTAssertGreaterThan(reads, 1)
     }

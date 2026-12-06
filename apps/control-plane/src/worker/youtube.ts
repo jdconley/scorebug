@@ -203,7 +203,7 @@ export function realYouTube(
         { part: 'snippet,status,contentDetails' },
         {
           snippet: { title, scheduledStartTime: request.scheduledStartTime },
-          status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false },
+          status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
           contentDetails: {
             enableAutoStart: true,
             enableAutoStop: false,

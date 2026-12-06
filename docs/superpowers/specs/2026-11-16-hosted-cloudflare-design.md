@@ -197,8 +197,8 @@ Watch ◀──WatchConnectivity──▶ iPhone          │ starts/stops the c
   never changes mid-match. The team object ends the broadcast explicitly when
   the match ends, or when the 4-hour cap or the daily sweep fires.
 - **Defaults (my call):**
-    - **Privacy:** unlisted, because these are kids' matches, and the app shares
-      the link. A per-team privacy setting can come later.
+    - **Privacy:** public (JD, 2026-12-05: unlisted streams didn't show on the
+      channel, so families couldn't find them). A per-team setting can come later.
     - **Made for kids:** set to "no". The video shows kids but isn't aimed at
       them.
 - **If a connection stops working** (revoked grant, channel removed): the
@@ -460,7 +460,7 @@ there are other users, and Wrangler's version rollback is the undo.
   picks one of their own connections as the team's channel.
 - Google sign-in asks only for identity. YouTube is a separate, later
   consent, so scorers never see it.
-- YouTube broadcasts default to unlisted and not made for kids, titled with
+- YouTube broadcasts default to public and not made for kids, titled with
   the team names and date. There's one broadcast and one link per match, with
   auto-stop off and an explicit end.
 - A cap of 5 concurrent live matches across the beta, to bound JD's bill.
