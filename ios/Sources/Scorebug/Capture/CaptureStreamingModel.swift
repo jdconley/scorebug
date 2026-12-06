@@ -58,6 +58,7 @@ import ScorebugStreaming
     /// One ladder per recording; it survives reconnects of that recording.
     private var ladder: (recordingID: String, policy: QualityLadder)?
     private var profileChange: Task<Void, Never>?
+    private var lastStatsReport: Double?
 
     private var action: Task<Void, Never>?
     private var actionID: UUID?
@@ -437,11 +438,30 @@ import ScorebugStreaming
                 detachPublisher()
                 message = "The stream was stopped from another device. Recording continues."
             }
+            reportStreamStats()
         } catch {
             controlFailed = true
             if let coordinator { commandState = await coordinator.state() }
             handlePollingFailure(error)
         }
+    }
+
+    /// Sends the live stream's health for diagnosis afterwards, at most every 5 s. Fire and
+    /// forget: a slow or failed report never holds up control or touches the stream.
+    private func reportStreamStats() {
+        guard let publishing, localState == .publishing, let rung = streamQuality,
+              let credential = setup?.credential,
+              let stats = publishing.session.snapshot.transportStatistics,
+              lastStatsReport.map({ clock() - $0 >= 5 }) ?? true,
+              let client = try? clientForSetup() else { return }
+        lastStatsReport = clock()
+        let report = StreamStatsReport(
+            publishingAttemptId: publishing.attempt, rung: rung, thermal: thermalReader(),
+            rttMs: stats.rttMilliseconds, sendRateMbps: stats.sendRateMbps,
+            senderBufferMs: stats.senderBufferMilliseconds, sentPackets: stats.sentPackets,
+            retransmittedPackets: stats.retransmittedPackets, droppedPackets: stats.droppedPackets,
+            queueDropped: publishing.session.snapshot.queue.droppedCount)
+        Task { try? await client.reportStreamStats(report, credential: credential) }
     }
 
     /// Keep stop ownership until recovery proves the owned selection is gone.

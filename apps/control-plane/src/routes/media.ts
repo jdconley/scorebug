@@ -2,7 +2,12 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { WORKER_STATES, WORKER_REASONS, type MatchCredential } from '@scorebug/protocol';
+import {
+  WORKER_STATES,
+  WORKER_REASONS,
+  type MatchCredential,
+  type StreamStatsReport,
+} from '@scorebug/protocol';
 import { WorkerObservations, WorkerObservationError } from '../worker-observations.js';
 import { bearer } from '../auth.js';
 import type { RouteConfig } from '../config.js';
@@ -23,6 +28,22 @@ const report = z
     startedAt: z.iso.datetime({ offset: true }),
   })
   .strict();
+const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const measure = z.number().nonnegative().max(1_000_000);
+const streamStats = z
+  .object({
+    publishingAttemptId: z.string().regex(PUBLISHING_ATTEMPT_ID_PATTERN),
+    rung: z.enum(['360p', '540p', '720p', '1080p']),
+    thermal: z.enum(['nominal', 'fair', 'serious', 'critical']),
+    rttMs: measure,
+    sendRateMbps: measure,
+    senderBufferMs: count,
+    sentPackets: count,
+    retransmittedPackets: count,
+    droppedPackets: count,
+    queueDropped: count,
+  })
+  .strict() satisfies z.ZodType<StreamStatsReport>;
 // The server fills in its worker and output.
 const selection = z.object({ captureDeviceId: id, recordingId: id }).strict();
 const command = z
@@ -72,6 +93,15 @@ export function mediaRoutes(
       c.req.valid('json'),
     );
     return c.json({ recording, serverTime: new Date().toISOString() });
+  });
+  // Stream health for diagnosis afterwards: one log line, nothing stored.
+  app.post('/stats', scoped, zValidator('json', streamStats), (c) => {
+    const { gameId, deviceId, role } = c.get('credential');
+    if (role !== 'capture') return c.json({ error: 'forbidden' }, 403);
+    console.log(
+      JSON.stringify({ event: 'stream_stats', gameId, deviceId, ...c.req.valid('json') }),
+    );
+    return c.body(null, 204);
   });
   app.post(
     '/publish',

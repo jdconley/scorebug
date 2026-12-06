@@ -124,6 +124,12 @@ public struct MatchHTTPClient: MatchScoringClient {
                        body: JSONEncoder().encode(report))
     }
 
+    /// Stream health for diagnosis; the server only logs it.
+    public func reportStreamStats(_ report: StreamStatsReport, credential: MatchCredential) async throws {
+        let _: NoContent = try await send(path: [credential.gameId, "media", "stats"], method: "POST", token: credential.token,
+                                          body: JSONEncoder().encode(report))
+    }
+
     /// Request access only for the current recording, broadcast generation and publishing attempt.
     /// The caller must still check its own lifecycle after this await: a matching
     /// response can arrive after the local recording has stopped.

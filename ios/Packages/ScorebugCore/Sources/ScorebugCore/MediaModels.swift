@@ -54,6 +54,54 @@ public struct RecordingReport: Codable, Equatable, Sendable {
     }
 }
 
+/// The capture phone's live stream health, sent every few seconds while streaming. The server
+/// only logs it, for diagnosing a stream afterwards. Packet counters are cumulative for one
+/// publishing attempt (one SRT connection).
+public struct StreamStatsReport: Encodable, Equatable, Sendable {
+    public var publishingAttemptId: UUID
+    public var rung: QualityLadder.Rung
+    public var thermal: QualityLadder.Thermal
+    public var rttMs: Double
+    public var sendRateMbps: Double
+    /// Video sent but not yet acknowledged.
+    public var senderBufferMs: Int
+    public var sentPackets: Int64
+    public var retransmittedPackets: Int64
+    /// Video the phone gave up on: it reaches viewers damaged.
+    public var droppedPackets: Int64
+    /// Camera samples the hand-off queue dropped before the encoder.
+    public var queueDropped: Int
+
+    public init(publishingAttemptId: UUID, rung: QualityLadder.Rung, thermal: QualityLadder.Thermal, rttMs: Double,
+                sendRateMbps: Double, senderBufferMs: Int, sentPackets: Int64, retransmittedPackets: Int64,
+                droppedPackets: Int64, queueDropped: Int) {
+        self.publishingAttemptId = publishingAttemptId; self.rung = rung; self.thermal = thermal
+        self.rttMs = rttMs; self.sendRateMbps = sendRateMbps; self.senderBufferMs = senderBufferMs
+        self.sentPackets = sentPackets; self.retransmittedPackets = retransmittedPackets
+        self.droppedPackets = droppedPackets; self.queueDropped = queueDropped
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case publishingAttemptId, rung, thermal, rttMs, sendRateMbps, senderBufferMs, sentPackets,
+             retransmittedPackets, droppedPackets, queueDropped
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(publishingAttemptId.uuidString.lowercased(), forKey: .publishingAttemptId)
+        try c.encode(rung.label, forKey: .rung)
+        let thermalName = switch thermal { case .nominal: "nominal"; case .fair: "fair"; case .serious: "serious"; case .critical: "critical" }
+        try c.encode(thermalName, forKey: .thermal)
+        // Non-finite readings (no sample yet) go out as 0: JSON has no NaN.
+        try c.encode(rttMs.isFinite ? max(0, rttMs) : 0, forKey: .rttMs)
+        try c.encode(sendRateMbps.isFinite ? max(0, sendRateMbps) : 0, forKey: .sendRateMbps)
+        try c.encode(max(0, senderBufferMs), forKey: .senderBufferMs)
+        try c.encode(max(0, sentPackets), forKey: .sentPackets)
+        try c.encode(max(0, retransmittedPackets), forKey: .retransmittedPackets)
+        try c.encode(max(0, droppedPackets), forKey: .droppedPackets)
+        try c.encode(max(0, queueDropped), forKey: .queueDropped)
+    }
+}
+
 /// The camera and recording a broadcast streams. The server picks the match container and
 /// YouTube output itself; its snapshot carries those IDs too, which the app ignores.
 public struct BroadcastSelection: Codable, Equatable, Sendable {
