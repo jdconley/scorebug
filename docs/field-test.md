@@ -14,7 +14,7 @@ You need the filming iPhone on a tripod, its paired Apple Watch, and a second ph
 - [ ] Team: tap **Create team**, or open the invite link from your team owner. Tap the team on Home
       to open the team screen.
 - [ ] YouTube (team owner): **Connect a YouTube channel** and finish Google's YouTube consent. The
-      channel status reads "Matches go live here, unlisted". If it says the channel can't live stream
+      channel status reads "Matches go live here, public". If it says the channel can't live stream
       yet, wait out YouTube's 24 hours and tap **Check again**.
 - [ ] Second phone: install Scorebug. Either join the team (**Invite people** → **Create invite
       link** → **Share invite**, then open the link on that phone and tap **Join team**), or plan to

@@ -80,7 +80,7 @@ import XCTest
 
         server = CaptureTestServer()
         let link = MatchYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
-                                channelTitle: "Wildcats", channelThumbnail: nil, privacy: "unlisted")
+                                channelTitle: "Wildcats", channelThumbnail: nil, privacy: "public")
         await server.setYouTube(link)
         model = makeModel()
         await goLive(model)

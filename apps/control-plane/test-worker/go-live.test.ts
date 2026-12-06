@@ -228,7 +228,7 @@ it('owners pick one of their own connections as the team channel; members see it
 
 // ------------------------------------------------------------------------ Go Live
 
-it('goes live: Stream input, one unlisted broadcast, the container, and the watch link', async () => {
+it('goes live: Stream input, one public broadcast, the container, and the watch link', async () => {
   const owner = await liveReadyTeam();
   const { capture } = await filming(owner);
   // Opening the film screen (capture join) already made the match's Stream input.
@@ -247,7 +247,7 @@ it('goes live: Stream input, one unlisted broadcast, the container, and the watc
     watchUrl: `https://www.youtube.com/watch?v=${broadcast!.id}`,
     channelTitle: 'Wildcats Volleyball',
     channelThumbnail: 'https://yt3.example/wildcats.jpg',
-    privacy: 'unlisted',
+    privacy: 'public',
   });
   expect(fakes.container.running).toBe(true);
   expect(fakes.container.starts[0]).toMatchObject({

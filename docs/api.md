@@ -286,7 +286,7 @@ up after a lost response. Only the current scorer can score; another device send
 
 `GET /v1/matches/:id`, `GET /v1/matches/:id/media/status`
 and media command responses add `youtube`: the match's broadcast,
-`{ broadcastId, watchUrl, channelTitle, channelThumbnail, privacy: "unlisted" }`,
+`{ broadcastId, watchUrl, channelTitle, channelThumbnail, privacy: "public" }`,
 or `null` before the first Go Live. The link does not change for the life of the
 match.
 

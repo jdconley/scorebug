@@ -234,7 +234,7 @@ private struct ChannelSection: View {
 
     private func statusLine(_ channel: TeamYouTube) -> String {
         switch channel.status {
-        case .ready: return "Matches go live here, unlisted"
+        case .ready: return "Matches go live here, public"
         case .liveDisabled: return "Can't live stream yet. YouTube makes new channels wait 24 hours."
         case .needsReconnect:
             if !model.isOwner { return "Ask your team owner to reconnect YouTube" }
