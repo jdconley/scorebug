@@ -30,8 +30,8 @@ export const FADE_SECONDS = 0.8;
  * Riffs render at a reduced size and are upscaled during the yuv420p
  * conversion: the art is soft light on ink, so 540 lines holds up after the
  * encode and keeps a frame to a few milliseconds of one core. At 1080p that is
- * exactly the chroma size and half the luma (4K: a quarter); smaller outputs
- * render at full size.
+ * exactly the chroma size and half the luma; smaller outputs render at full
+ * size.
  */
 export function screensaverRenderSize(output: { width: number; height: number }): {
   width: number;

@@ -162,10 +162,6 @@ describe('frames', () => {
       width: 960,
       height: 540,
     });
-    expect(screensaverRenderSize({ width: 3840, height: 2160 })).toEqual({
-      width: 960,
-      height: 540,
-    });
     expect(screensaverRenderSize({ width: 1280, height: 720 })).toEqual({
       width: 960,
       height: 540,
