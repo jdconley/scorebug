@@ -49,7 +49,7 @@ export const callbackUrl = (env: Env) => `${env.PUBLIC_URL}/v1/auth/google/callb
 
 export type SignInOutcome = { status: 'ok'; person: Person } | { status: 'cancelled' | 'error' };
 
-export type SignInState = Exclude<OAuthState, { purpose: 'youtube' }>;
+export type SignInState = Exclude<OAuthState, { purpose: 'youtube' | 'agent' }>;
 /** What the callback does with a signed-in admin browser; set up by the admin page. */
 export type AdminCallback = (
   c: Parameters<MiddlewareHandler<AppEnv>>[0],
@@ -61,6 +61,12 @@ export type YouTubeCallback = (
   c: Parameters<MiddlewareHandler<AppEnv>>[0],
   state: Extract<OAuthState, { purpose: 'youtube' }>,
 ) => Promise<Response>;
+/** An AI app's web sign-in through Google: the agent leg of the shared callback
+ * (agent-authorize.ts). */
+export type AgentCallback = (
+  c: Parameters<MiddlewareHandler<AppEnv>>[0],
+  state: Extract<OAuthState, { purpose: 'agent' }>,
+) => Promise<Response>;
 
 export function authRoutes(
   google: GoogleOAuth,
@@ -68,6 +74,7 @@ export function authRoutes(
   apple: AppleSignIn,
   admin?: AdminCallback,
   youtube?: YouTubeCallback,
+  agent?: AgentCallback,
 ) {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => (await limited(c, c.env.AUTH_LIMIT, 'auth')) ?? next());
@@ -183,9 +190,11 @@ export function authRoutes(
       c.req.query('state') ?? '',
       c.var.directory.now(),
     );
-    // One registered redirect URI serves sign-in and channel connections.
+    // One registered redirect URI serves sign-in, channel connections and agent sign-in.
     if (verified?.purpose === 'youtube')
       return youtube ? youtube(c, verified) : c.json({ error: 'invalid_request' }, 400);
+    if (verified?.purpose === 'agent')
+      return agent ? agent(c, verified) : c.json({ error: 'invalid_request' }, 400);
     const state = verified;
     const toApp = (status: SignInOutcome['status'], ticket?: string) => {
       const query = new URLSearchParams({ status });

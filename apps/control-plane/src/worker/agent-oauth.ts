@@ -4,8 +4,9 @@ import {
   type OAuthHelpers,
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
-import { Hono, type Context, type Handler } from 'hono';
+import { Hono, type Context, type Handler, type MiddlewareHandler } from 'hono';
 import type { AppEnv, Env } from './env.js';
+import { limited } from './http.js';
 
 // The agent API: an OAuth 2.1 authorization server (with dynamic registration and client
 // metadata documents, as MCP clients expect) and the one resource it protects, /mcp.
@@ -25,6 +26,11 @@ export type McpFetch = (
 ) => Promise<Response>;
 
 const DAY = 24 * 60 * 60;
+
+/** Per client IP, on every agent OAuth step a client or browser can repeat: registration, the
+ * token endpoint, the consent form and the Apple callback. */
+export const agentLimit: MiddlewareHandler<AppEnv> = async (c, next) =>
+  (await limited(c, c.env.AUTH_LIMIT, 'agent')) ?? next();
 
 type AgentOAuth = { server: OAuthAuthorizationServer<Env>; resource: string };
 const servers = new Map<string, AgentOAuth>();
@@ -56,10 +62,9 @@ export function agentOAuth(env: Env): AgentOAuth & { helpers: OAuthHelpers } {
 /** Discovery documents, the token and registration endpoints, and the protected /mcp. */
 export function agentOAuthRoutes(mcp: McpFetch): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
-  let protectedMcp: OAuthResourceServer<Env, AgentProps> | undefined;
   const resourceServer = (env: Env) => {
     const { server, resource } = agentOAuth(env);
-    return (protectedMcp ??= new OAuthResourceServer<Env, AgentProps>({
+    return new OAuthResourceServer<Env, AgentProps>({
       resourceMetadata: {
         resource,
         authorization_servers: [env.PUBLIC_URL],
@@ -69,7 +74,7 @@ export function agentOAuthRoutes(mcp: McpFetch): Hono<AppEnv> {
       validateToken: (requestEnv) => (audience, token) =>
         server.validateToken<AgentProps>(audience, token, requestEnv),
       handler: { fetch: mcp },
-    }));
+    });
   };
   // Hono types its execution context narrowly; at runtime it is the Worker's own.
   const workerCtx = (c: Context<AppEnv>) => c.executionCtx as ExecutionContext;
@@ -78,6 +83,8 @@ export function agentOAuthRoutes(mcp: McpFetch): Hono<AppEnv> {
   const resource: Handler<AppEnv> = (c) =>
     resourceServer(c.env).fetch(c.req.raw, c.env, workerCtx(c));
 
+  app.use('/oauth/register', agentLimit);
+  app.use('/oauth/token', agentLimit);
   app.all('/.well-known/oauth-authorization-server', authorizationServer);
   app.all('/oauth/*', authorizationServer);
   app.all('/.well-known/oauth-protected-resource/mcp', resource);
@@ -92,10 +99,18 @@ const PURGE_CURSOR = 'purge-cursor';
  * last run stopped. */
 export async function purgeAgentOAuth(env: Env) {
   const cursor = (await env.OAUTH_KV.get(PURGE_CURSOR)) ?? undefined;
-  const result = await agentOAuth(env).server.purgeExpiredData(env, {
-    batchSize: 100,
-    ...(cursor ? { cursor } : {}),
-  });
+  let result;
+  try {
+    result = await agentOAuth(env).server.purgeExpiredData(env, {
+      batchSize: 100,
+      ...(cursor ? { cursor } : {}),
+    });
+  } catch (error) {
+    // A stale or broken cursor would fail every run: drop it, so the next one starts over.
+    console.error('agent_oauth_purge_failed', String(error));
+    await env.OAUTH_KV.delete(PURGE_CURSOR);
+    return null;
+  }
   if (result.cursor) await env.OAUTH_KV.put(PURGE_CURSOR, result.cursor);
   else await env.OAUTH_KV.delete(PURGE_CURSOR);
   return result;

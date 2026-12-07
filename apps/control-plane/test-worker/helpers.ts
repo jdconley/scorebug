@@ -2,6 +2,7 @@ import { createExecutionContext, env } from 'cloudflare:test';
 import { appleAttestation, type DeviceAttestation } from '../src/worker/app-attest.js';
 import { appleSignIn } from '../src/worker/apple.js';
 import { createWorkerApp } from '../src/worker/app.js';
+import type { Env } from '../src/worker/env.js';
 import { base64, sha256, testAttestationCA } from './fake-attest.js';
 import { FakeApple, TEST_SIGN_IN_KEY, TEST_SIGN_IN_KEY_ID } from './fake-apple.js';
 import { FakeGoogle } from './fake-google.js';
@@ -36,17 +37,19 @@ export const testAttestation: DeviceAttestation = {
   },
 };
 
-export function harness() {
+/** `env` overrides apply to the Worker's bindings, e.g. `{ APPLE_WEB_SERVICES_ID: '…' }`. */
+export function harness(opts: { env?: Partial<Env> } = {}) {
   const google = new FakeGoogle();
   const clock = { now: Date.now() };
   const apple = new FakeApple();
+  const workerEnv = { ...env, ...opts.env };
   const appleEnv = {
-    ...env,
+    ...workerEnv,
     APPLE_SIGN_IN_KEY: TEST_SIGN_IN_KEY,
     APPLE_SIGN_IN_KEY_ID: TEST_SIGN_IN_KEY_ID,
   };
   const app = createWorkerApp({
-    env,
+    env: workerEnv,
     google,
     attestation: testAttestation,
     apple: appleSignIn(appleEnv, apple.fetch),
@@ -58,7 +61,7 @@ export function harness() {
     if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip', ip);
     return app.fetch(
       new Request(new URL(path, ORIGIN), { ...init, headers, redirect: 'manual' }),
-      env,
+      workerEnv,
       createExecutionContext(),
     );
   };

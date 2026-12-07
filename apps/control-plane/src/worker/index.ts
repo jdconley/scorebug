@@ -16,6 +16,8 @@ export default {
     ctx.waitUntil(
       sweep(env, mediaAdapters(env)).then((result) => console.log('sweep_done', result)),
     );
-    ctx.waitUntil(purgeAgentOAuth(env).then((result) => console.log('agent_oauth_purged', result)));
+    ctx.waitUntil(
+      purgeAgentOAuth(env).then((result) => result && console.log('agent_oauth_purged', result)),
+    );
   },
 } satisfies ExportedHandler<Env>;

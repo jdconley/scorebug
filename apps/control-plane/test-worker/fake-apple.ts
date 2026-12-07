@@ -1,5 +1,6 @@
 // A stand-in for appleid.apple.com: its JWKS, the token endpoint that trades an authorization
-// code for a refresh token, and revoke. Identity tokens are signed with a key made per instance.
+// code for a refresh token (the app's codes) or an id_token (the web sign-in's codes), and revoke.
+// Identity tokens are signed with a key made per instance.
 
 /** A throwaway P-256 key, only ever used by these tests, standing in for the Sign in with Apple
  * key (.p8) the Worker signs its client secret with. */
@@ -25,6 +26,10 @@ export class FakeApple {
   readonly issued = new Map<string, string>();
   readonly revoked: string[] = [];
   readonly clientSecrets: string[] = [];
+  /** Web sign-in codes and the id_token each trades for. */
+  private readonly webCodes = new Map<string, string>();
+  /** The form of every web code exchange, to check client_id and redirect_uri. */
+  readonly webTokenRequests: URLSearchParams[] = [];
 
   private pair() {
     return (this.keys ??= crypto.subtle.generateKey(
@@ -69,6 +74,14 @@ export class FakeApple {
     return `${header}.${payload}.${b64url(new Uint8Array(signature))}`;
   }
 
+  /** Scripts a web sign-in: the code Apple sends to the callback, whose id_token carries
+   * `claims` (`aud` is the Services ID). */
+  async webCode(claims: { aud: string; sub?: string } & Record<string, unknown>): Promise<string> {
+    const code = `web-${crypto.randomUUID()}`;
+    this.webCodes.set(code, await this.token('', { nonce: undefined, ...claims }));
+    return code;
+  }
+
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     if (url.pathname === '/auth/keys') {
@@ -79,6 +92,19 @@ export class FakeApple {
     this.clientSecrets.push(form.get('client_secret') ?? '');
     if (url.pathname === '/auth/token') {
       const code = form.get('code') ?? '';
+      if (code.startsWith('web-')) {
+        this.webTokenRequests.push(form);
+        const idToken = this.webCodes.get(code);
+        if (!idToken) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        this.webCodes.delete(code);
+        return Response.json({
+          access_token: `access-${code}`,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          refresh_token: `refresh-${code}`,
+          id_token: idToken,
+        });
+      }
       if (!code.startsWith('code-'))
         return Response.json({ error: 'invalid_grant' }, { status: 400 });
       const refreshToken = `refresh-${code}`;

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { adminCallback, adminRoutes } from './admin-page.js';
+import { agentAuthorizeRoutes, agentGoogleCallback } from './agent-authorize.js';
 import { agentOAuthRoutes, type McpFetch } from './agent-oauth.js';
 import { appleAttestation, type DeviceAttestation } from './app-attest.js';
 import { appleSignIn, type AppleSignIn } from './apple.js';
@@ -47,6 +48,8 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
     }
     await next();
   });
+  // Before agentOAuthRoutes, whose /oauth/* would otherwise take the Apple callback.
+  app.route('/', agentAuthorizeRoutes(deps.google, apple));
   app.route('/', agentOAuthRoutes(mcpPlaceholder));
   app.route(
     '/v1/auth',
@@ -56,6 +59,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
       apple,
       adminCallback,
       youtubeCallback(deps.google, callbackUrl),
+      agentGoogleCallback(deps.google),
     ),
   );
   app.route(

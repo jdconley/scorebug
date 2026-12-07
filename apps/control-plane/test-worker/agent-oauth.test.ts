@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { agentOAuth } from '../src/worker/agent-oauth.js';
+import { agentOAuth, purgeAgentOAuth } from '../src/worker/agent-oauth.js';
 import { harness, pkce, type Harness } from './helpers.js';
 
 const ORIGIN = 'https://scorebug.live';
@@ -134,5 +134,14 @@ describe('client registration', () => {
     expect(client.client_id).toEqual(expect.any(String));
     expect(client.token_endpoint_auth_method).toBe('none');
     expect(client.client_secret).toBeUndefined();
+  });
+});
+
+describe('the purge cron', () => {
+  it('drops a cursor that fails, so the next run starts over', async () => {
+    await env.OAUTH_KV.put('purge-cursor', 'not-a-real-cursor');
+    expect(await purgeAgentOAuth(env)).toBeNull();
+    expect(await env.OAUTH_KV.get('purge-cursor')).toBeNull();
+    expect(await purgeAgentOAuth(env)).not.toBeNull();
   });
 });
