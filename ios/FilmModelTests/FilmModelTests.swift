@@ -52,6 +52,8 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         await eventually { film.savingIDs.isEmpty }
         XCTAssertEqual(film.message, "Saved to Photos: Eagles vs Hawks")
         XCTAssertEqual(film.recordings.first?.status, .inPhotos)
+        let row = try XCTUnwrap(film.recordings.first)
+        XCTAssertEqual(name, RecordingName.fileName(startedAt: row.createdAt, title: "Eagles vs Hawks"))
     }
 
     func testRefusedPhotosAccessLeavesASaveButton() async throws {

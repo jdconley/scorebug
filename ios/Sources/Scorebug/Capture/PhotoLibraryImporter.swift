@@ -4,6 +4,8 @@ import Photos
 
 /// Puts a finished video into Photos.
 protocol PhotoLibraryImporting: Sendable {
+    /// Asks for add access (the first time); throws `PhotoImportError.accessDenied` without it.
+    func authorize() async throws
     /// Moves the file at `url` into the library under `fileName` and returns the new asset's local
     /// identifier. The file is gone once this returns.
     func importVideo(movingFileAt url: URL, fileName: String) async throws -> String
@@ -26,9 +28,12 @@ enum PhotoImportError: Error, LocalizedError {
 struct PhotoLibraryImporter: PhotoLibraryImporting {
     private static let log = Logger(subsystem: "live.scorebug", category: "recordings")
 
+    func authorize() async throws {
+        guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else { throw PhotoImportError.accessDenied }
+    }
+
     func importVideo(movingFileAt url: URL, fileName: String) async throws -> String {
-        let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard access == .authorized || access == .limited else { throw PhotoImportError.accessDenied }
+        try await authorize()
         let started = ContinuousClock.now
         let created = CreatedAsset()
         try await PHPhotoLibrary.shared().performChanges {

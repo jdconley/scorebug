@@ -38,6 +38,15 @@ final class ScreenTourTests: XCTestCase {
         return app
     }
 
+    /// Answers the Photos access prompts (add on the first save, read on the first play).
+    private func allowPhotos() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Allow", "Allow Full Access", "Allow Access to All Photos"] {
+            let button = springboard.buttons[label]
+            if button.waitForExistence(timeout: 3) { button.tap(); return }
+        }
+    }
+
     /// Taps Google sign-in and the system's "wants to use … to sign in" prompt.
     private func signIn(_ app: XCUIApplication, button: String = "signIn.google") {
         app.buttons[button].tap()
@@ -212,14 +221,17 @@ final class ScreenTourTests: XCTestCase {
             wait(for: [enabled], timeout: 60)
             app.buttons["matchOver.done"].tap()
 
-            // The video just filmed plays at once, in any orientation.
+            // The video just filmed is in Photos and plays from there, in any orientation.
             let recordings = app.buttons["home.recordings"]
             XCTAssertTrue(recordings.waitForExistence(timeout: 10))
             recordings.tap()
+            allowPhotos()
+            XCTAssertTrue(app.staticTexts["In Photos"].firstMatch.waitForExistence(timeout: 20))
             let play = app.buttons["recordings.play"].firstMatch
             XCTAssertTrue(play.waitForExistence(timeout: 3))
             shot(app, "19-recordings")
             play.tap()
+            allowPhotos()
             let close = app.buttons["recordings.closePlayer"]
             XCTAssertTrue(close.waitForExistence(timeout: 5))
             XCUIDevice.shared.orientation = .landscapeLeft

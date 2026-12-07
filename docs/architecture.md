@@ -151,8 +151,8 @@ lost video reached YouTube as smeared blocks). The container holds score changes
 - **Scorebug** (iPhone) signs in with Google, manages teams, invites and the team's
   YouTube channel, and runs matches. It films with the camera, keeps a clean local
   recording with no overlay, and publishes over SRT. Recording does not depend on
-  the network: it keeps going if the stream, API or worker fails, and finished
-  recordings export as normal MP4 files.
+  the network: it keeps going if the stream, API or worker fails, and each finished
+  recording moves into Photos as a normal MP4 named for its start time and match.
 - The same app scores. Scoring commands carry a command ID and the expected
   revision, and a durable outbox retries them after network loss without
   double-counting points. A second phone joins with a match join code and takes over

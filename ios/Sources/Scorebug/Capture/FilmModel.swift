@@ -255,11 +255,9 @@ struct CurrentCapture: Sendable {
 
     /// The id is already in `savingIDs`; this takes it out when done.
     private func moveToPhotos(id: String) async {
-        if !recordings.contains(where: { $0.id == id }) { await refreshRecordings() }
         let title = recordingTitle?(id)
-        let startedAt = recordings.first { $0.id == id }?.createdAt ?? Date()
         do {
-            _ = try await library.saveToPhotos(id: id, fileName: RecordingName.fileName(startedAt: startedAt, title: title))
+            _ = try await library.saveToPhotos(id: id, title: title)
             message = "Saved to Photos: \(title ?? "Scorebug")"
         } catch PhotoImportError.accessDenied {
             message = "Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save."

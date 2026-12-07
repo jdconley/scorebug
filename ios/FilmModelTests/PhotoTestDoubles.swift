@@ -12,6 +12,10 @@ actor FakeImporter: PhotoLibraryImporting {
     func allow() { refusing = false }
     func slow(_ delay: Duration) { self.delay = delay }
 
+    func authorize() async throws {
+        if refusing { throw PhotoImportError.accessDenied }
+    }
+
     func importVideo(movingFileAt url: URL, fileName: String) async throws -> String {
         if refusing { throw PhotoImportError.accessDenied }
         if delay > .zero { try await Task.sleep(for: delay) }
