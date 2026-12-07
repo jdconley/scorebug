@@ -104,6 +104,9 @@ import ScorebugStreaming
         RecordingTitle.closing(lastOnAirTitle: onAirTitles[matchId], teamName: state?.teamName ?? "")
     }
 
+    /// What footage with no match on air is called: "<Team> warmup".
+    var warmupTitle: String { RecordingTitle.closing(lastOnAirTitle: nil, teamName: state?.teamName ?? "") }
+
     /// What the file being recorded now is called if it closes now (the shutter).
     var currentTitle: String { RecordingTitle.closing(lastOnAirTitle: fileTitle, teamName: state?.teamName ?? "") }
 

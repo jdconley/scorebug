@@ -153,6 +153,43 @@ actor RecordingLibrary {
         try writeStatus(status, directory: directory)
     }
 
+    /// Cuts the end off a finished recording whose match ended `seconds` before the recording did
+    /// (an offline end the camera heard about late): the end becomes a finished recording of its
+    /// own that started at `startedAt`, and this one keeps what came before. Returns the new id, or
+    /// nil when there's nothing to cut (see `ArchiveSplitter.splitSequence`), or the recording isn't
+    /// a finished one still waiting for Photos. The new recording is in place, with its status,
+    /// before this one loses anything; if trimming then fails, both hold the end.
+    func splitTail(id: String, endedSecondsBeforeEnd seconds: Double, startedAt: Date) throws -> String? {
+        guard active[id] == nil else { throw RecordingLibraryError.activeRecording }
+        let directory = try recordingURL(id)
+        try requireDirectory(directory)
+        var status = try readStatus(directory)
+        guard status.id == id, status.completedAt != nil, status.failure == nil, status.photosAssetID == nil else { return nil }
+        let archive = try ArchiveSegmentStore.index(directory: directory)
+        guard let sequence = ArchiveSplitter.splitSequence(archive, endedSecondsBeforeEnd: seconds) else { return nil }
+        try prepareRoot()
+        let tailID = UUID().uuidString
+        // Not a recording's name until it's whole, so a list never shows it half made.
+        let staging = rootDirectory.appendingPathComponent(".split-\(tailID)", isDirectory: true)
+        do {
+            let tail = try ArchiveSplitter.writeTail(of: directory, from: sequence, to: staging, availableBytes: freeSpace)
+            try writeStatus(StatusRecord(version: 1, id: tailID, createdAt: startedAt, completedAt: Date(),
+                                         summary: Summary(tail)), directory: staging)
+            try FileManager.default.moveItem(at: staging, to: try recordingURL(tailID))
+            try Self.syncStatusDirectory(rootDirectory)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
+        // The tail is a recording now: past here nothing throws, so the caller saves it.
+        let head = (try? ArchiveSplitter.trim(directory, before: sequence)) ?? (try? ArchiveSegmentStore.index(directory: directory))
+        if let head {
+            status.summary = Summary(head)
+            try? writeStatus(status, directory: directory)
+        }
+        return tailID
+    }
+
     func list(excludingID: String? = nil) throws -> [RecordingEntry] {
         try prepareRoot()
         return try FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)

@@ -274,6 +274,62 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
+    /// A match that ended offline: the camera heard late, so the end of its file is cut off into a
+    /// finished recording of its own, named for when the match ended.
+    func testSplittingTheEndOffAFinishedRecording() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))
+        try await library.finish(id: draft.id, failure: nil)
+        let endedAt = ISO8601DateFormatter().date(from: "2026-12-06T17:40:00Z")!
+        // 20 s of 2 s segments; ended 6 s before the end, at 14 s.
+        let split = try await library.splitTail(id: draft.id, endedSecondsBeforeEnd: 6, startedAt: endedAt)
+        let tailID = try XCTUnwrap(split)
+        let rows = try await library.list()
+        XCTAssertEqual(rows.count, 2)
+        let match = try XCTUnwrap(rows.first { $0.id == draft.id })
+        let tail = try XCTUnwrap(rows.first { $0.id == tailID })
+        XCTAssertEqual(match.status, .completed)
+        XCTAssertEqual(match.duration, 14)
+        XCTAssertEqual(tail.status, .completed)
+        XCTAssertEqual(tail.duration, 6)
+        XCTAssertEqual(tail.createdAt, endedAt)
+        let root = draft.directory.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".") }, [],
+                       "no staging left behind")
+
+        // Both go to Photos from their mirrors: every byte once, nothing dropped.
+        _ = try await library.saveToPhotos(id: tailID, title: "Eagles warmup")
+        _ = try await library.saveToPhotos(id: draft.id, title: "Eagles vs Hawks")
+        let imports = await importer.imports
+        XCTAssertEqual(imports.map(\.fileName), [RecordingName.fileName(startedAt: endedAt, title: "Eagles warmup"),
+                                                 RecordingName.fileName(startedAt: match.createdAt, title: "Eagles vs Hawks")])
+        let media = (0..<10).map { "media \($0)" }
+        XCTAssertEqual(imports.map { String(decoding: $0.bytes, as: UTF8.self) },
+                       ["init" + media[7...].joined(), "init" + media[..<7].joined()])
+    }
+
+    func testNoSplitForAnEndHeardWithinASegment() async throws {
+        let (library, _) = savingLibrary()
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))
+        try await library.finish(id: draft.id, failure: nil)
+        let none = try await library.splitTail(id: draft.id, endedSecondsBeforeEnd: 1.5, startedAt: Date())
+        XCTAssertNil(none)
+        let rows = try await library.list()
+        XCTAssertEqual(rows.map(\.duration), [20])
+    }
+
+    func testOnlyAFinishedRecordingSplits() async throws {
+        let (library, _) = savingLibrary()
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))
+        do {
+            _ = try await library.splitTail(id: draft.id, endedSecondsBeforeEnd: 6, startedAt: Date())
+            XCTFail("a recording still under way can't be cut")
+        } catch { XCTAssertEqual(error as? RecordingLibraryError, .activeRecording) }
+        try await library.finish(id: draft.id, failure: "Interrupted")
+        let interrupted = try await library.splitTail(id: draft.id, endedSecondsBeforeEnd: 6, startedAt: Date())
+        XCTAssertNil(interrupted, "an interrupted recording is recovered whole")
+    }
+
     func testRowStates() {
         XCTAssertEqual(RecordingRowState(entry: .fixture(status: .inPhotos), saving: false), .inPhotos)
         XCTAssertEqual(RecordingRowState(entry: .fixture(status: .inPhotos), saving: true), .inPhotos)
@@ -299,6 +355,18 @@ let testArchiveSink: RecordingLibrary.SinkFactory = { directory, profile in
     try store.append(data: Data("initialization fixture".utf8), kind: .initialization)
     try store.append(data: Data("media fixture".utf8), kind: .media, startTime: 0, duration: 1)
     return LibraryTestSink(directory: directory)
+}
+
+/// `count` media segments of 2 s from 0 s ("media 0", "media 1", …) after "init", without a camera.
+func segmentedTestSink(count: Int) -> RecordingLibrary.SinkFactory {
+    { directory, profile in
+        let store = try ArchiveSegmentStore(directory: directory, profile: profile)
+        try store.append(data: Data("init".utf8), kind: .initialization)
+        for index in 0..<count {
+            try store.append(data: Data("media \(index)".utf8), kind: .media, startTime: Double(index) * 2, duration: 2)
+        }
+        return LibraryTestSink(directory: directory)
+    }
 }
 
 struct LibraryTestSink: RecordingArchiveSink {

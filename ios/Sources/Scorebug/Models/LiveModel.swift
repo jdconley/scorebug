@@ -56,8 +56,11 @@ import ScorebugCore
         // keeps recording until its shutter stops it.
         streaming.onAirChanged = { [weak self] from, _ in
             guard let self, let from else { return }
-            let title = self.streaming.closingTitle(for: from)
-            Task { await self.film.rollover(closing: title) }
+            let title = self.streaming.closingTitle(for: from), tailTitle = self.streaming.warmupTitle
+            Task {
+                await self.film.rollover(closing: title, endedAt: { [weak self] in await self?.endedAt(of: from) },
+                                         tailTitle: tailTitle)
+            }
         }
         // News shows for a moment ("Saved to Photos: …"); a problem stays up as a banner.
         film.$notice.dropFirst().sink { [weak self] notice in
@@ -105,6 +108,18 @@ import ScorebugCore
     }
 
     func dismissProblem() { recordingProblem = nil }
+
+    /// When a match that left the air ended, by the server: the end's own time, which for an end
+    /// made offline is when it was made, maybe minutes ago. The schedule is read again (twice: one
+    /// read under way may predate the end) when it doesn't show the end yet. Nil for a match that
+    /// left the air without ending.
+    private func endedAt(of matchID: String) async -> Date? {
+        for attempt in 0...2 {
+            if let match = day.matches.first(where: { $0.id == matchID }), match.status == .ended { return match.endedAt }
+            if attempt < 2 { await day.refresh() }
+        }
+        return nil
+    }
 
     private func show(_ toast: Toast) {
         self.toast = toast

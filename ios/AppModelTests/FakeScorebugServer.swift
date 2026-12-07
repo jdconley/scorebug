@@ -684,11 +684,11 @@ actor FakeScorebugServer {
 
     /// Jumps a match straight to a score (test setup only).
     /// A change that isn't the score, like going live.
-    /// Another phone ends a match.
-    func end(_ gameId: String) {
+    /// Another phone ends a match, at `endedAt` (earlier for an end made offline and synced now).
+    func end(_ gameId: String, at endedAt: Date = Date()) {
         guard var match = matches[gameId], match.snapshot.status != .ended else { return }
         match.snapshot.status = .ended
-        match.snapshot.endedAt = Date()
+        match.snapshot.endedAt = endedAt
         match.snapshot.revision += 1
         matches[gameId] = match
         if let teamId = matchTeams[gameId], streams[teamId]?.onAir == gameId { setStream(teamId) { $0.onAir = nil } }

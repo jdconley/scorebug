@@ -106,6 +106,106 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         XCTAssertEqual(captures.count, 2)
     }
 
+    /// The camera heard about the match's end 24 s late (it ended offline): the match file is cut
+    /// where the match ended and the rest is saved as a warmup, named for when the match ended.
+    func testALateEndSplitsTheMatchFileAndSavesTheRestAsAWarmup() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        var titled: [String: String] = [:]
+        // Each file is 60 s of 2 s segments.
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
+                             sourceFactory: { source }, sinkFactory: segmentedTestSink(count: 30))
+        film.onRecordingTitled = { titled[$0] = $1 }
+        await film.start()
+        let matchID = try XCTUnwrap(film.currentCapture?.id)
+        let endedAt = Date().addingTimeInterval(-24)
+        let rolled = TestFlag()
+        let rolling = Task {
+            await film.rollover(closing: "Eagles vs Hawks", endedAt: { endedAt }, tailTitle: "Eagles warmup")
+            rolled.set()
+        }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        XCTAssertEqual(film.state, .recording)
+        await eventually { await importer.imports.count == 2 }
+        await eventually { film.savingIDs.isEmpty }
+        let names = await importer.imports.map(\.fileName)
+        XCTAssertEqual(names.first, RecordingName.fileName(startedAt: endedAt, title: "Eagles warmup"))
+        XCTAssertTrue(names.last?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: names))
+        XCTAssertEqual(film.message, "Saved to Photos: Eagles vs Hawks", "the match is the news")
+        XCTAssertEqual(titled[matchID], "Eagles vs Hawks")
+        XCTAssertEqual(Set(titled.values), ["Eagles vs Hawks", "Eagles warmup"])
+
+        await film.stop(title: "Eagles warmup")
+        await eventually { await importer.imports.count == 3 }
+        await eventually { film.recordings.map(\.status) == [.inPhotos, .inPhotos, .inPhotos] }
+        // 60 s ended 24 s before its end: cut at 36 s.
+        let match = try XCTUnwrap(film.recordings.first { $0.id == matchID })
+        XCTAssertEqual(match.duration, 36)
+        let tail = try XCTUnwrap(film.recordings.first { $0.createdAt == endedAt })
+        XCTAssertEqual(tail.duration, 24)
+        await eventually { film.recordings.map(\.status) == [.inPhotos, .inPhotos, .inPhotos] }
+    }
+
+    /// Finding out when the match ended can take a server read: the switch and a stop don't wait
+    /// for it, only the save does.
+    func testASlowEndLookupHoldsUpOnlyTheSave() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
+                             sourceFactory: { source }, sinkFactory: segmentedTestSink(count: 30))
+        await film.start()
+        let gate = FilmTestGate()
+        let endedAt = Date().addingTimeInterval(-24)
+        let rolled = TestFlag()
+        let rolling = Task {
+            await film.rollover(closing: "Eagles vs Hawks", endedAt: { await gate.enter(); return endedAt },
+                                tailTitle: "Eagles warmup")
+            rolled.set()
+        }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        await film.stop(title: "Eagles warmup")
+        XCTAssertEqual(film.state, .idle)
+        await eventually { await importer.imports.count == 1 }
+        let early = await importer.imports.map(\.fileName)
+        XCTAssertFalse(early.contains { $0.hasSuffix(" Eagles vs Hawks.mp4") }, "the match waits for its end time")
+        await gate.release()
+        await eventually { await importer.imports.count == 3 }
+        await eventually { film.recordings.map(\.status) == [.inPhotos, .inPhotos, .inPhotos] }
+        XCTAssertEqual(film.recordings.map(\.duration).sorted(), [24, 36, 60])
+    }
+
+    /// An end heard within a few seconds is an ordinary rollover: the heartbeat runs every 2 s.
+    func testAnEndHeardPromptlyClosesTheFileWhole() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
+                             sourceFactory: { source }, sinkFactory: segmentedTestSink(count: 30))
+        await film.start()
+        let rolled = TestFlag()
+        let rolling = Task {
+            let endedAt = Date().addingTimeInterval(-4)
+            await film.rollover(closing: "Eagles vs Hawks", endedAt: { endedAt }, tailTitle: "Eagles warmup")
+            rolled.set()
+        }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        await eventually { film.savingIDs.isEmpty }
+        let names = await importer.imports.map(\.fileName)
+        XCTAssertEqual(names.count, 1)
+        XCTAssertTrue(names.first?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: names))
+        await film.stop()
+        await eventually { film.recordings.map(\.status) == [.inPhotos, .inPhotos] }
+        XCTAssertEqual(film.recordings.map(\.duration), [60, 60])
+    }
+
     func testStopNamesTheLastFile() async throws {
         let (film, importer) = savingFilm()
         var titled: [String: String] = [:]

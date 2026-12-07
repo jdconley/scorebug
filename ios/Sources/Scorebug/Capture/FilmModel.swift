@@ -192,24 +192,42 @@ struct CurrentCapture: Sendable {
     /// Closes the current file, saves it to Photos as `title`, and keeps recording into the next
     /// one: the camera, its tap and `currentCapture` keep running. One rollover at a time. If the
     /// next file can't start, recording carries on in this one, which keeps `title`.
-    func rollover(closing title: String) async {
+    ///
+    /// `endedAt` says when the match really ended (nil: it didn't). An end made offline reaches this
+    /// phone late, so the closed file also holds what was filmed after it: the file is cut at the
+    /// segment nearest that time, and the rest is saved as its own video, `tailTitle` ("Eagles
+    /// warmup"), named for it. An end heard within `lateEnd` is an ordinary rollover. Finding out
+    /// may take a server read: it runs alongside the switch, and only the save waits for it, so
+    /// neither the switch nor a stop does.
+    func rollover(closing title: String, endedAt: (@MainActor () async -> Date?)? = nil,
+                  tailTitle: String = "Warmup") async {
         while let running = rolloverTask {
             await running.value
             if rolloverTask == running { rolloverTask = nil }
         }
         guard state == .recording, let rolling, let old = draft else { return }
-        let task = Task { await self.roll(rolling, from: old, closing: title) }
+        let task = Task { await self.roll(rolling, from: old, closing: title, endedAt: endedAt, tailTitle: tailTitle) }
         rolloverTask = task
         await task.value
         if rolloverTask == task { rolloverTask = nil }
     }
 
-    private func roll(_ rolling: RollingArchiveSink, from old: RecordingDraft, closing title: String) async {
+    /// How late an end can be heard and still close the file whole. Heartbeats come every 2 s, so an
+    /// end made online arrives a few seconds late; cutting for that would leave a clip of a few
+    /// seconds in Photos after every match.
+    static let lateEnd: TimeInterval = 10
+
+    private func roll(_ rolling: RollingArchiveSink, from old: RecordingDraft, closing title: String,
+                      endedAt: (@MainActor () async -> Date?)?, tailTitle: String) async {
         pendingTitle = title
+        let ended = endedAt.map { lookup in Task { await lookup() } }
         // The next file's folder is made only now, and removed if the switch doesn't happen.
         let next: RecordingDraft
         do { next = try await library.begin(profile: profile, sinkFactory: sinkFactory) }
         catch { notice = .problem(Self.rolloverFailed); return }
+        // The switch comes at the next frame, so the closed file ends now: how long ago the match
+        // ended is how far before its end to cut.
+        let switchedAt = Date()
         do { _ = try await rolling.roll(to: next.sink) }
         catch RollingArchiveError.previousFileFailed {
             // The switch happened: the next file is recording. The old one keeps what it got and
@@ -230,7 +248,21 @@ struct CurrentCapture: Sendable {
         do { try await library.finish(id: old.id, failure: nil) }
         catch { notice = .problem("\(title) wasn't saved: \(error.localizedDescription)"); return }
         savingIDs.insert(old.id)
-        Task { await self.moveToPhotos(id: old.id, title: title) }
+        Task {
+            var tail: String?
+            if let endedAt = await ended?.value, switchedAt.timeIntervalSince(endedAt) > Self.lateEnd {
+                // Not cut (no room for the copy, say): the match's video keeps the end; nothing is lost.
+                tail = try? await library.splitTail(id: old.id, endedSecondsBeforeEnd: switchedAt.timeIntervalSince(endedAt),
+                                                    startedAt: endedAt)
+            }
+            if let tail {
+                self.onRecordingTitled?(tail, tailTitle)
+                self.savingIDs.insert(tail)
+                // The short tail first, so the news that stays up names the match.
+                await self.moveToPhotos(id: tail, title: tailTitle)
+            }
+            await self.moveToPhotos(id: old.id, title: title)
+        }
     }
     private static let rolloverFailed = "Couldn't start a new video. Still recording."
 
