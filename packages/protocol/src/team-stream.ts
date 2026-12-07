@@ -86,6 +86,8 @@ export type CameraState = {
   next: { matchId: string; title: string; scheduledAt: string | null } | null;
   teamName: string;
   stream: TeamStreamView;
+  /** Set while a team device asked for a preview in the last 10 s: upload a frame at this rate. */
+  preview: { fps: 1 | 2 } | null;
   serverTime: string;
 };
 

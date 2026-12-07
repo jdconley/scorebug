@@ -16,7 +16,8 @@ import { Channels } from './channels.js';
 import type { Env } from './env.js';
 import type { MediaAdapters, StreamContainer } from './media-adapters.js';
 import { posterUrl, StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
-import { cameraState, claimCamera, recordHeartbeat } from './team-camera.js';
+import { cameraState, claimCamera, isCamera, recordHeartbeat } from './team-camera.js';
+import { TeamFrames } from './team-frames.js';
 import { recordWorkerStatus, workerTeamState } from './team-scene.js';
 import { YouTubeError, type LiveStreamInfo } from './youtube.js';
 
@@ -173,6 +174,8 @@ const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOStrin
  */
 export class TeamStream {
   private readonly now: () => number;
+  /** The camera's latest preview frame and who asked for it: memory only. */
+  readonly frames = new TeamFrames(() => this.now());
   /** Start, end, the alarm and teardown: one at a time, across their network calls. */
   private readonly lock = new Lock();
   private readonly inputsLock = new Lock();
@@ -296,6 +299,7 @@ export class TeamStream {
     const { epoch } = this.update((next) => {
       claimCamera(next, deviceId, deviceName, this.now());
     }).camera!;
+    this.frames.clear();
     console.log('camera_claimed', epoch);
     const teamName = await this.teamName();
     const row = this.update((next) => {
@@ -326,6 +330,11 @@ export class TeamStream {
     return this.cameraState(row, heartbeat, row.teamName ?? (await this.teamName()));
   }
 
+  /** Whether this phone and epoch are the team's current camera. */
+  isCurrentCamera(deviceId: string, epoch: number): boolean {
+    return isCamera(this.load(), deviceId, epoch);
+  }
+
   private cameraState(
     row: StreamRow,
     phone: { deviceId: string; epoch: number },
@@ -335,6 +344,7 @@ export class TeamStream {
       store: this.deps.store,
       teamName,
       stream: this.view(),
+      preview: this.frames.wanted(),
       now: this.now(),
     });
   }
