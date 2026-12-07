@@ -6,15 +6,28 @@ import Foundation
 /// One stream per team, all day: off, starting (container coming up), live, or ending.
 public enum StreamState: String, Codable, Equatable, Sendable {
     case off, starting, live, ending
+    /// A state from a newer server: treat it as not live, and don't offer to start.
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
 }
 
 /// How viewers are getting the stream; nil while the stream is off.
 public struct StreamHealth: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Equatable, Sendable {
         case good, fair, poor, offline
+        /// A status from a newer server: show it neutrally, like offline.
+        case unknown
+
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
     }
 
     public var status: Status
+    /// Nil also for a rung from a newer server (the ladder's rungs are the camera's own).
     public var rung: QualityLadder.Rung?
     /// Video the camera has sent but not had acknowledged, in milliseconds.
     public var backlogMs: Int?
@@ -32,12 +45,7 @@ public struct StreamHealth: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         status = try container.decode(Status.self, forKey: .status)
-        rung = try container.decodeIfPresent(String.self, forKey: .rung).map { label in
-            guard let rung = QualityLadder.Rung(label: label) else {
-                throw DecodingError.dataCorruptedError(forKey: .rung, in: container, debugDescription: "Unknown rung")
-            }
-            return rung
-        }
+        rung = try container.decodeIfPresent(String.self, forKey: .rung).flatMap(QualityLadder.Rung.init(label:))
         backlogMs = try container.decodeIfPresent(Int.self, forKey: .backlogMs)
         updatedAt = try container.decodeServerDateIfPresent(forKey: .updatedAt)
     }
@@ -295,6 +303,12 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         case camera
         /// Another phone took over; `movedTo` names it.
         case moved
+        /// A role from a newer server: this phone is not the camera (never publish).
+        case unknown
+
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
     }
 
     public struct OnAir: Codable, Equatable, Sendable {

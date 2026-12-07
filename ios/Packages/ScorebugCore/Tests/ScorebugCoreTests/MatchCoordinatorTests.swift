@@ -305,6 +305,19 @@ final class MatchCoordinatorTests: XCTestCase {
         XCTAssertTrue(commands.isEmpty)
     }
 
+    func testAMatchInAStatusThisBuildDoesNotKnowIsNeverScored() async throws {
+        let server = try server()
+        await server.setStatus(.unknown)
+        let coordinator = try coordinator(server, store: MemoryStore())
+        _ = try await coordinator.refresh()
+        for operation in [MatchOperation.awardPoint(side: .home), .takeOver, .startMatch] {
+            do { _ = try await coordinator.submit(operation); XCTFail("Must not score \(operation)") }
+            catch let error as MatchCoordinatorError { XCTAssertEqual(error, .scoringNotAllowed) }
+        }
+        let commands = await server.commands
+        XCTAssertTrue(commands.isEmpty)
+    }
+
     func testALostStartOfAnUpcomingMatchIsRetried() async throws {
         let store = MemoryStore()
         let server = try server()
@@ -396,6 +409,7 @@ private actor FakeMatchServer {
         for id in receipts.keys { receipts[id]?.commandId = "wrong-command" }
     }
     func advance(seconds: Double) { date.addTimeInterval(seconds) }
+    func setStatus(_ status: MatchStatus) { snapshot.status = status }
     func makeUpcoming(scorer: String) {
         snapshot.status = .upcoming
         snapshot.startedAt = nil

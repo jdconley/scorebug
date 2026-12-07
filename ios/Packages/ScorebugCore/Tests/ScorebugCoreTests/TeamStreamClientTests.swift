@@ -107,7 +107,43 @@ final class TeamStreamClientTests: XCTestCase {
             let json = off.replacingOccurrences(of: #""off""#, with: "\"\(state)\"")
             XCTAssertEqual(try JSONDecoder().decode(TeamStreamView.self, from: Data(json.utf8)).state.rawValue, state)
         }
-        XCTAssertThrowsError(try JSONDecoder().decode(TeamStreamView.self, from: Data(off.replacingOccurrences(of: #""off""#, with: #""paused""#).utf8)))
+    }
+
+    /// A newer server's values must never break reading the schedule or the camera state.
+    func testUnknownServerValuesDecodeToSafeFallbacks() throws {
+        var schedule = try fixtureObject("schedule")
+        var stream = try XCTUnwrap(schedule["stream"] as? [String: Any])
+        stream["state"] = "paused"
+        var health = try XCTUnwrap(stream["health"] as? [String: Any])
+        health["status"] = "excellent"
+        health["rung"] = "4k"
+        stream["health"] = health
+        schedule["stream"] = stream
+        var matches = try XCTUnwrap(schedule["matches"] as? [[String: Any]])
+        matches[0]["status"] = "suspended"
+        matches[1]["scorebugStyle"] = "hologram"
+        schedule["matches"] = matches
+
+        let decoded = try JSONDecoder().decode(ScheduleResponse.self, from: JSONSerialization.data(withJSONObject: schedule))
+        XCTAssertEqual(decoded.stream.state, .unknown)
+        XCTAssertFalse(decoded.stream.isLive)
+        XCTAssertEqual(decoded.stream.health?.status, .unknown)
+        XCTAssertNil(decoded.stream.health?.rung)
+        XCTAssertEqual(decoded.stream.health?.backlogMs, 120)
+        XCTAssertEqual(decoded.matches[0].status, .unknown)
+        XCTAssertEqual(decoded.matches[1].scorebugStyle, .bar)
+
+        var camera = try fixtureObject("cameraState")
+        camera["role"] = "observer"
+        camera["stream"] = stream
+        let state = try JSONDecoder().decode(CameraState.self, from: JSONSerialization.data(withJSONObject: camera))
+        XCTAssertEqual(state.role, .unknown)
+        XCTAssertEqual(state.stream.state, .unknown)
+        XCTAssertEqual(state.stream.health?.status, .unknown)
+
+        // Known values still encode exactly as the server sends them.
+        XCTAssertEqual(try JSONEncoder().encode(StreamState.live), Data(#""live""#.utf8))
+        XCTAssertEqual(try JSONEncoder().encode(StreamHealth.Status.poor), Data(#""poor""#.utf8))
     }
 
     func testDatesDecodeWithOrWithoutFractionalSeconds() throws {

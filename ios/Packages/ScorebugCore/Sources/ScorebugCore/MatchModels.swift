@@ -8,6 +8,12 @@ public enum MatchSide: String, Codable, Equatable, Sendable {
 /// Upcoming until started (`start_match` or its first point), ended when scoring ends.
 public enum MatchStatus: String, Codable, Equatable, Sendable {
     case upcoming, active, ended
+    /// A status from a newer server: show the match read-only; it is never scored.
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
 }
 
 /// A match credential only ever scores; the camera works from the member session.
@@ -124,6 +130,12 @@ public struct MatchScorer: Codable, Equatable, Sendable {
 /// Broadcast graphic drawn by the worker. `bar` is the server default.
 public enum ScorebugStyle: String, Codable, Equatable, Sendable, CaseIterable {
     case bar, lowerThird, setCard
+
+    /// A style from a newer server reads as `bar`, the server default (no extra case, so pickers
+    /// offer only the styles this build can draw).
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .bar
+    }
 }
 
 /// Set point reached under the match rules; the scorer confirms with `end_set`.

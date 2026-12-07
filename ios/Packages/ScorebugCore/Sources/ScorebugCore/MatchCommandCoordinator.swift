@@ -99,7 +99,7 @@ public actor MatchCommandCoordinator {
         // Taking the seat (a take-over, or starting an upcoming match) is open to any scoring
         // device; everything else is the scorer's.
         let takesSeat = operation == .takeOver || (operation == .startMatch && snapshot.status == .upcoming)
-        guard snapshot.status != .ended,
+        guard snapshot.status == .upcoming || snapshot.status == .active,
               takesSeat || snapshot.scorer.deviceId == credential.deviceId else {
             throw MatchCoordinatorError.scoringNotAllowed
         }
@@ -206,7 +206,7 @@ public actor MatchCommandCoordinator {
     private func canRetry(_ record: PendingMatchCommand, serverDate: Date) -> Bool {
         guard let snapshot, let issuedAt = Self.parse(record.command.issuedAt) else { return false }
         let age = serverDate.timeIntervalSince(issuedAt)
-        return age >= -5 && age <= 10 && snapshot.status != .ended
+        return age >= -5 && age <= 10 && (snapshot.status == .upcoming || snapshot.status == .active)
             && snapshot.revision == record.command.expectedRevision
             && snapshot.scorer.epoch == record.command.scorerEpoch
             && snapshot.scorer.deviceId == record.originalScorerDeviceId
