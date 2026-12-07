@@ -233,11 +233,13 @@ lost video reached YouTube as smeared blocks). The container holds scene changes
   that the stream moved, and keeps recording.
 - **Stream status.** The phone shows the team stream's state and health (good, fair, poor or
   offline) on Home, the scorer and the camera screen, and sends it to the Watch.
-- **ScorebugWatch** scores from the wrist. It mirrors the match selected on its paired iPhone
-  over WatchConnectivity—including the phone's offline connection state, queued operation count and
-  any discard notice—shows whether the stream is live and how it is doing, sends taps
-  back to that phone, and can request the camera phone's latest preview frame (~1 fps, relayed by
-  the iPhone) from **More → Camera**. It holds no server credential.
+- **ScorebugWatch** scores and monitors the stream from the wrist across every size from 40 to
+  49 mm. Over WatchConnectivity (`WatchBridge` / `PhoneWatchLink`) it mirrors the paired iPhone's
+  open Scorer or Camera day—active match score with set pips, offline connection state, queued
+  operation count, any discard notice, today's match picker (`Next` + `Later` with `Start match`),
+  and full stream health (status, quality rung, backlog)—and shows a dedicated **Stream** page that
+  requests the camera phone's latest preview frame (~1 fps, relayed only while visible). It holds
+  no server credential.
 - Shared Swift packages live in `ios/Packages`. The publisher uses the pinned
   HaishinKit in `vendor/HaishinKit`.
 

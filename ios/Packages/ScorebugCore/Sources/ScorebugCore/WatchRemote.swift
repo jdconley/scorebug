@@ -1,9 +1,9 @@
 import Foundation
 
 /// Phone ↔ Watch messages. The Watch holds no server setup or credential: it mirrors
-/// the paired iPhone's current match and sends scoring intents back, which the phone
-/// runs through the match's operation log. Works for the filming phone and for
-/// a phone that joined through an invite.
+/// the paired iPhone's current day (match, stream and schedule) and sends intents back,
+/// which the phone runs through its own match day and operation logs. Works for the
+/// filming phone and for a phone that joined through an invite.
 public enum WatchRemote {
     public static let messageKey = "scorebug.remote.v1"
     public static let version = 1
@@ -20,11 +20,45 @@ public enum WatchRemote {
     }
 
     public struct Prompt: Codable, Equatable, Sendable {
+        public var winner: TeamSlot
+        public var set: Int
+        public var winnerPoints: Int
+        public var loserPoints: Int
+        public var decidesMatch: Bool
         public var title: String
         public var scoreLine: String
         public var confirmLabel: String
-        public init(title: String, scoreLine: String, confirmLabel: String) {
+
+        public init(title: String, scoreLine: String, confirmLabel: String,
+                    winner: TeamSlot = .team1, set: Int = 1, winnerPoints: Int = 0, loserPoints: Int = 0,
+                    decidesMatch: Bool = false) {
+            self.winner = winner; self.set = set
+            self.winnerPoints = winnerPoints; self.loserPoints = loserPoints
+            self.decidesMatch = decidesMatch
             self.title = title; self.scoreLine = scoreLine; self.confirmLabel = confirmLabel
+        }
+
+        public init(_ prompt: SetPointPrompt) {
+            self.init(title: prompt.title, scoreLine: prompt.scoreLine, confirmLabel: prompt.confirmLabel,
+                      winner: prompt.winner, set: prompt.set,
+                      winnerPoints: prompt.winnerPoints, loserPoints: prompt.loserPoints,
+                      decidesMatch: prompt.decidesMatch)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case winner, set, winnerPoints, loserPoints, decidesMatch, title, scoreLine, confirmLabel
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = try c.decode(String.self, forKey: .title)
+            scoreLine = try c.decode(String.self, forKey: .scoreLine)
+            confirmLabel = try c.decode(String.self, forKey: .confirmLabel)
+            winner = try c.decodeIfPresent(TeamSlot.self, forKey: .winner) ?? .team1
+            set = try c.decodeIfPresent(Int.self, forKey: .set) ?? 1
+            winnerPoints = try c.decodeIfPresent(Int.self, forKey: .winnerPoints) ?? 0
+            loserPoints = try c.decodeIfPresent(Int.self, forKey: .loserPoints) ?? 0
+            decidesMatch = try c.decodeIfPresent(Bool.self, forKey: .decidesMatch) ?? false
         }
     }
 
@@ -39,6 +73,103 @@ public enum WatchRemote {
         }
     }
 
+    /// Team stream summary carried on the envelope so the Watch shows status and camera preview
+    /// both during a match and between matches.
+    public struct StreamInfo: Codable, Equatable, Sendable {
+        public var state: StreamState
+        public var health: StreamHealth.Status?
+        public var rung: QualityLadder.Rung?
+        public var backlogMs: Int?
+        public var cameraName: String?
+        /// True when the phone has a team open (camera frames can be requested); false for guest join codes.
+        public var canWatchCamera: Bool
+
+        public init(state: StreamState, health: StreamHealth.Status?, rung: QualityLadder.Rung?,
+                    backlogMs: Int?, cameraName: String?, canWatchCamera: Bool) {
+            self.state = state; self.health = health; self.rung = rung
+            self.backlogMs = backlogMs; self.cameraName = cameraName; self.canWatchCamera = canWatchCamera
+        }
+
+        public init(stream: TeamStreamView?, canWatchCamera: Bool) {
+            self.init(state: stream?.state ?? .off,
+                      health: stream?.health?.status,
+                      rung: stream?.health?.rung,
+                      backlogMs: stream?.health?.backlogMs,
+                      cameraName: stream?.camera?.deviceName,
+                      canWatchCamera: canWatchCamera)
+        }
+
+        public var isLive: Bool { state == .live }
+
+        private enum CodingKeys: String, CodingKey {
+            case state, health, rung, backlogMs, cameraName, canWatchCamera
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            state = try c.decode(StreamState.self, forKey: .state)
+            health = try c.decodeIfPresent(StreamHealth.Status.self, forKey: .health)
+            rung = try c.decodeIfPresent(String.self, forKey: .rung).flatMap(QualityLadder.Rung.init(label:))
+            backlogMs = try c.decodeIfPresent(Int.self, forKey: .backlogMs)
+            cameraName = try c.decodeIfPresent(String.self, forKey: .cameraName)
+            canWatchCamera = try c.decodeIfPresent(Bool.self, forKey: .canWatchCamera) ?? true
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(state, forKey: .state)
+            try c.encode(health, forKey: .health)
+            try c.encode(rung?.label, forKey: .rung)
+            try c.encode(backlogMs, forKey: .backlogMs)
+            try c.encode(cameraName, forKey: .cameraName)
+            try c.encode(canWatchCamera, forKey: .canWatchCamera)
+        }
+    }
+
+    /// A non-ended match on today's schedule, shown in the Watch match picker.
+    public struct MatchItem: Codable, Equatable, Sendable, Identifiable {
+        public var id: String
+        public var homeShortName: String
+        public var homeColor: String
+        public var awayShortName: String
+        public var awayColor: String
+        /// Scheduled start in seconds since 1970, or nil for untimed matches.
+        public var scheduledAt: Double?
+        public var court: String?
+        public var status: MatchStatus
+        public var isNext: Bool
+        public var isOnAir: Bool
+        public var set: Int?
+        public var homeSets: Int?
+        public var awaySets: Int?
+
+        public init(id: String, homeShortName: String, homeColor: String, awayShortName: String, awayColor: String,
+                    scheduledAt: Double?, court: String?, status: MatchStatus, isNext: Bool, isOnAir: Bool,
+                    set: Int? = nil, homeSets: Int? = nil, awaySets: Int? = nil) {
+            self.id = id
+            self.homeShortName = homeShortName; self.homeColor = homeColor
+            self.awayShortName = awayShortName; self.awayColor = awayColor
+            self.scheduledAt = scheduledAt; self.court = court; self.status = status
+            self.isNext = isNext; self.isOnAir = isOnAir
+            self.set = set; self.homeSets = homeSets; self.awaySets = awaySets
+        }
+
+        public init(snapshot: MatchSnapshot, stream: TeamStreamView?, isNext: Bool? = nil) {
+            let active = snapshot.status == .active
+            self.init(id: snapshot.id,
+                      homeShortName: snapshot.teams.home.shortName, homeColor: snapshot.teams.home.color,
+                      awayShortName: snapshot.teams.away.shortName, awayColor: snapshot.teams.away.color,
+                      scheduledAt: snapshot.scheduledAt?.timeIntervalSince1970,
+                      court: snapshot.court,
+                      status: snapshot.status,
+                      isNext: isNext ?? (stream.map(snapshot.isNext) ?? false),
+                      isOnAir: stream.map(snapshot.isOnAir) ?? false,
+                      set: active ? snapshot.score.set : nil,
+                      homeSets: active ? snapshot.score.homeSets : nil,
+                      awaySets: active ? snapshot.score.awaySets : nil)
+        }
+    }
+
     /// Ordered by court side as filmed: `left` is the left half of the phone's picture.
     public struct State: Codable, Equatable, Sendable {
         public var version: Int
@@ -46,6 +177,8 @@ public enum WatchRemote {
         public var left: Team
         public var right: Team
         public var set: Int
+        /// Sets needed to win the match (2 for best of 3, 3 for best of 5).
+        public var setsToWin: Int
         /// The team stream is live.
         public var isLive: Bool
         /// How viewers are getting the stream; nil while it is off, or from a phone that predates it.
@@ -64,20 +197,21 @@ public enum WatchRemote {
         /// Sticky notice when queued offline operations were discarded by the server.
         public var discarded: DiscardedSummary?
 
-        public init(matchId: String, left: Team, right: Team, set: Int, isLive: Bool, streamHealth: StreamHealth.Status?,
-                    canScore: Bool, canUndo: Bool, ended: Bool, prompt: Prompt?, asksToSwap: Bool, busy: Bool, note: String?,
+        public init(matchId: String, left: Team, right: Team, set: Int, setsToWin: Int = 2, isLive: Bool,
+                    streamHealth: StreamHealth.Status?, canScore: Bool, canUndo: Bool, ended: Bool,
+                    prompt: Prompt?, asksToSwap: Bool, busy: Bool, note: String?,
                     connection: Connection = .online, queuedCount: Int = 0, discarded: DiscardedSummary? = nil) {
             version = WatchRemote.version
-            self.matchId = matchId; self.left = left; self.right = right; self.set = set; self.isLive = isLive
-            self.streamHealth = streamHealth
+            self.matchId = matchId; self.left = left; self.right = right; self.set = set; self.setsToWin = setsToWin
+            self.isLive = isLive; self.streamHealth = streamHealth
             self.canScore = canScore; self.canUndo = canUndo; self.ended = ended; self.prompt = prompt
             self.asksToSwap = asksToSwap; self.busy = busy; self.note = note
             self.connection = connection; self.queuedCount = queuedCount; self.discarded = discarded
         }
 
         private enum CodingKeys: String, CodingKey {
-            case version, matchId, left, right, set, isLive, streamHealth, canScore, canUndo, ended, prompt,
-                 asksToSwap, busy, note, connection, queuedCount, discarded
+            case version, matchId, left, right, set, setsToWin, isLive, streamHealth, canScore, canUndo, ended,
+                 prompt, asksToSwap, busy, note, connection, queuedCount, discarded
         }
 
         public init(from decoder: Decoder) throws {
@@ -87,6 +221,7 @@ public enum WatchRemote {
             left = try c.decode(Team.self, forKey: .left)
             right = try c.decode(Team.self, forKey: .right)
             set = try c.decode(Int.self, forKey: .set)
+            setsToWin = try c.decodeIfPresent(Int.self, forKey: .setsToWin) ?? 2
             isLive = try c.decode(Bool.self, forKey: .isLive)
             streamHealth = try c.decodeIfPresent(StreamHealth.Status.self, forKey: .streamHealth)
             canScore = try c.decode(Bool.self, forKey: .canScore)
@@ -103,13 +238,55 @@ public enum WatchRemote {
 
         /// "SET 3 · 1–1", sets shown left team first.
         public var header: String { "SET \(set) · \(left.sets)–\(right.sets)" }
+
+        /// The team matching `slot` regardless of court layout.
+        public func team(for slot: TeamSlot) -> Team { left.slot == slot ? left : right }
     }
 
-    /// Nil `state` means the phone has no match open.
+    /// Comparable snapshot of everything the phone sends, excluding `sentAt` for deduplication.
+    public struct Payload: Equatable, Sendable {
+        public var state: State?
+        public var stream: StreamInfo?
+        public var matches: [MatchItem]
+        public var hasDay: Bool
+
+        public init(state: State?, stream: StreamInfo?, matches: [MatchItem], hasDay: Bool) {
+            self.state = state; self.stream = stream; self.matches = matches; self.hasDay = hasDay
+        }
+    }
+
+    /// Nil `state` means the phone has no active match open (between matches or idle).
     public struct Envelope: Codable, Equatable, Sendable {
         public var state: State?
+        public var stream: StreamInfo?
+        public var matches: [MatchItem]
+        /// True while the iPhone has Scorer or Camera open (even when no matches remain today).
+        public var hasDay: Bool
         public var sentAt: Double
-        public init(state: State?, sentAt: Double) { self.state = state; self.sentAt = sentAt }
+
+        public init(state: State?, stream: StreamInfo? = nil, matches: [MatchItem] = [],
+                    hasDay: Bool? = nil, sentAt: Double) {
+            self.state = state
+            self.stream = stream
+            self.matches = matches
+            self.hasDay = hasDay ?? (state != nil || stream != nil || !matches.isEmpty)
+            self.sentAt = sentAt
+        }
+
+        public var payload: Payload {
+            Payload(state: state, stream: stream, matches: matches, hasDay: hasDay)
+        }
+
+        private enum CodingKeys: String, CodingKey { case state, stream, matches, hasDay, sentAt }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            state = try c.decodeIfPresent(State.self, forKey: .state)
+            stream = try c.decodeIfPresent(StreamInfo.self, forKey: .stream)
+            matches = try c.decodeIfPresent([MatchItem].self, forKey: .matches) ?? []
+            hasDay = try c.decodeIfPresent(Bool.self, forKey: .hasDay) ?? (state != nil || stream != nil || !matches.isEmpty)
+            sentAt = try c.decode(Double.self, forKey: .sentAt)
+        }
     }
 
     public enum Intent: Codable, Equatable, Sendable {
@@ -127,8 +304,12 @@ public enum WatchRemote {
         case watchCamera
         /// Dismisses the sticky offline-discard notice on the phone.
         case acknowledgeDiscarded
+        /// Select and start an upcoming match (or select an already-active match) from the Watch picker.
+        case startMatch(String)
+        /// Claim scoring from another device holding the scorer seat.
+        case takeOver
 
-        private enum CodingKeys: String, CodingKey { case type, team, swap }
+        private enum CodingKeys: String, CodingKey { case type, team, swap, matchId }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             switch try c.decode(String.self, forKey: .type) {
@@ -143,6 +324,8 @@ public enum WatchRemote {
             case "endMatch": self = .endMatch
             case "watchCamera": self = .watchCamera
             case "acknowledgeDiscarded": self = .acknowledgeDiscarded
+            case "startMatch": self = .startMatch(try c.decode(String.self, forKey: .matchId))
+            case "takeOver": self = .takeOver
             default: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "Unknown intent")
             }
         }
@@ -160,6 +343,8 @@ public enum WatchRemote {
             case .endMatch: try c.encode("endMatch", forKey: .type)
             case .watchCamera: try c.encode("watchCamera", forKey: .type)
             case .acknowledgeDiscarded: try c.encode("acknowledgeDiscarded", forKey: .type)
+            case .startMatch(let matchId): try c.encode("startMatch", forKey: .type); try c.encode(matchId, forKey: .matchId)
+            case .takeOver: try c.encode("takeOver", forKey: .type)
             }
         }
     }
@@ -206,9 +391,11 @@ extension WatchRemote.State {
                                     points: snapshot.score.points(slot), sets: snapshot.score.sets(slot))
         }
         self.init(matchId: snapshot.id, left: team(.left), right: team(.right), set: snapshot.score.set,
-                  isLive: stream?.isLive ?? false, streamHealth: stream?.health?.status, canScore: canScore, canUndo: snapshot.canUndo && canScore,
+                  setsToWin: (snapshot.rules.bestOf + 1) / 2,
+                  isLive: stream?.isLive ?? false, streamHealth: stream?.health?.status, canScore: canScore,
+                  canUndo: snapshot.canUndo && canScore,
                   ended: snapshot.status == .ended,
-                  prompt: flow.prompt.map { WatchRemote.Prompt(title: $0.title, scoreLine: $0.scoreLine, confirmLabel: $0.confirmLabel) },
+                  prompt: flow.prompt.map(WatchRemote.Prompt.init),
                   asksToSwap: flow.asksToSwap, busy: busy, note: note,
                   connection: connection, queuedCount: queuedCount, discarded: discarded)
     }

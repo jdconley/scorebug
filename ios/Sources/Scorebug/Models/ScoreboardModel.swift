@@ -216,7 +216,7 @@ import ScorebugCore
         switch intent {
         case .hello: onChange()
         case .point(let team): point(team)
-        case .undo: undo()
+        case .undo: if flow.prompt != nil { undoFromPrompt() } else { undo() }
         case .swapSides: swapSides()
         case .confirmSetEnd: confirmSetEnd()
         case .declineSetEnd: declineSetEnd()
@@ -225,6 +225,8 @@ import ScorebugCore
         case .endMatch: Task { await endMatch() }
         case .watchCamera: break // PhoneWatchLink answers this with camera frames; it never reaches scoring.
         case .acknowledgeDiscarded: acknowledgeDiscarded()
+        case .startMatch: break // WatchBridge handles match selection & starting on MatchDayModel.
+        case .takeOver: takeOver()
         }
     }
 
@@ -388,6 +390,11 @@ import ScorebugCore
 
     /// The team stream, for the Watch's live state and health.
     var stream: TeamStreamView? {
-        didSet { if oldValue?.isLive != stream?.isLive || oldValue?.health?.status != stream?.health?.status { onChange() } }
+        didSet {
+            if oldValue?.state != stream?.state || oldValue?.health != stream?.health
+                || oldValue?.camera?.deviceName != stream?.camera?.deviceName {
+                onChange()
+            }
+        }
     }
 }
