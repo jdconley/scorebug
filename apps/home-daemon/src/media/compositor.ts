@@ -1,5 +1,5 @@
 import type { Logger } from '../logger.js';
-import type { OverlaySize, PixelRect } from '../scorebug/layout.js';
+import type { OverlaySize } from '../scorebug/layout.js';
 import type { DeadTimeBackground } from './dead-time.js';
 import { blend, type OverlayLayer } from './overlay-layer.js';
 import type { FramePlan } from './scene.js';
@@ -41,7 +41,6 @@ export class Compositor {
   private readonly background: DeadTimeBackground;
   private readonly plan: () => FramePlan;
   private readonly layer: () => OverlayLayer;
-  private readonly cardRect: () => PixelRect | null;
   private readonly now: () => number;
   private readonly schedule: Schedule;
   private readonly log: Logger | undefined;
@@ -70,7 +69,6 @@ export class Compositor {
     background: DeadTimeBackground;
     plan: () => FramePlan;
     layer: () => OverlayLayer;
-    cardRect: () => PixelRect | null;
     now?: () => number;
     schedule?: Schedule;
     log?: Logger;
@@ -82,7 +80,6 @@ export class Compositor {
     this.background = options.background;
     this.plan = options.plan;
     this.layer = options.layer;
-    this.cardRect = options.cardRect;
     this.now = options.now ?? (() => performance.now());
     this.schedule = options.schedule ?? defaultSchedule;
     this.log = options.log;
@@ -146,6 +143,7 @@ export class Compositor {
     let audio = this.silence;
     try {
       const plan = this.plan();
+      const layer = this.layer();
       const sound = this.camera.takeAudio(this.audioBytes);
       const camera = plan.background === 'camera' ? this.camera.latestFrame() : null;
       if (camera) {
@@ -154,11 +152,11 @@ export class Compositor {
         if (plan.audio === 'camera') audio = sound;
       } else {
         this.deadFrame++;
-        const card = plan.overlay.kind === 'card' ? this.cardRect() : null;
         const { width, height } = this.size;
-        this.background({ width, height, fps: this.fps, frame: this.deadFrame, card }, frame);
+        const overlay = layer.bounds;
+        this.background({ width, height, fps: this.fps, frame: this.deadFrame, overlay }, frame);
       }
-      blend(frame, this.size, this.layer());
+      blend(frame, this.size, layer);
       this.failing = false;
     } catch (error) {
       // A broken background or layer must not stop the output: send black until it recovers.

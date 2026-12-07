@@ -39,6 +39,15 @@ const noLayer: OverlayLayer = {
   alpha: empty,
   chromaAlpha: empty,
 };
+/** A fully transparent layer covering `bounds`. */
+const clearLayer = (bounds: PixelRect): OverlayLayer => ({
+  bounds,
+  y: new Uint8Array(bounds.width * bounds.height),
+  alpha: new Uint8Array(bounds.width * bounds.height),
+  u: new Uint8Array((bounds.width * bounds.height) / 4),
+  v: new Uint8Array((bounds.width * bounds.height) / 4),
+  chromaAlpha: new Uint8Array((bounds.width * bounds.height) / 4),
+});
 
 /** A clock whose scheduled callbacks run only when the test advances it. */
 function fakeClock() {
@@ -100,7 +109,6 @@ function setup(options: {
   plan: () => FramePlan;
   camera?: ReturnType<typeof fakeCamera>;
   layer?: () => OverlayLayer;
-  cardRect?: () => PixelRect | null;
 }) {
   const clock = fakeClock();
   const camera = options.camera ?? fakeCamera();
@@ -117,7 +125,6 @@ function setup(options: {
     },
     plan: options.plan,
     layer: options.layer ?? (() => noLayer),
-    cardRect: options.cardRect ?? (() => null),
     now: clock.now,
     schedule: clock.schedule,
   });
@@ -160,15 +167,18 @@ describe('Compositor', () => {
   it('starts a dead-time period at frame 0 each time', () => {
     let plan = between;
     const card = { x: 16, y: 24, width: 32, height: 8 };
+    const scorebug = { x: 2, y: 2, width: 20, height: 10 };
+    let layer = clearLayer(card);
     const { clock, encoder, contexts, compositor } = setup({
       plan: () => plan,
-      cardRect: () => card,
+      layer: () => layer,
     });
     // Frames fall due at 0, 33.3, 66.7, 100, 133.3 and 166.7 ms.
     compositor.start(); // frame 0
     clock.advance(40); // frame 1
     clock.advance(30); // frame 2
     plan = onAir;
+    layer = clearLayer(scorebug);
     clock.advance(40); // frame 3: camera
     clock.advance(30); // frame 4: camera
     plan = { ...onAir, background: 'dead', audio: 'silence' };
@@ -176,7 +186,8 @@ describe('Compositor', () => {
     compositor.stop();
     expect(encoder.writes).toHaveLength(6);
     expect(contexts.map((context) => context.frame)).toEqual([0, 1, 2, 0]);
-    expect(contexts.map((context) => context.card)).toEqual([card, card, card, null]);
+    // The background is told where the overlay sits, card or scorebug, to keep the art calm there.
+    expect(contexts.map((context) => context.overlay)).toEqual([card, card, card, scorebug]);
     expect(contexts[0]).toMatchObject({ width: 64, height: 36, fps: 30 });
     expect(encoder.writes[3]!.frame.every((byte) => byte === 200)).toBe(true);
     expect(encoder.writes[3]!.audio.every((byte) => byte === 7)).toBe(true);
@@ -246,7 +257,6 @@ describe('Compositor', () => {
       background: (_context, out) => out.fill(50),
       plan: () => onAir,
       layer: () => noLayer,
-      cardRect: () => null,
       now: clock.now,
       schedule: clock.schedule,
       log: {
@@ -281,7 +291,6 @@ describe('Compositor', () => {
       },
       plan: () => between,
       layer: () => noLayer,
-      cardRect: () => null,
       now: clock.now,
       schedule: clock.schedule,
     });

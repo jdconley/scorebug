@@ -118,7 +118,9 @@ stream:
    "absent".
 2. A compositor in Node runs a 30 fps clock. Each frame is the camera, or the dead-time
    background (`src/media/dead-time.ts`) when the camera is absent or hidden between matches,
-   with the scorebug or the "Next" card blended on top.
+   with the scorebug or the "Next" card blended on top. The dead-time background is a
+   screensaver (`src/screensaver/`) that worker threads paint a few frames ahead, dimmed under
+   the overlay, a new riff every three minutes.
 3. An encoder FFmpeg encodes the frames to H.264 and AAC and pushes RTMPS to the `view` input.
    It restarts only if it exits or stalls.
 

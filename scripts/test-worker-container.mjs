@@ -112,11 +112,13 @@ try {
     const encoder = new Encoder({ publishUrl: '/tmp/output.flv', size, bitrateKbps: 3000, log });
     const compositor = new Compositor({ size: { width: 1280, height: 720 }, fps: 30, camera, encoder,
       background: deadTimeBackground(size), plan: () => planFrame(scene, camera.connected),
-      layer: () => layers[scene.kind].layer, cardRect: () => layers[scene.kind].cardRect, log });
+      layer: () => layers[scene.kind], log });
     camera.start(); encoder.start(); compositor.start();
     let cameraShown = false;
     for (let at = 0; at < 20; at++) { await delay(100); cameraShown ||= camera.connected; }
     scene = between;
+    // Output time of the switch: the compositor writes frame k at k/30 s after its start.
+    const switched = compositor.written / 30;
     await delay(2000);
     compositor.stop();
     await Promise.all([camera.stop(), encoder.stop()]);
@@ -136,13 +138,19 @@ try {
     // The Next card at 720p (320,506 640x134): its title is light text on the dark panel.
     const card = '640:134:320:506';
     const first = [];
+    // Just after the switch the screensaver is still fading in from ink, so it is dark and fixed.
+    const fading = ['-ss', (switched + 0.25).toFixed(2)];
     const last = ['-sseof', '-0.5'];
+    const end = ['-sseof', '-0.1'];
     assert.ok(bright(await gray(first, box)) > 600, 'scorebug missing in the first second');
-    assert.ok(bright(await gray(last, box)) < 20, 'scorebug still shown between matches');
+    assert.ok(bright(await gray(fading, box)) < 20, 'scorebug still shown between matches');
+    assert.ok((await gray(fading, '1280:480:0:0')).every(v => v < 80), 'camera shown between matches');
     assert.ok(bright(await gray(last, card)) > 800, 'Next card missing in the last second');
-    // Between matches without the camera: the dark dead-time background above the card.
-    const above = await gray(last, '640:200:320:200');
-    assert.ok([...above].every(v => v < 80), 'camera shown between matches');
+    // Then the compiled screensaver (render threads, sprites, fonts) paints and moves.
+    const late = await gray(last, '1280:480:0:0');
+    const later = await gray(end, '1280:480:0:0');
+    assert.ok(late.some(v => v > 120), 'screensaver never painted');
+    assert.ok(late.some((v, at) => Math.abs(v - later[at]) > 8), 'screensaver not moving');
     console.log('compiled_media_decoded');
   `;
   const result = await docker(
@@ -167,5 +175,5 @@ try {
 }
 if (!process.exitCode)
   console.log(
-    'PASS: final worker image starts, compiled media engine composes camera, scorebug and Next card to H.264/AAC, and container stops cleanly; owned container removed.',
+    'PASS: final worker image starts, compiled media engine composes camera, scorebug, Next card and screensaver to H.264/AAC, and container stops cleanly; owned container removed.',
   );

@@ -7,7 +7,6 @@ import type {
 } from '@scorebug/protocol';
 import type { OverlayLayer } from '../src/media/overlay-layer.js';
 import type { FramePlan } from '../src/media/scene.js';
-import type { PixelRect } from '../src/scorebug/layout.js';
 import {
   TeamWorker,
   type MediaFactory,
@@ -18,7 +17,6 @@ import {
 
 const START = Date.parse('2026-12-07T15:00:00.000Z');
 const profile = { width: 64, height: 36, fps: 30, bitrateKbps: 300 };
-const cardRect: PixelRect = { x: 16, y: 22, width: 32, height: 6 };
 
 function overlay(home: number, away = 0): ScorebugOverlay {
   return {
@@ -165,7 +163,7 @@ function fakeRender() {
       chromaAlpha: empty,
     };
     layers.set(layer, scene);
-    return { layer, cardRect: scene.kind === 'between' ? cardRect : null };
+    return layer;
   };
   return {
     render,
@@ -315,17 +313,17 @@ describe('TeamWorker', () => {
     expect(t.plan().overlay).toEqual({ kind: 'scorebug', overlay: overlay(2) });
     expect(t.shown()).toEqual(match(2));
 
-    // Between matches: the card, and its rectangle for the dead-time background.
+    // Between matches: the card, through the same delay.
     t.client.current = teamState(between());
     await vi.advanceTimersByTimeAsync(500);
-    expect(t.compositor().options.cardRect()).toBeNull();
+    expect(t.shown()).toEqual(match(2));
     await vi.advanceTimersByTimeAsync(3100);
     expect(t.plan()).toEqual({
       background: 'dead',
       audio: 'silence',
       overlay: { kind: 'card', card: (between() as { card: unknown }).card },
     });
-    expect(t.compositor().options.cardRect()).toEqual(cardRect);
+    expect(t.shown()).toEqual(between());
   });
 
   it('re-renders only when the overlay or the card minute text changes', async () => {
