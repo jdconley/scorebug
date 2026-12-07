@@ -357,23 +357,32 @@ struct HealthLabel: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Stream health \(text)")
     }
-    private var color: Color {
-        switch health.status {
+    private var color: Color { health.status.color }
+    private var text: String {
+        guard let word = health.status.word else { return "No signal" }
+        return health.rung.map { "\(word) · \($0.label)" } ?? word
+    }
+}
+
+extension StreamHealth.Status {
+    /// Green, amber or red; gray with no signal.
+    var color: Color {
+        switch self {
         case .good: Theme.ok
         case .fair: Theme.warn
         case .poor: Theme.live
         case .offline, .unknown: Theme.secondary
         }
     }
-    private var text: String {
-        let word: String
-        switch health.status {
-        case .good: word = "Good"
-        case .fair: word = "Fair"
-        case .poor: word = "Poor"
-        case .offline, .unknown: return "No signal"
+
+    /// "Good", "Fair" or "Poor"; nil with no signal.
+    var word: String? {
+        switch self {
+        case .good: "Good"
+        case .fair: "Fair"
+        case .poor: "Poor"
+        case .offline, .unknown: nil
         }
-        return health.rung.map { "\(word) · \($0.label)" } ?? word
     }
 }
 

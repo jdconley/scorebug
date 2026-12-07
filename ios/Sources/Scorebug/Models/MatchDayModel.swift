@@ -190,9 +190,26 @@ import ScorebugCore
 
     // MARK: Starting
 
+    /// The match still going that starting the selected one would leave active: the scorer asks
+    /// first ("End Eagles vs Hawks first?").
+    var stillGoing: MatchSnapshot? {
+        guard let selected, selected.status == .upcoming else { return nil }
+        return matches.first { $0.status == .active && $0.id != selected.id }
+    }
+
     /// Starts the selected upcoming match on this phone: it scores it, and it goes on air.
-    func startMatch() async {
+    /// `ending` another match ends that one first, and nothing starts if it doesn't end. The
+    /// scorer asks before it starts, so this never nudges about a match left going.
+    func startMatch(ending other: String? = nil) async {
         guard !busy, let match = selected, match.status == .upcoming else { return }
+        if let other, let going = matches.first(where: { $0.id == other }), going.status == .active {
+            await endMatch(other)
+            guard matches.first(where: { $0.id == other })?.status != .active else {
+                if problem == nil { problem = "Couldn't end \(going.title). Try again." }
+                return
+            }
+            guard selected?.id == match.id else { return }
+        }
         busy = true; problem = nil; problemIsConnection = false
         defer { busy = false }
         guard let credential = await credential(for: match.id) else { return }
@@ -205,7 +222,8 @@ import ScorebugCore
             return
         }
         replace(started)
-        await afterStarting(match.id)
+        busy = false
+        await refreshAfterNow()
     }
 
     /// "Start now": a new match, created started on this phone.

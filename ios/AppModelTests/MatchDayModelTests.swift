@@ -292,16 +292,39 @@ import XCTest
         XCTAssertEqual(day.onAir?.id, "n1", "ending the other match leaves this one on air")
     }
 
-    func testStartingWithAnotherMatchGoingNudges() async throws {
+    func testStartingWithAnotherMatchGoingKeepsBoth() async throws {
         await server.addMatch(makeSnapshot(id: "m1", teams: ("Eagles", "Hawks")), team: "t1")
         await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, teams: ("Eagles", "Owls"), order: 1), team: "t1")
         let day = makeDay()
         await day.refresh()
         day.select("m2")
+        XCTAssertEqual(day.stillGoing?.id, "m1", "the scorer asks about it first")
         await day.startMatch()
-        XCTAssertEqual(day.problem, "Eagles vs Hawks is still going. End it?")
+        XCTAssertNil(day.problem, "Keep both was the answer, so no nudge after")
         XCTAssertEqual(day.selected?.status, .active, "starting it anyway is allowed")
         XCTAssertEqual(day.onAir?.id, "m2")
+        XCTAssertNil(day.stillGoing, "nothing to ask once it has started")
+        let other = await server.snapshot("m1")
+        XCTAssertEqual(other?.status, .active)
+    }
+
+    func testStartingCanEndTheMatchStillGoingFirst() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", scorer: "other-phone", teams: ("Eagles", "Hawks")), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, teams: ("Eagles", "Owls"), order: 1), team: "t1")
+        await server.setStream("t1") { $0.onAir = "m1" }
+        let day = makeDay()
+        await day.refresh()
+        day.select("m2")
+        await day.startMatch(ending: "m1")
+        XCTAssertNil(day.problem)
+        let ended = await server.snapshot("m1")
+        XCTAssertEqual(ended?.status, .ended, "End it ends the other match, taking it over first")
+        XCTAssertEqual(day.selected?.id, "m2")
+        XCTAssertEqual(day.selected?.status, .active)
+        XCTAssertEqual(day.onAir?.id, "m2")
+        XCTAssertTrue(day.board?.canScore == true)
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations.suffix(2), ["take_over", "end_match"])
     }
 
     // MARK: Schedule

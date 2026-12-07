@@ -75,10 +75,16 @@ scoring screens use Team 1, Team 2 and the team names.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
    **Undo last point**, or **Keep playing**. After a set ends: "Teams switching sides?" with **Yes,
    switch** or **Keep sides**.
-8. **Second phone.** A team member taps **Score** on Home. Anyone else joins with the code or the
-   link. The scorer screen is portrait, with two large team-colored halves, **Undo**, **Swap sides**
-   and the same set-point prompts. Scoring moves to the phone that last took it; the other phone
-   shows **Take over**.
+8. **Scorer.** A team member taps **Score** on Home (or a match in the list). Anyone else joins one
+   match with the code or the link. The scorer is portrait. At the top: leave, the stream's status
+   (`Live · Good`, `Live · Poor`, `Starting…`, `Off` or `No camera`) and **•••** (**End set**,
+   **End match**, **Share watch link**). Below, the match picker: every match not over, the one on
+   air or else the next one first (a code scorer has only its match). Once the match has started,
+   two large team-colored halves, **Undo**, **Swap sides** and the same set-point prompts. Between
+   matches, the next one ("Next · 9:30 AM · Court 3") with **Start match**, which puts it on air;
+   if another match is still going it asks "End Eagles vs Hawks first?" (**End it** or **Keep
+   both**). After a match ends, **Done** moves on to the next one. Scoring moves to the phone that
+   last took it; the other phone shows **Take over**.
 9. **Recordings.** Each recording, grouped by day, with its teams and result, time, length and
    resolution, and one state: **In Photos**, **Saving to Photos…**, **Not saved** (with **Save to
    Photos**) or **Interrupted** (with **Recover**). Every recording moves into Photos when it stops,
@@ -157,7 +163,10 @@ YouTube, invites a member, joins a second team by code, scores its match and goe
 a healthy stream (the local Worker's `POST /dev/teams/<teamId>/worker-status` stands in for the
 stream container), the stream's details, and Reorder dragging two matches at any time. It checks
 that the match on air and the next one show above the Score bar, then ends the stream. It uses new
-accounts each run, so it can repeat in light and dark on each phone.
+accounts each run, so it can repeat in light and dark on each phone. `testScorerTour` does the same
+for the scorer: between matches with the next one, the match picker, a match on air with the stream
+good, poor and without a camera, the menu and End set, Start match while another match is going
+("End it"), End match and the final, the empty day, and a guest scoring one match with its code.
 It saves a screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and
 the Worker tests' in-memory YouTube, Stream and match container. Go live returns a watch link, but

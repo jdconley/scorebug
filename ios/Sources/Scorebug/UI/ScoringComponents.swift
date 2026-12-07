@@ -31,6 +31,68 @@ struct CompactScore: View {
     }
 }
 
+/// The team stream in a word or two, on a scoring phone: "Live · Good", "Starting…", "Off",
+/// "No camera" (live, but no camera phone is sending).
+struct StreamChip: View {
+    let stream: TeamStreamView
+
+    private enum Look { case live(StreamHealth.Status), starting, ending, off, noCamera }
+
+    private var look: Look {
+        switch stream.state {
+        case .starting: return .starting
+        case .ending: return .ending
+        case .off, .unknown: return .off
+        case .live:
+            guard stream.camera != nil, let status = stream.health?.status, status != .offline else { return .noCamera }
+            return .live(status)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            switch look {
+            case .live: Circle().fill(Theme.live).frame(width: 8, height: 8)
+            case .starting, .ending: ProgressView().controlSize(.mini).tint(Theme.text)
+            case .off: StatusDot(color: Theme.secondary)
+            case .noCamera: Image(systemName: "video.slash.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.warn)
+            }
+            label.font(.subheadline.weight(.semibold)).lineLimit(1)
+        }
+        .padding(.horizontal, 12).frame(height: 34)
+        .background(Theme.surface, in: Capsule())
+        .overlay {
+            if case .live = look { Capsule().stroke(Theme.live.opacity(0.55), lineWidth: 1.5) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stream")
+        .accessibilityValue(text)
+        .accessibilityIdentifier("scorer.stream")
+    }
+
+    private var label: Text {
+        switch look {
+        case .live(let status):
+            guard let word = status.word else { return Text("Live").foregroundStyle(Theme.text) }
+            return Text("Live · ").foregroundStyle(Theme.text) + Text(word).foregroundStyle(status.color)
+        case .noCamera: return Text(text).foregroundStyle(Theme.warn)
+        case .off: return Text(text).foregroundStyle(Theme.secondary)
+        case .starting, .ending: return Text(text).foregroundStyle(Theme.text)
+        }
+    }
+
+    private var text: String {
+        switch look {
+        case .live(let status): status.word.map { "Live · \($0)" } ?? "Live"
+        case .starting: "Starting…"
+        case .ending: "Ending…"
+        case .off: "Off"
+        case .noCamera: "No camera"
+        }
+    }
+}
+
 /// Set point reached: confirm, undo the last point, or keep playing.
 struct SetPointCard: View {
     @ObservedObject var board: ScoreboardModel
@@ -109,7 +171,6 @@ struct SwapSidesCard: View {
 /// Final result card shown when the match ends.
 struct MatchOverCard: View {
     @ObservedObject var board: ScoreboardModel
-    var savingVideo = false
     let done: () -> Void
     var body: some View {
         VStack(spacing: 16) {
@@ -127,12 +188,8 @@ struct MatchOverCard: View {
             if let snapshot = board.snapshot, !snapshot.completedSets.isEmpty {
                 Text(MatchSummary.setScores(snapshot)).font(.subheadline).foregroundStyle(Theme.muted)
             }
-            if savingVideo {
-                HStack(spacing: 8) { ProgressView(); Text("Saving the video…") }.font(.subheadline).foregroundStyle(Theme.muted)
-            }
             Button("Done", action: done)
                 .buttonStyle(BigButtonStyle(height: 48))
-                .disabled(savingVideo)
                 .accessibilityIdentifier("matchOver.done")
         }
         .padding(22)

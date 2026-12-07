@@ -472,6 +472,200 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
     }
 
+    /// The scorer on its own, for design review: between matches with the next one and Start
+    /// match, a match on air with the stream good, poor and without a camera, the match picker,
+    /// starting a second match while the first is going, ending one from the menu, and a guest
+    /// scoring with a match code. New accounts each run (light, dark, each phone).
+    func testScorerTour() throws {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        try identity("jd+\(stamp)@example.com", name: "JD Conley")
+        let app = launch(reset: true)
+        createTeam(app, "Cascade 14 Black")
+        if app.buttons["team.channel.connect"].waitForExistence(timeout: 5) {
+            signIn(app, button: "team.channel.connect")
+            XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
+        }
+        let code = inviteCode(app)
+        let coach = try apiSignIn("riley+\(stamp)@example.com", name: "Riley Martinez", invite: code)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let teamId = try shownTeamId(app)
+
+        // The day: two matches later on, at the next half hour and after.
+        let cascade = ("Cascade 14 Black", "CASCADE", "#2563eb")
+        let halfHour = 1800.0
+        let soon = Date(timeIntervalSince1970: ((Date().timeIntervalSince1970 + 2400) / halfHour).rounded(.up) * halfHour)
+        let first = try createMatch(team: teamId, token: coach, home: cascade, away: ("Rainier 14 Blue", "RAINIER", "#0ea5e9"),
+                                    start: false, at: soon, court: "Court 3", tournament: "Pacific NW Qualifier")
+        let second = try createMatch(team: teamId, token: coach, home: cascade, away: ("Summit 14 Red", "SUMMIT", "#dc2626"),
+                                     start: false, at: soon.addingTimeInterval(5400), court: "Court 5", tournament: "Pacific NW Qualifier")
+
+        // The stream, live with Riley's phone as the camera.
+        let started = try call("POST", "/v1/teams/\(teamId)/stream/start", token: coach, body: [:])
+        let streamId = try XCTUnwrap((started["stream"] as? [String: Any])?["id"] as? String)
+        let claim = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
+                             body: ["deviceId": "riley-phone-\(stamp)", "deviceName": "Riley's iPhone"])
+        let epoch = try XCTUnwrap(claim["epoch"] as? Int)
+        let attempt = UUID().uuidString.lowercased()
+        var dropped = 0
+        func stats(rung: String = "1080p", backlog: Int = 120, camera: String = "connected") throws {
+            _ = try request("POST", "/dev/teams/\(teamId)/worker-status",
+                            body: ["streamId": streamId, "output": "live", "camera": camera, "frames": 900])
+            if rung == "360p" { dropped += 40 }
+            _ = try call("POST", "/v1/teams/\(teamId)/camera/heartbeat", token: coach, body: [
+                "deviceId": "riley-phone-\(stamp)", "epoch": epoch,
+                "stats": ["publishingAttemptId": attempt, "rung": rung, "thermal": "nominal", "rttMs": 42,
+                          "sendRateMbps": 5.8, "senderBufferMs": backlog, "sentPackets": 48_000, "retransmittedPackets": 12,
+                          "droppedPackets": dropped, "queueDropped": 0],
+            ])
+        }
+        let chip = app.descendants(matching: .any)["scorer.stream"]
+        func chipReads(_ text: String, feeding feed: () throws -> Void) throws {
+            for _ in 0..<10 {
+                try feed()
+                if chip.exists, chip.value as? String == text { return }
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+            XCTFail("the stream chip reads \(chip.exists ? chip.value as? String ?? "" : "nothing"), not \(text)")
+        }
+        try stats()
+        try stats()
+
+        // Score from the Schedule: the scorer opens between matches, on the next one.
+        let score = app.buttons["schedule.score"]
+        XCTAssertTrue(score.waitForExistence(timeout: 10))
+        score.tap()
+        let start = app.buttons["scorer.startMatch"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        try chipReads("Live · Good") { try stats() }
+        shot(app, "next")
+
+        // The picker: every match not over, the one shown checked.
+        pick(app, "Cascade 14 Black vs Rainier") { self.shot(app, "picker") }
+
+        // Start match: the halves, then a set and a half of points.
+        start.tap()
+        let left = app.buttons["score.left"], right = app.buttons["score.right"]
+        XCTAssertTrue(left.waitForExistence(timeout: 20))
+        for (index, side) in rally(left: 14, right: 11).enumerated() {
+            (side ? left : right).tap()
+            if index % 8 == 7 { try stats() }
+        }
+        try chipReads("Live · Good") { try stats() }
+        shot(app, "live-good")
+
+        // The camera struggles, then drops out.
+        try chipReads("Live · Poor") { try stats(rung: "360p", backlog: 2200) }
+        shot(app, "live-poor")
+        try chipReads("No camera") { try stats(camera: "absent") }
+        shot(app, "no-camera")
+
+        // The menu: swap, end set, end match, the watch link.
+        try stats()
+        app.buttons["scorer.menu"].tap()
+        XCTAssertTrue(app.buttons["scorer.endMatch"].waitForExistence(timeout: 5))
+        shot(app, "menu")
+        app.buttons["scorer.endSet"].tap()
+        let endSet = app.buttons["scorer.endSet.confirm"].firstMatch
+        XCTAssertTrue(endSet.waitForExistence(timeout: 5))
+        shot(app, "end-set-confirm")
+        endSet.tap()
+        // Teams usually change ends after a set.
+        let swap = app.buttons["swap.yes"]
+        XCTAssertTrue(swap.waitForExistence(timeout: 10))
+        swap.tap()
+
+        // Starting the second match while the first is going asks to end the first.
+        pick(app, "Cascade 14 Black vs Summit")
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        try stats()
+        shot(app, "next-while-playing")
+        start.tap()
+        let endFirst = app.buttons["scorer.endOther"].firstMatch
+        XCTAssertTrue(endFirst.waitForExistence(timeout: 5))
+        shot(app, "end-first")
+        endFirst.tap()
+        XCTAssertTrue(left.waitForExistence(timeout: 20))
+        let firstOver = NSPredicate { _, _ in
+            let schedule = try? self.request("GET", "/v1/teams/\(teamId)/schedule", token: coach)
+            let matches = schedule?["matches"] as? [[String: Any]] ?? []
+            let status = { (id: String) in matches.first { $0["id"] as? String == id }?["status"] as? String }
+            let onAir = (schedule?["stream"] as? [String: Any])?["onAirMatchId"] as? String
+            return status(first.id) == "ended" && status(second.id) == "active" && onAir == second.id
+        }
+        wait(for: [expectation(for: firstOver, evaluatedWith: NSNull())], timeout: 15)
+        for side in rally(left: 3, right: 5) { (side ? left : right).tap() }
+
+        // End match from the menu: the final, then Done goes between matches.
+        app.buttons["scorer.menu"].tap()
+        XCTAssertTrue(app.buttons["scorer.endMatch"].waitForExistence(timeout: 5))
+        app.buttons["scorer.endMatch"].tap()
+        let endMatch = app.buttons["scorer.endMatch.confirm"].firstMatch
+        XCTAssertTrue(endMatch.waitForExistence(timeout: 5))
+        endMatch.tap()
+        let done = app.buttons["matchOver.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        try chipReads("Live · Good") { try stats() }
+        shot(app, "final")
+        done.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["scorer.empty"].waitForExistence(timeout: 10))
+        try chipReads("Live · Good") { try stats() }
+        shot(app, "day-done")
+        app.buttons["scorer.leave"].tap()
+        app.buttons["Stop scoring"].firstMatch.tap()
+
+        // A guest: one match, joined with its code, no picker.
+        var guest = try createMatch(team: teamId, token: coach, home: cascade, away: ("Olympic 14 Gold", "OLYMPIC", "#eab308"),
+                                    start: true, court: "Court 2", tournament: "Pacific NW Qualifier")
+        try points(&guest, home: 9, away: 12)
+        let invite = try call("POST", "/v1/teams/\(teamId)/matches/\(guest.id)/invites", token: coach, body: [:])
+        let matchCode = try XCTUnwrap(invite["code"] as? String)
+        XCTAssertTrue(app.buttons["schedule.teamMenu"].waitForExistence(timeout: 10))
+        teamMenu(app, "home.join")
+        let field = app.textFields["join.code"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText(matchCode)
+        app.buttons["join.submit"].tap()
+        XCTAssertTrue(left.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["scorer.picker"].exists, "a guest scores one match")
+        try chipReads("Live · Good") { try stats() }
+        shot(app, "guest")
+        app.buttons["scorer.leave"].tap()
+        app.buttons["Stop scoring"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["schedule.teamMenu"].waitForExistence(timeout: 10))
+
+        // JD owns the team: end the stream, which frees its slot for the next run.
+        openStreamDetails(app)
+        app.buttons["schedule.endStream"].tap()
+        app.buttons["schedule.endStream.confirm"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
+    }
+
+    /// Picks a match in the scorer's picker. A poll can redraw the open menu under a tap, so it
+    /// tries again until the menu has closed.
+    private func pick(_ app: XCUIApplication, _ title: String, whileOpen: () -> Void = {}) {
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND NOT (identifier BEGINSWITH 'scorer.')", title)).firstMatch
+        for attempt in 0..<3 {
+            if !item.exists { app.buttons["scorer.picker"].tap() }
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "\(title) is in the picker")
+            if attempt == 0 { whileOpen() }
+            item.tap()
+            let closed = NSPredicate(format: "exists == false")
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: closed, object: item)], timeout: 3) == .completed { return }
+        }
+        XCTFail("the picker didn't pick \(title)")
+    }
+
+    /// Taps for a natural-looking score: true is the left half.
+    private func rally(left: Int, right: Int) -> [Bool] {
+        var l = 0, r = 0, taps: [Bool] = []
+        while l < left || r < right {
+            let leftNext = r >= right || (l < left && l * right <= r * left)
+            taps.append(leftNext)
+            if leftNext { l += 1 } else { r += 1 }
+        }
+        return taps
+    }
+
     private func openStreamDetails(_ app: XCUIApplication) {
         let card = app.buttons["schedule.streamState"]
         XCTAssertTrue(card.waitForExistence(timeout: 10))
