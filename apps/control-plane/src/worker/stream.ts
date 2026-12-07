@@ -48,7 +48,10 @@ export type LiveInput = {
 export type ListedInput = { uid: string; name: string | null; createdAt: number };
 
 export class StreamError extends Error {
-  constructor(readonly code: 'stream_unavailable' | 'stream_error') {
+  constructor(
+    readonly code: 'stream_unavailable' | 'stream_error',
+    readonly status?: number,
+  ) {
     super(code);
   }
 }
@@ -63,8 +66,12 @@ export interface StreamApi {
   listInputs(): Promise<ListedInput[]>;
   /** Turns recording on or off for later broadcasts. Null when the input does not exist. */
   setRecording(uid: string, record: boolean): Promise<LiveInput | null>;
-  /** Deletes the input's recorded videos; returns how many. A video already gone counts. */
-  deleteRecordings(inputUid: string): Promise<number>;
+  /**
+   * Deletes the input's recorded videos. A video already gone counts as deleted. One still
+   * in progress (Stream refuses with 409 for ~20 s after a broadcast ends) is `pending`.
+   * Another failure does not stop the rest; the first such failure is thrown at the end.
+   */
+  deleteRecordings(inputUid: string): Promise<{ deleted: number; pending: number }>;
   /** Simulcasts the input to an RTMP(S) destination. Returns the output's uid. */
   addOutput(inputUid: string, url: string, streamKey: string): Promise<string>;
   /** The input's live outputs; none when the input does not exist. */
@@ -147,7 +154,10 @@ export function realStream(
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new StreamError(response.status >= 500 ? 'stream_unavailable' : 'stream_error');
+      throw new StreamError(
+        response.status >= 500 ? 'stream_unavailable' : 'stream_error',
+        response.status,
+      );
     }
     const text = await response.text();
     return text ? ((JSON.parse(text) as { result?: T }).result ?? null) : null;
@@ -196,14 +206,29 @@ export function realStream(
     },
     async deleteRecordings(inputUid) {
       const videos =
-        (await call<{ uid?: string }[]>('GET', `/${encodeURIComponent(inputUid)}/videos`)) ?? [];
-      let count = 0;
+        (await call<{ uid?: string; status?: { state?: string } }[]>(
+          'GET',
+          `/${encodeURIComponent(inputUid)}/videos`,
+        )) ?? [];
+      let deleted = 0;
+      let pending = 0;
+      let failure: unknown = null;
       for (const video of videos) {
         if (!video.uid) continue;
-        await call('DELETE', `/${encodeURIComponent(video.uid)}`, undefined, '');
-        count++;
+        if (video.status?.state === 'live-inprogress') {
+          pending++;
+          continue;
+        }
+        try {
+          await call('DELETE', `/${encodeURIComponent(video.uid)}`, undefined, '');
+          deleted++;
+        } catch (error) {
+          if (error instanceof StreamError && error.status === 409) pending++;
+          else failure ??= error;
+        }
       }
-      return count;
+      if (failure) throw failure;
+      return { deleted, pending };
     },
     async addOutput(inputUid, url, streamKey) {
       const output = await call<{ uid?: string }>(

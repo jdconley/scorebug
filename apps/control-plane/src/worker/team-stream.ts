@@ -34,6 +34,12 @@ export const EXTEND_MS = 2 * 60 * 60 * 1000;
 export const ALARM_MS = 30 * 1000;
 /** The platform stops a container the team object stops renewing (every alarm) after this. */
 export const CONTAINER_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * Stream refuses to delete a recording for ~20 s after its broadcast ends. The cleanup runs
+ * this long after an end, and again (up to RECORDINGS_TRIES in all) while any are pending.
+ */
+export const RECORDINGS_DELAY_MS = 2 * 60 * 1000;
+export const RECORDINGS_TRIES = 3;
 
 export type StartRefusal =
   | 'stream_live'
@@ -84,6 +90,11 @@ export type StreamRow = {
   previousDropped: number | null;
   /** The container's latest status for this stream, received at `at`. */
   workerStatus: { report: WorkerStatusReport; at: number } | null;
+  /**
+   * The view input's recordings are deleted once the alarm passes `dueAt`; `attempts` have run.
+   * Kept across stream starts: a new stream's recording is in progress and gets skipped.
+   */
+  recordings: { dueAt: number; attempts: number } | null;
 };
 
 const OFF: Pick<
@@ -185,6 +196,7 @@ export class TeamStream {
       teamName: null,
       inputs: { camera: null, view: null },
       camera: null,
+      recordings: null,
     };
   }
   private save(row: StreamRow): void {
@@ -597,8 +609,6 @@ export class TeamStream {
       if (container?.running) await container.stop();
     });
     const view = row.inputs.view;
-    // The recording only exists to play while live; Stream finalizes it once the feed stops.
-    if (view) await step('recordings', () => this.deleteRecordings(view.uid));
     if (row.outputUid && view)
       await step('output', () => this.removeOutput(view.uid, row.outputUid!));
     if (row.broadcast) {
@@ -609,9 +619,14 @@ export class TeamStream {
       const streamId = row.streamId;
       await step('slot', () => this.channels.releaseSlot(streamId));
     }
+    // The recording only exists to play while live. Stream will not delete it until it has
+    // finished, so the alarm does that a little later.
+    const dueAt = this.now() + RECORDINGS_DELAY_MS;
     this.update((next) => {
       Object.assign(next, OFF);
+      next.recordings = { dueAt, attempts: 0 };
     });
+    this.deps.setAlarm(dueAt);
     console.log('team_stream_ended', row.streamId, reason);
   }
 
@@ -634,9 +649,35 @@ export class TeamStream {
 
   // ---------------------------------------------------------------- outputs
 
-  private async deleteRecordings(inputUid: string): Promise<void> {
-    const count = await this.deps.adapters.stream.deleteRecordings(inputUid);
-    if (count > 0) console.log('stream_recordings_deleted', count);
+  /** Returns how many recordings Stream would not delete yet. */
+  private async deleteRecordings(inputUid: string): Promise<number> {
+    const { deleted, pending } = await this.deps.adapters.stream.deleteRecordings(inputUid);
+    if (deleted > 0) console.log('stream_recordings_deleted', deleted);
+    return pending;
+  }
+
+  /** The alarm's cleanup: delete the recordings once due; retry while some are in progress. */
+  private async cleanRecordings(): Promise<void> {
+    const due = this.load().recordings;
+    const view = this.load().inputs.view;
+    if (!due || this.now() < due.dueAt) return;
+    const attempts = due.attempts + 1;
+    let pending = 0;
+    if (view) {
+      try {
+        pending = await this.deleteRecordings(view.uid);
+      } catch (error) {
+        console.error('recordings_cleanup_failed', String(error));
+        pending = 1;
+      }
+    }
+    const retry = pending > 0 && attempts < RECORDINGS_TRIES;
+    if (pending > 0 && !retry) console.error('recordings_pending', this.team);
+    const dueAt = this.now() + RECORDINGS_DELAY_MS;
+    this.update((row) => {
+      row.recordings = retry ? { dueAt, attempts } : null;
+    });
+    if (retry) this.deps.setAlarm(dueAt);
   }
 
   private async removeOutput(inputUid: string, outputUid: string): Promise<void> {
@@ -670,7 +711,7 @@ export class TeamStream {
   // ----------------------------------------------------------------- guards
 
   /**
-   * Every 30 s while the stream is not off: end it at `endsAt`, renew the container (or
+   * Every 30 s while the stream is not off (and once more to clean up its recordings): end it at `endsAt`, renew the container (or
    * restart it after a crash) and the live slot, and finish an end that was interrupted.
    */
   alarm(): Promise<void> {
@@ -678,6 +719,7 @@ export class TeamStream {
   }
 
   private async alarmNow(): Promise<void> {
+    await this.cleanRecordings();
     const row = this.load();
     const now = this.now();
     if (row.state === 'off') return;

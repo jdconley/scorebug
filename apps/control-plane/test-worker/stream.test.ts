@@ -183,12 +183,51 @@ describe('viewing and recordings', () => {
       new Response(null, { status: 200 }),
       new Response('{}', { status: 404 }),
     ]);
-    await expect(realStream(env, fetcher).deleteRecordings('u')).resolves.toBe(2);
+    await expect(realStream(env, fetcher).deleteRecordings('u')).resolves.toEqual({
+      deleted: 2,
+      pending: 0,
+    });
     expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
       `GET ${base}/live_inputs/u/videos`,
       `DELETE ${base}/v1`,
       `DELETE ${base}/v2`,
     ]);
+  });
+
+  it('skips a recording still in progress and counts a 409 as pending', async () => {
+    const { fetcher, calls } = recorder([
+      json([
+        { uid: 'v1', status: { state: 'live-inprogress' } },
+        { uid: 'v2', status: { state: 'ready' } },
+        { uid: 'v3', status: { state: 'ready' } },
+        { uid: 'v4', status: { state: 'ready' } },
+      ]),
+      new Response('{}', { status: 409 }),
+      new Response('{}', { status: 404 }),
+      new Response(null, { status: 200 }),
+    ]);
+    await expect(realStream(env, fetcher).deleteRecordings('u')).resolves.toEqual({
+      deleted: 2,
+      pending: 2,
+    });
+    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      `GET ${base}/live_inputs/u/videos`,
+      `DELETE ${base}/v2`,
+      `DELETE ${base}/v3`,
+      `DELETE ${base}/v4`,
+    ]);
+  });
+
+  it('carries on past a failed delete, then reports it', async () => {
+    const { fetcher, calls } = recorder([
+      json([{ uid: 'v1' }, { uid: 'v2' }]),
+      new Response('{}', { status: 500 }),
+      new Response(null, { status: 200 }),
+    ]);
+    await expect(realStream(env, fetcher).deleteRecordings('u')).rejects.toThrow(
+      'stream_unavailable',
+    );
+    expect(calls).toHaveLength(3);
   });
 
   it('has no poster URL for a malformed playback URL', () => {

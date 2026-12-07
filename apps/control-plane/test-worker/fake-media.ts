@@ -100,6 +100,8 @@ export class FakeStream implements StreamApi {
   readonly recordingSets: { uid: string; record: boolean }[] = [];
   readonly deletedRecordings: string[] = [];
   failDeleteRecordings = false;
+  /** How many recordings the next deleteRecordings reports as still in progress. */
+  pendingRecordings = 0;
   /** Whether the container was still running at each deleteRecordings call. */
   readonly containerRunningAtDelete: boolean[] = [];
   /** Live outputs by input uid. */
@@ -141,14 +143,15 @@ export class FakeStream implements StreamApi {
     input.recording = record;
     return this.liveInput(uid);
   }
-  async deleteRecordings(inputUid: string): Promise<number> {
+  async deleteRecordings(inputUid: string): Promise<{ deleted: number; pending: number }> {
     this.calls.push('deleteRecordings');
     this.containerRunningAtDelete.push(current.container.running);
     if (this.failDeleteRecordings) throw new StreamError('stream_unavailable');
     const videos = this.recordings.get(inputUid) ?? [];
     this.deletedRecordings.push(...videos);
     this.recordings.delete(inputUid);
-    return videos.length;
+    const pending = this.pendingRecordings;
+    return { deleted: videos.length, pending };
   }
   async input(uid: string): Promise<LiveInput | null> {
     this.calls.push('input');

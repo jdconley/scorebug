@@ -518,16 +518,85 @@ it('a view input that does not record is switched on at the next start', async (
   expect(fakes.stream.inputs.get(camera)!.recording).toBe(false);
 });
 
-it('ending deletes the recordings after the container stops; a failure does not stop the end', async () => {
+/** The stored recordings cleanup: when it is due and how many tries it has had. */
+async function cleanup(teamId: string, change?: (due: Json) => void): Promise<Json | null> {
+  return runInDurableObject(team(teamId), async (_instance: TeamObject, state) => {
+    const row = state.storage.sql
+      .exec<{ data: string }>('SELECT data FROM team_stream WHERE id=1')
+      .one();
+    const data = JSON.parse(row.data) as Json;
+    if (change && data.recordings) {
+      change(data.recordings);
+      state.storage.sql.exec('UPDATE team_stream SET data=? WHERE id=1', JSON.stringify(data));
+    }
+    return data.recordings ?? null;
+  });
+}
+const fireCleanup = async (teamId: string) => {
+  await cleanup(teamId, (due) => (due.dueAt = 0));
+  return runDurableObjectAlarm(team(teamId));
+};
+
+it('ending schedules the recordings cleanup two minutes out instead of deleting at once', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['v1']);
+  const before = Date.now();
+  await endStream(owner);
+  expect(fakes.stream.calls).not.toContain('deleteRecordings');
+  const due = await cleanup(owner.teamId);
+  expect(due).toMatchObject({ attempts: 0 });
+  expect(due!.dueAt).toBeGreaterThanOrEqual(before + 2 * 60 * 1000);
+  expect(due!.dueAt).toBeLessThan(Date.now() + 2 * 60 * 1000 + 1000);
+});
+
+it('the alarm deletes the recordings once the stream has stopped, then stops', async () => {
   const owner = await liveReadyTeam(h);
   await startStream(owner);
   const view = inputNamed(owner.teamId, 'view')!;
   fakes.stream.recordings.set(view, ['v1', 'v2']);
   await endStream(owner);
+  expect(fakes.stream.deletedRecordings).toEqual([]);
+  expect(await fireCleanup(owner.teamId)).toBe(true);
   expect(fakes.stream.deletedRecordings).toEqual(['v1', 'v2']);
   expect(fakes.stream.containerRunningAtDelete).toEqual([false]);
-  expect(fakes.container.stops).toBe(1);
+  expect(await cleanup(owner.teamId)).toBeNull();
+  expect(await runDurableObjectAlarm(team(owner.teamId))).toBe(false);
+});
 
+it('recordings still in progress reschedule the cleanup, three tries in all', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  fakes.stream.pendingRecordings = 1;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // Each retry is its own alarm.
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(await cleanup(owner.teamId)).toMatchObject({ attempts: 1 });
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(await cleanup(owner.teamId)).toMatchObject({ attempts: 2 });
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(await cleanup(owner.teamId)).toBeNull();
+  expect(fakes.stream.calls.filter((call) => call === 'deleteRecordings')).toHaveLength(3);
+  expect(errors.mock.calls.some(([first]) => first === 'recordings_pending')).toBe(true);
+  errors.mockRestore();
+});
+
+it('a failing recordings cleanup is logged and the alarm still completes', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  fakes.stream.failDeleteRecordings = true;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await expect(fireCleanup(owner.teamId)).resolves.toBe(true);
+  expect(errors.mock.calls.some(([first]) => first === 'recordings_cleanup_failed')).toBe(true);
+  expect(await cleanup(owner.teamId)).toMatchObject({ attempts: 1 });
+  errors.mockRestore();
+});
+
+it('a failure in the recordings cleanup does not stop the end', async () => {
+  const owner = await liveReadyTeam(h);
   await startStream(owner);
   fakes.stream.failDeleteRecordings = true;
   expect((await endStream(owner)).status).toBe(200);
