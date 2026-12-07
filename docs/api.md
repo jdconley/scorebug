@@ -233,7 +233,7 @@ Each team's matches live in its team object, on one schedule. There are two ways
 | GET    | `/v1/matches/:id`                     | match credential | `{ snapshot, stream, serverTime }`          |
 | POST   | `/v1/matches/:id/commands`            | `score`          | `CommandOutcome`, 200 if accepted, else 409 |
 | GET    | `/v1/matches/:id/commands/:commandId` | `score`          | `CommandOutcome`; `404 command_not_found`   |
-| GET    | `/v1/matches/:id/scoring`             | `score`          | `{ revision, scoring }` (with undo history) |
+| GET    | `/v1/matches/:id/scoring`             | match credential | `{ revision, scoring }` (with undo history) |
 
 Any member can use every schedule and match route. Starting a match is a scoring command.
 

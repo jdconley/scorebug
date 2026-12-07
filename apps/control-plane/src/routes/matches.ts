@@ -200,7 +200,6 @@ export function matchesRoutes(
     }),
   );
   app.get('/:id/scoring', scoped, (c) => {
-    if (c.get('credential').role !== 'score') return c.json({ error: 'forbidden' }, 403);
     const state = store.scoring(c.req.param('id'));
     return state ? c.json(state) : c.json({ error: 'match_not_found' }, 404);
   });

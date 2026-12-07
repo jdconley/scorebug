@@ -281,7 +281,7 @@ it('refuses unknown create fields', async () => {
   for (const extra of [{ destinationId: null }, { recordOnly: true }])
     expect((await post(app, '/v1/matches', { ...input, ...extra }, token)).status).toBe(400);
 });
-it('serves scoring state with history that undo restores, to scorers only', async () => {
+it('serves scoring state with history that undo restores, to match credentials only', async () => {
   const { app, token } = setup();
   const result = await (await post(app, '/v1/matches', input, token)).json();
   const cmd = {
@@ -304,14 +304,6 @@ it('serves scoring state with history that undo restores, to scorers only', asyn
   const undone = applyScoringOperation(body.scoring, input.rules as MatchRules, { type: 'undo' });
   expect(undone.score).toEqual(body.scoring.history.at(-1).score);
   expect(undone.score.home).toBe(0);
-  const capture = await (
-    await post(app, '/v1/matches/native-game/join', { deviceId: 'camera', role: 'capture' }, token)
-  ).json();
-  const denied = await app.request('/v1/matches/native-game/scoring', {
-    headers: phoneAuth(capture.credential.token),
-  });
-  expect(denied.status).toBe(403);
-  expect(await denied.json()).toEqual({ error: 'forbidden' });
   const bad = await app.request('/v1/matches/native-game/scoring', {
     headers: phoneAuth('bogus'),
   });
