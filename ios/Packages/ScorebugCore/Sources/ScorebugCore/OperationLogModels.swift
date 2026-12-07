@@ -94,15 +94,19 @@ public enum Connection: Equatable, Sendable {
 public struct OperationLogState: Equatable, Sendable {
     /// The base with every pending command applied: what the scorer sees.
     public var match: MatchSnapshot?
+    /// The scoring state behind `match`, with its undo history, so the app can apply a tap to what
+    /// it shows (`LogProjection.advance`) before the log has it.
+    public var scoring: ScoringState?
     /// Whether this device could submit `.undo` now: it is the projected scorer with history to undo.
     public var canUndo: Bool
     public var queued: Int
     public var connection: Connection
     public var discarded: DiscardedOperations?
 
-    public init(match: MatchSnapshot?, canUndo: Bool, queued: Int, connection: Connection,
+    public init(match: MatchSnapshot?, scoring: ScoringState? = nil, canUndo: Bool, queued: Int, connection: Connection,
                 discarded: DiscardedOperations?) {
         self.match = match
+        self.scoring = scoring
         self.canUndo = canUndo
         self.queued = queued
         self.connection = connection

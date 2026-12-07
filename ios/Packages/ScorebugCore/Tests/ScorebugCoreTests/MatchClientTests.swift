@@ -110,23 +110,6 @@ final class MatchClientTests: XCTestCase {
         }
     }
 
-    func testReceiptReturnsNilOnlyForCommandNotFound() async throws {
-        let missing = try client(status: 404, body: #"{"error":"command_not_found"}"#) { request in
-            XCTAssertEqual(request.url?.path, "/control/v1/matches/match-1/commands/cmd-1")
-            XCTAssertEqual(request.httpMethod, "GET")
-        }
-        let missingReceipt = try await missing.receipt(commandId: "cmd-1", credential: credential)
-        XCTAssertNil(missingReceipt)
-        for (status, body) in [(500, #"{"error":"command_not_found"}"#), (404, #"{"error":"match_not_found"}"#)] {
-            let failing = try client(status: status, body: body)
-            do { _ = try await failing.receipt(commandId: "cmd-1", credential: credential); XCTFail("Should throw") }
-            catch let error as MatchClientError { XCTAssertEqual(error, .http(status: status, code: status == 500 ? "command_not_found" : "match_not_found")) }
-        }
-        let found = try client(status: 200, body: "{\"commandId\":\"cmd-1\",\"accepted\":false,\"error\":\"stale_revision\",\"snapshot\":\(snapshotJSON)}")
-        let receipt = try await found.receipt(commandId: "cmd-1", credential: credential)
-        XCTAssertEqual(receipt?.accepted, false)
-    }
-
     func testAuthenticationAndMalformedResponsesAreErrors() async throws {
         for (status, expected) in [(401, MatchClientError.unauthorized), (403, .forbidden)] {
             let client = try client(status: status, body: #"{"error":"unauthorized"}"#)
@@ -161,24 +144,25 @@ final class MatchClientTests: XCTestCase {
         catch is DecodingError { }
     }
 
-    func testReceiptRejectsMalformedNotFoundBody() async throws {
+    func testMalformedErrorBodyKeepsTheStatus() async throws {
         let client = try client(status: 404, body: "not json")
-        do { _ = try await client.receipt(commandId: "cmd-1", credential: credential); XCTFail("Should throw") }
+        do { _ = try await client.snapshot(credential: credential); XCTFail("Should throw") }
         catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 404, code: nil)) }
     }
 
-    func testTransportFailurePropagatesWithoutInventingAReceipt() async throws {
+    func testTransportFailurePropagatesUnchanged() async throws {
         let client = MatchHTTPClient(endpoint: try ScoringEndpoint("http://localhost:3000"), transport: { _ in
             throw URLError(.timedOut)
         })
-        do { _ = try await client.receipt(commandId: "cmd-1", credential: credential); XCTFail("Should throw") }
+        do { _ = try await client.snapshot(credential: credential); XCTFail("Should throw") }
         catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
     }
 
     func testRejectsIdentifiersThatCouldEscapeTheScopedPath() async throws {
         let client = try client(status: 200, body: "{}") { _ in XCTFail("Must not send request") }
-        for commandId in ["../other", "foo/bar", "%2f", "", String(repeating: "x", count: 129)] {
-            do { _ = try await client.receipt(commandId: commandId, credential: credential); XCTFail("Should throw") }
+        for gameId in ["../other", "foo/bar", "%2f", "", String(repeating: "x", count: 129)] {
+            let escaping = MatchCredential(gameId: gameId, deviceId: "phone-1", role: .score, token: "scoped-secret")
+            do { _ = try await client.snapshot(credential: escaping); XCTFail("Should throw") }
             catch let error as MatchClientError { XCTAssertEqual(error, .invalidIdentifier) }
         }
     }

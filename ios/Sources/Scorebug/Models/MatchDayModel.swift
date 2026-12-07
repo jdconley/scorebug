@@ -51,12 +51,14 @@ import ScorebugCore
     private let boards: Bool
     private let newID: () -> String
     private var layout: CourtLayout
+    /// Made on first use, for every request this model and its logs make.
+    private lazy var matchClient: MatchHTTPClient = clientFactory(
+        (try? ScoringEndpoint(endpoint)) ?? (try! ScoringEndpoint(ScorebugService.url.absoluteString)))
     /// The team's day as last shown, on disk too.
     private var remembered: ScheduleCache.Day?
     /// The poll under way, which a second caller waits for rather than starting another.
     private var refreshing: Task<Void, Never>?
     private var localChanges = 0
-    private var sweptOutbox = false
     private var problemIsConnection = false
     /// Reused on retry so a lost reply can't create two matches.
     private var pendingCreationID: String?
@@ -133,8 +135,13 @@ import ScorebugCore
     }
 
     private func load() async {
-        if !sweptOutbox { sweptOutbox = true; outbox.sweep() }
+        outbox.sweepOnce()
         let issued = localChanges
+        // Without a connection the read below takes a while to fail: the last day shows meanwhile.
+        if matches.isEmpty {
+            await showCachedDay(issued)
+            if !matches.isEmpty { chainSettle() }
+        }
         var ended: [MatchSnapshot] = []
         do {
             switch source {
@@ -145,15 +152,15 @@ import ScorebugCore
                 remember()
                 ended = schedule.matches.filter { $0.status == .ended }
             case .guest(let session):
-                let response = try await client(session.endpoint).snapshot(credential: session.credential)
+                let response = try await matchClient.snapshot(credential: session.credential)
                 guard issued == localChanges else { return }
                 matches = [response.snapshot]
                 stream = response.stream
+                serverOffset = Self.date(response.serverTime)?.timeIntervalSinceNow
                 ended = [response.snapshot].filter { $0.status == .ended }
             }
             if problemIsConnection { problem = nil; problemIsConnection = false }
         } catch {
-            if error is URLError, matches.isEmpty { await showCachedDay(issued) }
             if problem == nil || problemIsConnection {
                 problem = FriendlyError.message(error)
                 problemIsConnection = true
@@ -161,15 +168,32 @@ import ScorebugCore
         }
         await settle()
         // After the board has seen the end, so it has nothing more to write.
-        await outbox.clear(ended: ended.map(\.id))
+        outbox.clear(ended: ended.map(\.id))
     }
 
-    /// Without a connection, a relaunch still shows the team's day as this phone last showed it.
+    /// Before the server answers (and without a connection), a relaunch still shows the team's day
+    /// as this phone last showed it, or a guest's match as its log holds it.
     private func showCachedDay(_ issued: Int) async {
-        guard case .team(let access, _, _) = source, let day = cachedDay(access) else { return }
-        let shown = await withLocalWork(day.matches, stream: day.stream, syncing: false)
-        guard issued == localChanges, matches.isEmpty else { return }
-        apply(shown, defaultRules: day.defaultRules, serverTime: nil, serverOffset: day.serverOffset)
+        switch source {
+        case .team(let access, _, _):
+            guard let day = cachedDay(access) else { return }
+            let shown = await withLocalWork(day.matches, stream: day.stream, syncing: false)
+            guard issued == localChanges, matches.isEmpty else { return }
+            apply(shown, defaultRules: day.defaultRules, serverTime: nil, serverOffset: day.serverOffset)
+        case .guest(let session):
+            guard outbox.hasLog(session.credential.gameId),
+                  let match = await openLog(session.credential.gameId).state().match,
+                  issued == localChanges, matches.isEmpty else { return }
+            matches = [match]
+        }
+    }
+
+    private static func date(_ serverTime: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: serverTime) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: serverTime)
     }
 
     private func cachedDay(_ access: TeamAccess) -> ScheduleCache.Day? {
@@ -386,8 +410,9 @@ import ScorebugCore
                 return false
             }
         } else {
-            guard await create(draft, access: access, start: false, scheduledAt: scheduledAt, court: court,
-                               tournament: tournament) != nil else { return false }
+            guard await create(draft, access: access, scheduledAt: scheduledAt, court: court, tournament: tournament) else {
+                return false
+            }
         }
         busy = false
         await refresh()
@@ -407,22 +432,23 @@ import ScorebugCore
         await run { access, team in await self.show(try await team.reorder(ids, token: access.token)) }
     }
 
-    private func create(_ draft: NewMatchDraft, access: TeamAccess, start: Bool, scheduledAt: Date? = nil,
-                        court: String? = nil, tournament: String? = nil) async -> MatchSessionResponse? {
+    /// Schedules a match (not started).
+    private func create(_ draft: NewMatchDraft, access: TeamAccess, scheduledAt: Date?, court: String?,
+                        tournament: String?) async -> Bool {
         let id = pendingCreationID ?? newID()
         pendingCreationID = id
-        let creation = draft.creation(id: id, deviceId: access.deviceId, start: start, scheduledAt: scheduledAt,
+        let creation = draft.creation(id: id, deviceId: access.deviceId, start: false, scheduledAt: scheduledAt,
                                       tournament: tournament, court: court)
         do {
             let response = try await team(access).create(creation, token: access.token)
             guard response.credential.gameId == id, response.snapshot.id == id,
                   response.credential.deviceId == access.deviceId else { throw MatchClientError.invalidResponse }
             pendingCreationID = nil
-            return response
+            return true
         } catch {
             if case MatchClientError.http(let status, _) = error, (400..<500).contains(status) { pendingCreationID = nil }
             problem = FriendlyError.message(error)
-            return nil
+            return false
         }
     }
 
@@ -492,18 +518,14 @@ import ScorebugCore
         }
     }
 
-    private var endpoint: String? {
+    private var endpoint: String {
         switch source {
         case .team(let access, _, _): access.endpoint
         case .guest(let session): session.endpoint
         }
     }
 
-    private func client(_ endpoint: String) -> MatchHTTPClient {
-        clientFactory((try? ScoringEndpoint(endpoint)) ?? (try! ScoringEndpoint(ScorebugService.url.absoluteString)))
-    }
-
-    private func team(_ access: TeamAccess) -> MatchHTTPClient.TeamClient { client(access.endpoint).team(access.teamId) }
+    private func team(_ access: TeamAccess) -> MatchHTTPClient.TeamClient { matchClient.team(access.teamId) }
 
     private var deviceId: String {
         switch source {
@@ -514,14 +536,12 @@ import ScorebugCore
 
     /// The match's log for this phone: one per match in the process, whichever model asks.
     private func openLog(_ id: String) -> OperationLog {
-        let endpoint = endpoint ?? ScorebugService.url.absoluteString
-        let client = client(endpoint)
-        let credentials: ScoringCredentials
+        let credentials: ScoringCredentials.Source
         switch source {
-        case .team(let access, _, _): credentials = ScoringCredentials(.team(access, client.team(access.teamId)))
-        case .guest(let session): credentials = ScoringCredentials(.guest(session.credential))
+        case .team(let access, _, _): credentials = .team(access)
+        case .guest(let session): credentials = .guest(session.credential)
         }
-        return outbox.log(for: id, endpoint: endpoint, deviceId: deviceId, client: client, credentials: credentials)
+        return outbox.log(for: id, endpoint: endpoint, deviceId: deviceId, source: credentials, client: matchClient)
     }
 
     /// A board for `match`, showing what its log holds. An upcoming or active match's log starts

@@ -3,11 +3,11 @@ import Foundation
 /// The operation log's model of the server: what a match looks like after an operation, as
 /// `execute` in apps/control-plane/src/matches-store.ts applies it, and the bases the log starts
 /// from before the server has answered.
-enum LogProjection {
+public enum LogProjection {
     /// `match` after `operation` from `deviceId` issued at `date`. Throws what the server would
     /// reject: an ended (`match_ended`) or unknown (`not_scorable`) match, a non-scorer
     /// (`scorer_changed`), or the engine's own refusal.
-    static func advance(_ match: ConfirmedMatch, by operation: MatchOperation, deviceId: String,
+    public static func advance(_ match: ConfirmedMatch, by operation: MatchOperation, deviceId: String,
                         at date: Date) throws -> ConfirmedMatch {
         let status = match.snapshot.status
         switch status {

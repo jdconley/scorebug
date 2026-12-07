@@ -40,7 +40,7 @@ public actor OperationLog {
         let projected = project(base, record.pending)
         let canUndo = projected.snapshot.status == .active && projected.scoring.canUndo
             && projected.snapshot.scorer.deviceId == deviceId
-        return OperationLogState(match: projected.snapshot, canUndo: canUndo, queued: record.pending.count,
+        return OperationLogState(match: projected.snapshot, scoring: projected.scoring, canUndo: canUndo, queued: record.pending.count,
                                  connection: connection, discarded: record.discarded)
     }
 

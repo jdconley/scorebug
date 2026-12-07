@@ -2,14 +2,14 @@ import Foundation
 
 /// Atomically replaces a small private file: a 0600 temporary sibling, fsynced, then renamed over
 /// the target. A thrown write leaves the previous committed file unchanged.
-enum AtomicFile {
+public enum AtomicFile {
     /// The file's bytes, or nil when it does not exist. Any other read failure throws.
-    static func read(_ url: URL) throws -> Data? {
+    public static func read(_ url: URL) throws -> Data? {
         do { return try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 
-    static func write(_ data: Data, to url: URL) throws {
+    public static func write(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

@@ -1314,12 +1314,6 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
         return ScoringStateResponse(revision: match.revision, scoring: scoring)
     }
 
-    func receipt(commandId: String, credential: MatchCredential) async throws -> CommandOutcome? {
-        try reachable()
-        try authorize(credential)
-        return outcomes[commandId]
-    }
-
     func execute(_ command: MatchCommand, credential: MatchCredential) async throws -> CommandOutcome {
         try reachable()
         try authorize(credential)

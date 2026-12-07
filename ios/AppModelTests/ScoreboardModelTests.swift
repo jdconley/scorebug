@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import ScorebugCore
 import XCTest
@@ -34,8 +35,7 @@ import XCTest
         let outbox = outbox ?? MatchOutbox(directory: directory.appendingPathComponent(UUID().uuidString, isDirectory: true))
         let endpoint = "https://score.example.com"
         let client = MatchHTTPClient(endpoint: try! ScoringEndpoint(endpoint), transport: transport ?? { try await server.respond($0) })
-        let log = outbox.log(for: "m1", endpoint: endpoint, deviceId: "phone", client: client,
-                             credentials: ScoringCredentials(.guest(credential)))
+        let log = outbox.log(for: "m1", endpoint: endpoint, deviceId: "phone", source: .guest(credential), client: client)
         let board = ScoreboardModel(gameId: "m1", deviceId: "phone", log: log, layout: CourtLayout(), takeOverOnStart: takeOver)
         board.feedback = { [unowned self] in feedback.append($0) }
         board.onLayoutChange = { [unowned self] in savedLayouts.append($0) }
@@ -45,9 +45,9 @@ import XCTest
     /// Waits until every change has reached the log and the server has answered or failed
     /// (CI machines can be slow).
     private func settle(_ board: ScoreboardModel) async {
-        for _ in 0..<50 { await Task.yield() }
-        let deadline = Date().addingTimeInterval(10)
-        while !board.isIdle, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        await board.saved()
+        await board.log.flushed()
+        await board.show()
     }
 
     func testTapHalvesScoreTheTeamOnThatSide() async {
@@ -186,6 +186,7 @@ import XCTest
     func testTheEnginesRefusalShowsAPlainMessageAndSendsNothing() async {
         let board = await makeBoard()
         board.undo()
+        XCTAssertEqual(board.problem, "Nothing to undo.", "found at once, without the log")
         await settle(board)
         XCTAssertEqual(board.problem, "Nothing to undo.")
         XCTAssertTrue(feedback.contains(.problem))
@@ -266,28 +267,91 @@ import XCTest
         XCTAssertEqual(snapshot?.score.home, 2)
     }
 
-    func testATapShowsBeforeASlowServerAnswers() async {
+    /// The screen never waits on the log or the network: a tap shows in the same main-actor turn,
+    /// with the log stuck saving an earlier tap and the server holding every command.
+    func testATapShowsAtOnceWhileTheLogIsBusyAndTheServerHeld() async throws {
         await server.addMatch(makeSnapshot())
         let server = server!
         let gate = Gate()
-        let board = await board(transport: { request in
+        let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
+        let store = HeldStore(url: directory.appendingPathComponent("oplog-m1.json"))
+        let client = MatchHTTPClient(endpoint: try ScoringEndpoint("https://score.example.com"), transport: { request in
             if request.httpMethod == "POST" { await gate.wait() }
             return try await server.respond(request)
         })
+        let log = OperationLog(client: client, credentials: ScoringCredentials(.guest(credential), client: client),
+                               gameId: "m1", deviceId: "phone", endpointScope: "test", store: store)
+        let board = ScoreboardModel(gameId: "m1", deviceId: "phone", log: log, layout: CourtLayout())
+        board.feedback = { [unowned self] in feedback.append($0) }
         await board.start()
+        XCTAssertTrue(board.canScore)
+
+        store.hold()
         board.tap(.left)
-        await eventually { await MainActor.run { board.snapshot?.score.home == 1 } }
-        XCTAssertEqual(board.queued, 1, "shown while the server hasn't answered")
+        XCTAssertEqual(board.snapshot?.score.home, 1, "shown before the log has it")
+        XCTAssertEqual(board.queued, 1)
+        XCTAssertTrue(board.canUndo)
+        await eventually { store.isHolding } // the log is stuck saving that tap
+        board.tap(.right)
+        board.tap(.left)
         board.undo()
         board.tap(.right)
-        await eventually { await MainActor.run { board.snapshot?.score.away == 1 } }
-        XCTAssertEqual(board.snapshot?.score.home, 0, "the undo applied in tap order")
-        XCTAssertEqual(board.queued, 3)
+        XCTAssertEqual(board.snapshot?.score.home, 1, "each in tap order, the undo too")
+        XCTAssertEqual(board.snapshot?.score.away, 2)
+        XCTAssertEqual(board.queued, 5)
+        XCTAssertNil(board.problem)
+
+        store.release()
+        await board.saved()
+        XCTAssertEqual(board.snapshot?.score.home, 1, "the log agrees")
+        XCTAssertEqual(board.snapshot?.score.away, 2)
+        XCTAssertEqual(board.queued, 5, "all saved, none confirmed: the server is held")
         await gate.open()
         await settle(board)
         XCTAssertEqual(board.queued, 0)
         let operations = await server.operations("m1")
-        XCTAssertEqual(operations, ["award_point", "undo", "award_point"])
+        XCTAssertEqual(operations, ["award_point", "award_point", "award_point", "undo", "award_point"], "sent in tap order")
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.home, 1)
+        XCTAssertEqual(snapshot?.score.away, 2)
+    }
+
+    /// A poll that started before the set point answers after it: the screen never steps back, and
+    /// the set ending buzzes once.
+    func testAPollAcrossTapsNeverStepsBackOrBuzzesTwice() async throws {
+        await server.addMatch(makeSnapshot())
+        let server = server!
+        let gate = Gate()
+        await gate.open()
+        let board = await board(transport: { request in
+            let reply = try await server.respond(request)
+            if request.httpMethod == "GET", request.url?.path == "/v1/matches/m1" { await gate.wait() }
+            return reply
+        })
+        await board.start()
+        await server.force("m1", home: 24, away: 20)
+        await board.poll()
+        var shown: [MatchSnapshot] = []
+        let watching = board.$snapshot.compactMap { $0 }.sink { shown.append($0) }
+        defer { watching.cancel() }
+
+        await gate.close()
+        let polling = Task { await board.poll() } // reads 24–20, then waits
+        await eventually { await gate.waiting > 0 }
+        board.tap(.left)
+        board.confirmSetEnd()
+        await settle(board)
+        await gate.open()
+        await polling.value
+        await settle(board)
+
+        XCTAssertEqual(board.snapshot?.score.set, 2)
+        XCTAssertEqual(board.snapshot?.score.homeSets, 1)
+        XCTAssertEqual(feedback.filter { $0 == .setEnded }.count, 1, "one buzz for one set")
+        let sets = shown.map(\.completedSets.count)
+        XCTAssertEqual(sets, sets.sorted(), "never back to before the set ended")
+        let revisions = shown.map(\.revision)
+        XCTAssertEqual(revisions, revisions.sorted(), "never an older state")
     }
 
     func testARelaunchOfflineKeepsTheQueue() async {
@@ -429,14 +493,50 @@ actor Gate {
     private var opened = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
+    var waiting: Int { waiters.count }
+
     func wait() async {
         guard !opened else { return }
         await withCheckedContinuation { waiters.append($0) }
     }
 
+    func close() { opened = false }
+
     func open() {
         opened = true
         waiters.forEach { $0.resume() }
         waiters = []
+    }
+}
+
+/// A log store whose saves can be held: the log actor stays stuck in a save until released.
+final class HeldStore: OperationLogStore, @unchecked Sendable {
+    private let inner: JSONFileOperationLogStore
+    private let condition = NSCondition()
+    private var held = false
+    private var holding = false
+
+    init(url: URL) { inner = JSONFileOperationLogStore(url: url) }
+
+    var isHolding: Bool { condition.withLock { holding } }
+
+    func hold() { condition.withLock { held = true } }
+
+    func release() {
+        condition.withLock {
+            held = false
+            condition.broadcast()
+        }
+    }
+
+    func load() throws -> OperationLogRecord? { try inner.load() }
+
+    func save(_ record: OperationLogRecord) throws {
+        condition.withLock {
+            holding = held
+            while held { condition.wait() }
+            holding = false
+        }
+        try inner.save(record)
     }
 }

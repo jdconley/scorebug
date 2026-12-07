@@ -79,14 +79,6 @@ public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
                        body: JSONEncoder().encode(command), additionalStatuses: [409])
     }
 
-    public func receipt(commandId: String, credential: MatchCredential) async throws -> CommandOutcome? {
-        do {
-            return try await send(path: [credential.gameId, "commands", commandId], token: credential.token)
-        } catch MatchClientError.http(status: 404, code: "command_not_found") {
-            return nil
-        }
-    }
-
     func send<Response: Decodable>(root: [String] = ["matches"], path: [String], method: String = "GET", token: String?,
                                           body: Data? = nil, additionalStatuses: Set<Int> = []) async throws -> Response {
         let (data, _) = try await perform(root: root, path: path, method: method, token: token, body: body,
