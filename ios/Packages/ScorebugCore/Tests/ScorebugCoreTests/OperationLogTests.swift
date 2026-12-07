@@ -321,6 +321,71 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(sent.count, 1, "Never retried in a loop")
     }
 
+    func testTakeOverLostToAnotherDeviceAtTheSameEpochDiscardsInsteadOfRebasing() async throws {
+        let server = try server()
+        await server.otherDeviceTakesOver()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        _ = await log.sync()
+        await server.setNetwork(.offline)
+        _ = try await log.submit(.takeOver)
+        _ = try await log.submit(.awardPoint(side: .home))
+        // A third device claimed the seat from the same epoch first, scored, and undid: the
+        // scoring fields match the base, so only the epoch shows the seat was taken.
+        await server.otherDeviceTakesOver("third-phone")
+        await server.otherDeviceScores(.away)
+        await server.otherDeviceApplies(.undo)
+        await server.setNetwork(.online)
+
+        let state = await log.sync()
+        XCTAssertEqual(state.discarded, DiscardedOperations(reason: .scoredElsewhere,
+                                                            operations: [.takeOver, .awardPoint(side: .home)]))
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.match?.scorer.deviceId, "third-phone")
+        let sent = await server.sent
+        XCTAssertEqual(sent.count, 1)
+        let applied = await server.applied
+        XCTAssertTrue(applied.isEmpty)
+    }
+
+    func testStackedDiscardsKeepScoredElsewhere() async throws {
+        let server = try server()
+        await server.setExpiry(10)
+        let log = log(server, store: MemoryLogStore())
+        _ = await log.sync()
+        await server.setNetwork(.offline)
+        _ = try await log.submit(.awardPoint(side: .home))
+        await server.otherDeviceTakesOver()
+        await server.setNetwork(.online)
+        var state = await log.sync()
+        XCTAssertEqual(state.discarded?.reason, .scoredElsewhere)
+
+        // Take the seat back, then lose an expired point without acknowledging the first notice.
+        _ = try await log.submit(.takeOver)
+        await server.setNetwork(.offline)
+        _ = try await log.submit(.awardPoint(side: .away))
+        await server.advance(seconds: 11)
+        await server.setNetwork(.online)
+        state = await log.sync()
+        XCTAssertEqual(state.discarded, DiscardedOperations(reason: .scoredElsewhere,
+                                                            operations: [.awardPoint(side: .home), .awardPoint(side: .away)]))
+    }
+
+    func testRecordWithPendingButNoBaseStopsInsteadOfSpinning() async throws {
+        let server = try server()
+        let store = MemoryLogStore()
+        let command = MatchCommand(commandId: UUID().uuidString, gameId: "fixture-game", deviceId: "fixture-phone",
+                                   expectedRevision: 0, scorerEpoch: 1, issuedAt: iso(date), operation: .awardPoint(side: .home))
+        try store.save(OperationLogRecord(endpointScope: "server/account", gameId: "fixture-game", deviceId: "fixture-phone",
+                                          base: nil, pending: [command], serverOffset: nil, discarded: nil))
+        let log = log(server, store: store)
+        let state = await log.sync()
+        XCTAssertEqual(state.connection, .failing)
+        XCTAssertEqual(state.queued, 1)
+        let sent = await server.sent
+        XCTAssertEqual(sent, [command], "Sent once, never in a loop")
+    }
+
     // MARK: Sync
 
     func testSyncAdoptsANewerSnapshotWhenNothingIsPending() async throws {
@@ -333,7 +398,7 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(state.match?.teams.home.name, "Renamed")
         XCTAssertEqual(state.match?.revision, 1)
         var scoringRequests = await server.scoringRequests
-        XCTAssertEqual(scoringRequests, 1, "Same scoring fields need no refetch")
+        XCTAssertEqual(scoringRequests, 2, "A newer revision always refetches")
 
         await server.otherDeviceTakesOver()
         await server.otherDeviceScores(.away)
@@ -341,8 +406,59 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(state.match?.score.away, 1)
         XCTAssertEqual(state.match?.revision, 3)
         scoringRequests = await server.scoringRequests
-        XCTAssertEqual(scoringRequests, 2)
+        XCTAssertEqual(scoringRequests, 3)
         XCTAssertEqual(store.value?.base?.scoring.history.count, 1)
+        _ = await log.sync()
+        scoringRequests = await server.scoringRequests
+        XCTAssertEqual(scoringRequests, 3, "An unchanged revision needs no refetch")
+    }
+
+    func testSyncRefetchesUndoHistoryWhenTheSameScoreWasReachedDifferently() async throws {
+        let server = try server()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        _ = await log.sync()
+        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submit(.awardPoint(side: .away))
+        // Another device rewinds and replays to the same 1-1 by the other order.
+        await server.otherDeviceTakesOver()
+        for operation in [MatchOperation.undo, .undo, .awardPoint(side: .away), .awardPoint(side: .home)] {
+            await server.otherDeviceApplies(operation)
+        }
+        let serverScoring = await server.scoring
+        XCTAssertEqual(serverScoring.score, store.value?.base?.scoring.score)
+        XCTAssertNotEqual(serverScoring.history, store.value?.base?.scoring.history)
+
+        _ = await log.sync()
+        XCTAssertEqual(store.value?.base?.scoring, serverScoring)
+        _ = try await log.submit(.takeOver)
+        let state = try await log.submit(.undo)
+        XCTAssertEqual(state.match?.score, MatchScore(home: 0, away: 1, set: 1, homeSets: 0, awaySets: 0),
+                       "Undo restores the server's history, not the local one")
+        XCTAssertEqual(state.queued, 0)
+    }
+
+    func testFailedScoringRefetchAfterADiscardIsRepairedByTheNextSync() async throws {
+        let server = try server()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        _ = await log.sync()
+        await server.setNetwork(.offline)
+        _ = try await log.submit(.awardPoint(side: .home))
+        await server.otherDeviceTakesOver()
+        await server.otherDeviceScores(.away)
+        await server.setNetwork(.online)
+        await server.setFailScoringState(true)
+        var state = await log.sync()
+        XCTAssertEqual(state.connection, .failing)
+        XCTAssertEqual(state.discarded?.reason, .scoredElsewhere)
+        XCTAssertEqual(store.value?.base?.scoring.score.away, 0, "Scoring is stale until refetched")
+
+        await server.setFailScoringState(false)
+        state = await log.sync()
+        XCTAssertEqual(state.connection, .online)
+        let serverScoring = await server.scoring
+        XCTAssertEqual(store.value?.base?.scoring, serverScoring)
     }
 
     func testSyncKeepsTheBaseWhileCommandsArePending() async throws {
@@ -500,6 +616,7 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     private var date: Date
     private var network = Network.online
     private var failExecute = false
+    private var failScoringState = false
     private var losesNextReply = false
     private var skipRevision = false
     private var drifts = false
@@ -533,12 +650,14 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     func observeExecute(_ observer: @escaping @Sendable (MatchCommand) -> Bool) { self.observer = observer }
     func prime(score: MatchScore, revision: Int) { scoring.score = score; match.revision = revision }
     func editMetadata() { match.teams.home.name = "Renamed"; match.revision += 1 }
-    func otherDeviceTakesOver() {
-        match.scorer = MatchScorer(deviceId: "other-phone", epoch: match.scorer.epoch + 1)
+    func setFailScoringState(_ fail: Bool) { failScoringState = fail }
+    func otherDeviceTakesOver(_ deviceId: String = "other-phone") {
+        match.scorer = MatchScorer(deviceId: deviceId, epoch: match.scorer.epoch + 1)
         match.revision += 1
     }
-    func otherDeviceScores(_ side: MatchSide) {
-        scoring = try! ScoringEngine.apply(.awardPoint(side: side), to: scoring, rules: match.rules)
+    func otherDeviceScores(_ side: MatchSide) { otherDeviceApplies(.awardPoint(side: side)) }
+    func otherDeviceApplies(_ operation: MatchOperation) {
+        scoring = try! ScoringEngine.apply(operation, to: scoring, rules: match.rules)
         match.revision += 1
     }
 
@@ -566,6 +685,7 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse {
         try reachable()
         scoringRequests += 1
+        if failScoringState { throw FakeFailure() }
         return ScoringStateResponse(revision: match.revision, scoring: scoring)
     }
 
@@ -589,7 +709,9 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
         if let stored = outcomes[command.commandId] { return try reply(stored) }
         var error: String?
         let age = date.timeIntervalSince(ISO8601DateFormatter.fractional.date(from: command.issuedAt)!)
-        if scoring.status == .ended { error = "match_ended" }
+        if credential.role != .score { error = "scoring_access_required" }
+        else if scoring.status == .ended { error = "match_ended" }
+        else if age < -5 { error = "clock_skew" }
         else if let expiry, age > expiry { error = "command_expired" }
         else if command.expectedRevision != match.revision { error = "revision_conflict" }
         else if command.scorerEpoch != match.scorer.epoch

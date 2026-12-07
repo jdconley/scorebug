@@ -1,0 +1,105 @@
+import Foundation
+
+/// The full scoring state behind a match revision, including the undo history snapshots leave out.
+public struct ScoringStateResponse: Codable, Equatable, Sendable {
+    public var revision: Int
+    public var scoring: ScoringState
+
+    public init(revision: Int, scoring: ScoringState) {
+        self.revision = revision
+        self.scoring = scoring
+    }
+}
+
+/// Fetches the scoring state so the scoring phone can undo offline.
+public protocol ScoringStateClient: Sendable {
+    func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse
+}
+
+/// The last server-confirmed match: its snapshot and the scoring state (with undo history) behind it.
+public struct ConfirmedMatch: Codable, Equatable, Sendable {
+    public var snapshot: MatchSnapshot
+    public var scoring: ScoringState
+
+    public init(snapshot: MatchSnapshot, scoring: ScoringState) {
+        self.snapshot = snapshot
+        self.scoring = scoring
+    }
+}
+
+/// Queued operations the server would not take. Shown until acknowledged; never dropped silently.
+public struct DiscardedOperations: Codable, Equatable, Sendable {
+    public enum Reason: Codable, Equatable, Sendable {
+        /// Another device holds the scorer seat.
+        case scoredElsewhere
+        case rejected(code: String)
+    }
+
+    public var reason: Reason
+    public var operations: [MatchOperation]
+
+    public init(reason: Reason, operations: [MatchOperation]) {
+        self.reason = reason
+        self.operations = operations
+    }
+}
+
+/// The durable operation log for one match, device and endpoint. Holds no credential.
+public struct OperationLogRecord: Codable, Equatable, Sendable {
+    public var endpointScope: String
+    public var gameId: String
+    public var deviceId: String
+    /// Last server-confirmed state.
+    public var base: ConfirmedMatch?
+    /// In order; nothing past the first is sent until the first is confirmed.
+    public var pending: [MatchCommand]
+    /// Last known server clock minus the local clock, so offline `issuedAt` stays honest.
+    public var serverOffset: TimeInterval?
+    /// Shown until acknowledged.
+    public var discarded: DiscardedOperations?
+
+    public init(endpointScope: String, gameId: String, deviceId: String, base: ConfirmedMatch?,
+                pending: [MatchCommand], serverOffset: TimeInterval?, discarded: DiscardedOperations?) {
+        self.endpointScope = endpointScope
+        self.gameId = gameId
+        self.deviceId = deviceId
+        self.base = base
+        self.pending = pending
+        self.serverOffset = serverOffset
+        self.discarded = discarded
+    }
+}
+
+public enum Connection: Equatable, Sendable {
+    /// The last exchange succeeded and nothing is waiting on the network.
+    case online
+    /// The last attempt failed in transport (`URLError`), or the server has not answered yet.
+    case offline
+    /// The server, response or storage failed in some other way. Queued commands are kept.
+    case failing
+}
+
+public struct OperationLogState: Equatable, Sendable {
+    /// The base with every pending command applied: what the scorer sees.
+    public var match: MatchSnapshot?
+    /// Whether this device could submit `.undo` now: it is the projected scorer with history to undo.
+    public var canUndo: Bool
+    public var queued: Int
+    public var connection: Connection
+    public var discarded: DiscardedOperations?
+
+    public init(match: MatchSnapshot?, canUndo: Bool, queued: Int, connection: Connection,
+                discarded: DiscardedOperations?) {
+        self.match = match
+        self.canUndo = canUndo
+        self.queued = queued
+        self.connection = connection
+        self.discarded = discarded
+    }
+}
+
+public enum OperationLogError: Error, Equatable, Sendable {
+    /// The stored log belongs to another endpoint, account, match or device. It is never used.
+    case scopeMismatch
+    case storageFailure
+}

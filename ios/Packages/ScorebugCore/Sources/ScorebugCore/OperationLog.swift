@@ -1,112 +1,8 @@
 import Foundation
 
-/// The full scoring state behind a match revision, including the undo history snapshots leave out.
-public struct ScoringStateResponse: Codable, Equatable, Sendable {
-    public var revision: Int
-    public var scoring: ScoringState
-
-    public init(revision: Int, scoring: ScoringState) {
-        self.revision = revision
-        self.scoring = scoring
-    }
-}
-
-/// Fetches the scoring state so the scoring phone can undo offline.
-public protocol ScoringStateClient: Sendable {
-    func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse
-}
-
-/// The last server-confirmed match: its snapshot and the scoring state (with undo history) behind it.
-public struct ConfirmedMatch: Codable, Equatable, Sendable {
-    public var snapshot: MatchSnapshot
-    public var scoring: ScoringState
-
-    public init(snapshot: MatchSnapshot, scoring: ScoringState) {
-        self.snapshot = snapshot
-        self.scoring = scoring
-    }
-}
-
-/// Queued operations the server would not take. Shown until acknowledged; never dropped silently.
-public struct DiscardedOperations: Codable, Equatable, Sendable {
-    public enum Reason: Codable, Equatable, Sendable {
-        /// Another device holds the scorer seat.
-        case scoredElsewhere
-        case rejected(code: String)
-    }
-
-    public var reason: Reason
-    public var operations: [MatchOperation]
-
-    public init(reason: Reason, operations: [MatchOperation]) {
-        self.reason = reason
-        self.operations = operations
-    }
-}
-
-/// The durable operation log for one match, device and endpoint. Holds no credential.
-public struct OperationLogRecord: Codable, Equatable, Sendable {
-    public var endpointScope: String
-    public var gameId: String
-    public var deviceId: String
-    /// Last server-confirmed state.
-    public var base: ConfirmedMatch?
-    /// In order; nothing past the first is sent until the first is confirmed.
-    public var pending: [MatchCommand]
-    /// Last known server clock minus the local clock, so offline `issuedAt` stays honest.
-    public var serverOffset: TimeInterval?
-    /// Shown until acknowledged.
-    public var discarded: DiscardedOperations?
-
-    public init(endpointScope: String, gameId: String, deviceId: String, base: ConfirmedMatch?,
-                pending: [MatchCommand], serverOffset: TimeInterval?, discarded: DiscardedOperations?) {
-        self.endpointScope = endpointScope
-        self.gameId = gameId
-        self.deviceId = deviceId
-        self.base = base
-        self.pending = pending
-        self.serverOffset = serverOffset
-        self.discarded = discarded
-    }
-}
-
-public enum Connection: Equatable, Sendable {
-    /// The last exchange succeeded and nothing is waiting on the network.
-    case online
-    /// The last attempt failed in transport (`URLError`), or the server has not answered yet.
-    case offline
-    /// The server, response or storage failed in some other way. Queued commands are kept.
-    case failing
-}
-
-public struct OperationLogState: Equatable, Sendable {
-    /// The base with every pending command applied: what the scorer sees.
-    public var match: MatchSnapshot?
-    /// Whether this device could submit `.undo` now: it is the projected scorer with history to undo.
-    public var canUndo: Bool
-    public var queued: Int
-    public var connection: Connection
-    public var discarded: DiscardedOperations?
-
-    public init(match: MatchSnapshot?, canUndo: Bool, queued: Int, connection: Connection,
-                discarded: DiscardedOperations?) {
-        self.match = match
-        self.canUndo = canUndo
-        self.queued = queued
-        self.connection = connection
-        self.discarded = discarded
-    }
-}
-
-public enum OperationLogError: Error, Equatable, Sendable {
-    /// The stored log belongs to another endpoint, account, match or device. It is never used.
-    case scopeMismatch
-    case storageFailure
-}
-
 /// Offline-first scoring for one match. Operations apply to the projection at once, persist,
 /// and go to the server one at a time in order; the server dedupes resends by command ID.
-/// Give each store one active log.
+/// Use one OperationLog per store: two instances over the same store overwrite each other.
 public actor OperationLog {
     private let client: any MatchScoringClient & ScoringStateClient
     private let credential: MatchCredential
@@ -199,6 +95,11 @@ public actor OperationLog {
                     return
                 }
                 if outcome.accepted { try await confirm(command, outcome) } else { try await reject(command, outcome) }
+                // The outcome could not be applied (e.g. a record with commands but no base): stop, never spin.
+                guard record?.pending.first != command else {
+                    connection = .failing
+                    return
+                }
             } catch {
                 connection = Self.connection(for: error)
                 return
@@ -220,7 +121,8 @@ public actor OperationLog {
     private func reject(_ command: MatchCommand, _ outcome: CommandOutcome) async throws {
         guard var record, let base = record.base, record.pending.first == command else { return }
         let seatKept = outcome.snapshot.scorer.epoch == command.scorerEpoch
-        if outcome.error == "revision_conflict" && seatKept && Self.scoringMatches(outcome.snapshot, base.scoring) {
+        if outcome.error == "revision_conflict" && seatKept && outcome.snapshot.revision != command.expectedRevision
+            && Self.scoringMatches(outcome.snapshot, base.scoring) {
             // A metadata bump (e.g. an edit to an upcoming match): nothing queued was applied,
             // so reissue the never-sent queue on the new revision.
             var projected = ConfirmedMatch(snapshot: outcome.snapshot, scoring: base.scoring)
@@ -235,8 +137,10 @@ public actor OperationLog {
         }
         let elsewhere = outcome.snapshot.scorer.deviceId != credential.deviceId
             || outcome.snapshot.scorer.epoch > command.scorerEpoch
-        let reason: DiscardedOperations.Reason = elsewhere ? .scoredElsewhere : .rejected(code: outcome.error ?? "rejected")
-        // An unacknowledged earlier notice keeps its operations: nothing is dropped unseen.
+        let reason: DiscardedOperations.Reason = elsewhere || record.discarded?.reason == .scoredElsewhere
+            ? .scoredElsewhere : .rejected(code: outcome.error ?? "rejected")
+        // An unacknowledged earlier notice keeps its operations (and a take-over elsewhere stays
+        // the headline): nothing is dropped unseen.
         let dropped = (record.discarded?.operations ?? []) + record.pending.map(\.operation)
         record.discarded = DiscardedOperations(reason: reason, operations: dropped)
         record.pending = []
@@ -247,20 +151,14 @@ public actor OperationLog {
 
     // MARK: Server state
 
-    /// Adopts `fresh` as the base when nothing is pending and it is newer, or its scoring differs.
+    /// Adopts `fresh` with its scoring state when nothing is pending and it is newer, or its scoring
+    /// differs. A newer revision always refetches: another device can reach the same score by a
+    /// different sequence, which changes what undo restores.
     private func adopt(_ fresh: MatchSnapshot, serverOffset: TimeInterval) async throws {
         guard var record else { return }
         record.serverOffset = serverOffset
-        guard record.pending.isEmpty, needsAdoption(fresh, base: record.base) else {
-            try commit(record)
-            return
-        }
-        if let base = record.base, Self.scoringMatches(fresh, base.scoring) {
-            record.base?.snapshot = fresh
-            try commit(record)
-            return
-        }
         try commit(record)
+        guard record.pending.isEmpty, needsAdoption(fresh, base: record.base) else { return }
         let checked = record.base
         let response = try await client.scoringState(credential: credential)
         // Another call may have moved the log on while this one waited.
