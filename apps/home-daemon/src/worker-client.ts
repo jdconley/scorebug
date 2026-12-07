@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { SCOREBUG_STYLES } from '@scorebug/protocol';
-import { scorebugOverlay, serializeScorebugOverlay } from './scorebug/state.js';
+import { SCOREBUG_STYLES, scorebugOverlay } from '@scorebug/protocol';
+import { serializeScorebugOverlay } from './scorebug/state.js';
 import type { WorkerInput } from './supervisor.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);

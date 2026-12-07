@@ -1,0 +1,300 @@
+{
+  "heartbeat": {
+    "deviceId": "fixture-camera",
+    "epoch": 2,
+    "stats": {
+      "publishingAttemptId": "0b6d8d1e-6a55-4c4e-9f2a-7f1c2b3a4d5e",
+      "rung": "1080p",
+      "thermal": "nominal",
+      "rttMs": 42.5,
+      "sendRateMbps": 6.1,
+      "senderBufferMs": 120,
+      "sentPackets": 3000,
+      "retransmittedPackets": 12,
+      "droppedPackets": 0,
+      "queueDropped": 0
+    }
+  },
+  "cameraState": {
+    "role": "camera",
+    "movedTo": null,
+    "epoch": 2,
+    "publishUrl": "srt://live.cloudflare.example:778?passphrase=fixture&streamid=fixture-camera-publish&latency=2000",
+    "onAir": {
+      "matchId": "fixture-game",
+      "title": "Spikers vs Diggers"
+    },
+    "next": {
+      "matchId": "fixture-next",
+      "title": "Spikers vs Blockers",
+      "scheduledAt": "2026-09-14T18:00:00.000Z"
+    },
+    "teamName": "Wildcats",
+    "stream": {
+      "id": "5f0c1a8e-2b7d-4c3a-9e1f-6a2b3c4d5e6f",
+      "state": "live",
+      "startedAt": "2026-09-14T16:45:00.000Z",
+      "endsAt": "2026-09-15T06:45:00.000Z",
+      "endingSoon": false,
+      "onAirMatchId": "fixture-game",
+      "nextMatchId": "fixture-next",
+      "showCameraBetweenMatches": false,
+      "camera": {
+        "deviceId": "fixture-camera",
+        "deviceName": "Court cam",
+        "epoch": 2,
+        "lastSeenAt": "2026-09-14T17:05:00.000Z"
+      },
+      "health": {
+        "status": "good",
+        "rung": "1080p",
+        "backlogMs": 120,
+        "updatedAt": "2026-09-14T17:05:00.000Z"
+      },
+      "youtube": {
+        "broadcastId": "fixture-broadcast",
+        "watchUrl": "https://www.youtube.com/watch?v=fixture-broadcast",
+        "channelTitle": "Wildcats Volleyball",
+        "channelThumbnail": null
+      }
+    },
+    "serverTime": "2026-09-14T17:05:01.000Z"
+  },
+  "cameraMoved": {
+    "role": "moved",
+    "movedTo": "Court cam",
+    "epoch": 2,
+    "publishUrl": null,
+    "onAir": {
+      "matchId": "fixture-game",
+      "title": "Spikers vs Diggers"
+    },
+    "next": {
+      "matchId": "fixture-next",
+      "title": "Spikers vs Blockers",
+      "scheduledAt": "2026-09-14T18:00:00.000Z"
+    },
+    "teamName": "Wildcats",
+    "stream": {
+      "id": "5f0c1a8e-2b7d-4c3a-9e1f-6a2b3c4d5e6f",
+      "state": "live",
+      "startedAt": "2026-09-14T16:45:00.000Z",
+      "endsAt": "2026-09-15T06:45:00.000Z",
+      "endingSoon": false,
+      "onAirMatchId": "fixture-game",
+      "nextMatchId": "fixture-next",
+      "showCameraBetweenMatches": false,
+      "camera": {
+        "deviceId": "fixture-camera",
+        "deviceName": "Court cam",
+        "epoch": 2,
+        "lastSeenAt": "2026-09-14T17:05:00.000Z"
+      },
+      "health": {
+        "status": "good",
+        "rung": "1080p",
+        "backlogMs": 120,
+        "updatedAt": "2026-09-14T17:05:00.000Z"
+      },
+      "youtube": {
+        "broadcastId": "fixture-broadcast",
+        "watchUrl": "https://www.youtube.com/watch?v=fixture-broadcast",
+        "channelTitle": "Wildcats Volleyball",
+        "channelThumbnail": null
+      }
+    },
+    "serverTime": "2026-09-14T17:05:01.000Z"
+  },
+  "schedule": {
+    "matches": [
+      {
+        "id": "fixture-game",
+        "createdAt": "2026-09-14T01:00:00.000Z",
+        "revision": 4,
+        "teams": {
+          "home": {
+            "name": "Spikers",
+            "shortName": "SPK",
+            "color": "#112233"
+          },
+          "away": {
+            "name": "Diggers",
+            "shortName": "DIG",
+            "color": "#445566"
+          }
+        },
+        "rules": {
+          "bestOf": 3,
+          "pointsToWin": 25,
+          "decidingPointsToWin": 15,
+          "winBy": 2,
+          "pointCap": null
+        },
+        "score": {
+          "home": 3,
+          "away": 1,
+          "set": 1,
+          "homeSets": 0,
+          "awaySets": 0
+        },
+        "completedSets": [],
+        "status": "active",
+        "endReason": null,
+        "canUndo": true,
+        "scorer": {
+          "deviceId": "fixture-phone",
+          "epoch": 1
+        },
+        "scorebugStyle": "bar",
+        "pendingSetEnd": null,
+        "scheduledAt": "2026-09-14T17:00:00.000Z",
+        "order": 1,
+        "tournament": "Winter Classic",
+        "court": "Court 3",
+        "startedAt": "2026-09-14T01:00:00.000Z",
+        "endedAt": null
+      },
+      {
+        "id": "fixture-next",
+        "createdAt": "2026-09-14T01:05:00.000Z",
+        "revision": 0,
+        "teams": {
+          "home": {
+            "name": "Spikers",
+            "shortName": "SPK",
+            "color": "#112233"
+          },
+          "away": {
+            "name": "Blockers",
+            "shortName": "BLK",
+            "color": "#778899"
+          }
+        },
+        "rules": {
+          "bestOf": 3,
+          "pointsToWin": 25,
+          "decidingPointsToWin": 15,
+          "winBy": 2,
+          "pointCap": null
+        },
+        "score": {
+          "home": 0,
+          "away": 0,
+          "set": 1,
+          "homeSets": 0,
+          "awaySets": 0
+        },
+        "completedSets": [],
+        "status": "upcoming",
+        "endReason": null,
+        "canUndo": false,
+        "scorer": {
+          "deviceId": "fixture-phone",
+          "epoch": 0
+        },
+        "scorebugStyle": "bar",
+        "pendingSetEnd": null,
+        "scheduledAt": "2026-09-14T18:00:00.000Z",
+        "order": 2,
+        "tournament": "Winter Classic",
+        "court": "Court 3",
+        "startedAt": null,
+        "endedAt": null
+      }
+    ],
+    "stream": {
+      "id": "5f0c1a8e-2b7d-4c3a-9e1f-6a2b3c4d5e6f",
+      "state": "live",
+      "startedAt": "2026-09-14T16:45:00.000Z",
+      "endsAt": "2026-09-15T06:45:00.000Z",
+      "endingSoon": false,
+      "onAirMatchId": "fixture-game",
+      "nextMatchId": "fixture-next",
+      "showCameraBetweenMatches": false,
+      "camera": {
+        "deviceId": "fixture-camera",
+        "deviceName": "Court cam",
+        "epoch": 2,
+        "lastSeenAt": "2026-09-14T17:05:00.000Z"
+      },
+      "health": {
+        "status": "good",
+        "rung": "1080p",
+        "backlogMs": 120,
+        "updatedAt": "2026-09-14T17:05:00.000Z"
+      },
+      "youtube": {
+        "broadcastId": "fixture-broadcast",
+        "watchUrl": "https://www.youtube.com/watch?v=fixture-broadcast",
+        "channelTitle": "Wildcats Volleyball",
+        "channelThumbnail": null
+      }
+    },
+    "defaultRules": {
+      "bestOf": 3,
+      "pointsToWin": 25,
+      "decidingPointsToWin": 15,
+      "winBy": 2,
+      "pointCap": null
+    },
+    "serverTime": "2026-09-14T17:05:01.000Z"
+  },
+  "workerState": {
+    "streamId": "5f0c1a8e-2b7d-4c3a-9e1f-6a2b3c4d5e6f",
+    "cameraUrl": "rtmps://live.cloudflare.example:443/live/fixture-camera-play",
+    "publishUrl": "rtmps://live.cloudflare.example:443/live/fixture-view-ingest",
+    "scene": {
+      "kind": "match",
+      "revision": 4,
+      "overlay": {
+        "style": "bar",
+        "label": null,
+        "bestOf": 3,
+        "teams": {
+          "home": {
+            "name": "Spikers",
+            "shortName": "SPK",
+            "color": "#112233"
+          },
+          "away": {
+            "name": "Diggers",
+            "shortName": "DIG",
+            "color": "#445566"
+          }
+        },
+        "score": {
+          "home": 3,
+          "away": 1,
+          "set": 1,
+          "homeSets": 0,
+          "awaySets": 0
+        },
+        "completedSets": [],
+        "serving": null
+      }
+    },
+    "serverTime": "2026-09-14T17:05:01.000Z"
+  },
+  "workerStateBetween": {
+    "streamId": "5f0c1a8e-2b7d-4c3a-9e1f-6a2b3c4d5e6f",
+    "cameraUrl": "rtmps://live.cloudflare.example:443/live/fixture-camera-play",
+    "publishUrl": "rtmps://live.cloudflare.example:443/live/fixture-view-ingest",
+    "scene": {
+      "kind": "between",
+      "showCamera": false,
+      "card": {
+        "kind": "next",
+        "title": "Spikers vs Blockers",
+        "scheduledAt": "2026-09-14T18:00:00.000Z",
+        "detail": "Court 3 · Winter Classic"
+      }
+    },
+    "serverTime": "2026-09-14T17:05:01.000Z"
+  },
+  "workerStatus": {
+    "streamId": "5f0c1a8e-2b7d-4c3a-9e1f-6a2b3c4d5e6f",
+    "output": "live",
+    "camera": "connected",
+    "frames": 9000
+  }
+}

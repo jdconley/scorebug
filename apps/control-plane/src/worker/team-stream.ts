@@ -1,17 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  CameraHeartbeat,
+  CameraState,
   StreamState,
   StreamStatsReport,
   TeamCamera,
   TeamStreamView,
   WorkerStatusReport,
+  WorkerTeamState,
 } from '@scorebug/protocol';
 import type { MatchChange, MatchStore } from '../matches-store.js';
 import type { SqlDb } from '../sql.js';
+import { streamHealth } from '../stream-health.js';
 import { Channels } from './channels.js';
 import type { Env } from './env.js';
 import type { MediaAdapters, StreamContainer } from './media-adapters.js';
 import { StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
+import { cameraState, claimCamera, recordHeartbeat } from './team-camera.js';
+import { recordWorkerStatus, workerTeamState } from './team-scene.js';
 import { YouTubeError, type LiveStreamInfo } from './youtube.js';
 
 /**
@@ -56,7 +62,7 @@ type StreamBroadcast = {
 };
 
 /** The team's one stream row. Times are epoch milliseconds. */
-type StreamRow = {
+export type StreamRow = {
   streamId: string | null;
   state: StreamState;
   startedAt: number | null;
@@ -71,9 +77,13 @@ type StreamRow = {
   /** The Stream live output from the view input to the broadcast's YouTube stream. */
   outputUid: string | null;
   container: 'stopped' | 'running';
+  /** The team camera claim; survives the stream starting and ending. */
   camera: TeamCamera | null;
+  /** The camera's latest stats, received at `at`. */
   stats: { report: StreamStatsReport; at: number } | null;
+  /** Dropped packets in the report before `stats`, when it was the same publishing attempt. */
   previousDropped: number | null;
+  /** The container's latest status for this stream, received at `at`. */
   workerStatus: { report: WorkerStatusReport; at: number } | null;
 };
 
@@ -223,7 +233,14 @@ export class TeamStream {
       nextMatchId: this.deps.store.nextMatch(row.onAirMatchId)?.id ?? null,
       showCameraBetweenMatches: row.showCamera,
       camera: row.camera,
-      health: null,
+      health: running
+        ? streamHealth({
+            stats: row.stats,
+            previousDropped: row.previousDropped,
+            worker: row.workerStatus,
+            now: this.now(),
+          })
+        : null,
       youtube: row.broadcast
         ? {
             broadcastId: row.broadcast.id,
@@ -255,6 +272,70 @@ export class TeamStream {
     if (onAir === row.onAirMatchId) return;
     row.onAirMatchId = onAir;
     this.save(row);
+  }
+
+  // ----------------------------------------------------------------- camera
+
+  /** Any member's phone takes over the camera: epoch + 1; the old camera hears `moved`. */
+  async claimCamera(deviceId: string, deviceName: string): Promise<CameraState> {
+    const teamName = await this.teamName();
+    const row = this.update((next) => {
+      next.teamName = teamName;
+      claimCamera(next, deviceId, deviceName, this.now());
+    });
+    console.log('camera_claimed', row.camera!.epoch);
+    return this.cameraState(row, { deviceId, epoch: row.camera!.epoch }, teamName);
+  }
+
+  /** Every 2 s from the camera phone, with its stats while it publishes. */
+  async heartbeat(heartbeat: CameraHeartbeat): Promise<CameraState> {
+    const now = this.now();
+    let current = false;
+    const row = this.update((next) => {
+      current = recordHeartbeat(next, heartbeat, now);
+    });
+    if (current && heartbeat.stats)
+      console.log(
+        JSON.stringify({
+          event: 'stream_stats',
+          teamId: this.deps.team(),
+          streamId: row.streamId,
+          deviceId: heartbeat.deviceId,
+          ...heartbeat.stats,
+        }),
+      );
+    return this.cameraState(row, heartbeat, row.teamName ?? (await this.teamName()));
+  }
+
+  private cameraState(
+    row: StreamRow,
+    phone: { deviceId: string; epoch: number },
+    teamName: string,
+  ): CameraState {
+    return cameraState(row, phone, {
+      store: this.deps.store,
+      teamName,
+      stream: this.view(),
+      now: this.now(),
+    });
+  }
+
+  // -------------------------------------------------------------- container
+
+  /** The container's stream: where to read and push, and what to show. Null unless running. */
+  workerState(): WorkerTeamState | null {
+    return workerTeamState(this.load(), this.deps.store, this.now());
+  }
+
+  /** The container's status. Ignored unless it is this stream's; the first live one goes live. */
+  workerStatus(report: WorkerStatusReport): void {
+    // Off, or another stream's container: nothing to record.
+    if (report.streamId !== this.load().streamId) return;
+    let live = false;
+    this.update((next) => {
+      live = recordWorkerStatus(next, report, this.now());
+    });
+    if (live) console.log('team_stream_live', report.streamId);
   }
 
   // ----------------------------------------------------------------- inputs

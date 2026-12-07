@@ -1,9 +1,9 @@
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ScorebugOverlay } from '@scorebug/protocol';
 import { OverlayFeed } from '../src/scorebug/feed.js';
 import { overlayRegions } from '../src/scorebug/layout.js';
-import { scorebugOverlay, serializeScorebugOverlay } from '../src/scorebug/state.js';
+import { scorebugOverlay, type ScorebugOverlay } from '@scorebug/protocol';
+import { serializeScorebugOverlay } from '../src/scorebug/state.js';
 
 const size = { width: 4, height: 8 };
 const overlay = (home: number) =>

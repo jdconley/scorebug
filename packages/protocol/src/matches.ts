@@ -86,3 +86,8 @@ export type MatchCredential = {
   role: 'score';
   token: string;
 };
+
+/** A match's name everywhere it is shown: `<home> vs <away>`. */
+export function matchTitle(match: { teams: Teams }): string {
+  return `${match.teams.home.name} vs ${match.teams.away.name}`;
+}

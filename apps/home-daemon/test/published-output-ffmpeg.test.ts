@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { startPipeline } from '../src/pipeline.js';
-import { scorebugOverlay, serializeScorebugOverlay } from '../src/scorebug/state.js';
+import { scorebugOverlay } from '@scorebug/protocol';
+import { serializeScorebugOverlay } from '../src/scorebug/state.js';
 
 const ffmpeg = process.env.SCOREBUG_FFMPEG_PATH ?? 'ffmpeg';
 const ffprobe = process.env.SCOREBUG_FFPROBE_PATH ?? 'ffprobe';

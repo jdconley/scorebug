@@ -9,10 +9,11 @@ import { RedeemGuard } from '../rate-limit.js';
 import { inviteRedeemRoutes } from '../routes/invites.js';
 import { matchesRoutes, type MatchAccess } from '../routes/matches.js';
 import { durableObjectSql } from '../sql-durable.js';
+import { cameraRoutes, workerRoutes } from './device-routes.js';
 import type { Env } from './env.js';
 import { mediaAdapters, type StreamContainer } from './media-adapters.js';
 import { routeCodeHash } from './state.js';
-import { CONTAINER_TIMEOUT_MS, TeamStream, TeamStreamError, WORKER_TOKEN } from './team-stream.js';
+import { CONTAINER_TIMEOUT_MS, TeamStream, TeamStreamError } from './team-stream.js';
 
 /** Set only by the Worker, after it checked team membership. Stripped from client requests. */
 export const MEMBER_HEADER = 'x-scorebug-member';
@@ -186,16 +187,13 @@ export class TeamObject extends DurableObject<Env> {
       matchesRoutes(this.store, access, () => this.stream.view()),
     );
     app.route('/v1/stream', streamRoutes(this.stream, access));
+    app.route('/v1/camera', cameraRoutes(this.stream, access));
     app.route('/v1/invites', inviteRedeemRoutes(this.store, new RedeemGuard()));
     app.notFound((c) => c.json({ error: 'not_found' }, 404));
     this.app = app;
 
     this.workerApp = new Hono();
-    this.workerApp.use('*', async (c, next) => {
-      if (c.req.header('authorization') !== `Bearer ${WORKER_TOKEN}`)
-        return c.json({ error: 'unauthorized' }, 401);
-      await next();
-    });
+    this.workerApp.route('/v1/worker', workerRoutes(this.stream));
     this.workerApp.notFound((c) => c.json({ error: 'not_found' }, 404));
   }
 

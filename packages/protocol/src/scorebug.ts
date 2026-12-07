@@ -21,3 +21,31 @@ export type ScorebugOverlay = {
   /** Serving side when the match model knows it; null omits the serve marker. */
   serving: Side | null;
 };
+
+/** The match snapshot fields the scorebug draws. */
+export type ScorebugMatch = {
+  teams: ScorebugOverlay['teams'];
+  score: ScorebugOverlay['score'];
+  rules: { bestOf: MatchRules['bestOf'] };
+  completedSets: ScorebugOverlay['completedSets'];
+  scorebugStyle: ScorebugOverlay['style'];
+};
+
+/** The scorebug for a match. The server builds it; the container draws it. */
+export function scorebugOverlay(match: ScorebugMatch): ScorebugOverlay {
+  return {
+    style: match.scorebugStyle,
+    // The match model has no title/division or serve state yet: leave them blank.
+    label: null,
+    bestOf: match.rules.bestOf,
+    teams: match.teams,
+    score: match.score,
+    completedSets: match.completedSets.map(({ set, home, away, winner }) => ({
+      set,
+      home,
+      away,
+      winner,
+    })),
+    serving: null,
+  };
+}

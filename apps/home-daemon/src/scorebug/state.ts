@@ -26,33 +26,6 @@ export const scorebugOverlaySchema = z.object({
   serving: side.nullable(),
 });
 
-/** The match snapshot fields the worker draws. */
-export type ScorebugMatch = {
-  teams: ScorebugOverlay['teams'];
-  score: ScorebugOverlay['score'];
-  rules: { bestOf: 3 | 5 };
-  completedSets: ScorebugOverlay['completedSets'];
-  scorebugStyle: ScorebugOverlay['style'];
-};
-
-export function scorebugOverlay(match: ScorebugMatch): ScorebugOverlay {
-  return {
-    style: match.scorebugStyle,
-    // The match model has no title/division or serve state yet: leave them blank.
-    label: null,
-    bestOf: match.rules.bestOf,
-    teams: match.teams,
-    score: match.score,
-    completedSets: match.completedSets.map(({ set, home, away, winner }) => ({
-      set,
-      home,
-      away,
-      winner,
-    })),
-    serving: null,
-  };
-}
-
 /** Canonical file contents; the pipeline re-renders only when this text changes. */
 export function serializeScorebugOverlay(overlay: ScorebugOverlay): string {
   return `${JSON.stringify(overlay)}\n`;

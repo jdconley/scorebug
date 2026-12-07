@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  parseScorebugOverlay,
-  scorebugOverlay,
-  serializeScorebugOverlay,
-} from '../src/scorebug/state.js';
+import { scorebugOverlay } from '@scorebug/protocol';
+import { parseScorebugOverlay, serializeScorebugOverlay } from '../src/scorebug/state.js';
 
 const teams = {
   home: { name: 'Home', shortName: 'H', color: '#112233' },
