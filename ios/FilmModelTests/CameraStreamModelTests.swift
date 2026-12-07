@@ -385,6 +385,128 @@ import XCTest
         await eventually { self.publishers.last?.stops == 1 }
     }
 
+    // MARK: Preview frames
+
+    private func goCamera(_ model: CameraStreamModel, _ context: CurrentCapture) async {
+        model.captureChanged(context)
+        await model.claim(access: access, deviceName: "Camera iPhone")
+        await eventually { model.state?.role == .camera }
+    }
+
+    func testPreviewRequestTurnsFramesOnAndOff() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        XCTAssertEqual(context.frames.fps, 2)
+        await server.setPreview(nil)
+        await model.poll()
+        XCTAssertNil(context.frames.fps)
+        await server.setPreview(1)
+        await model.poll()
+        XCTAssertEqual(context.frames.fps, 1)
+    }
+
+    func testAPreviewAnswerBeforeTheCaptureStartsAppliesToIt() async throws {
+        let model = makeModel()
+        await server.setPreview(2)
+        await model.claim(access: access, deviceName: "Camera iPhone")
+        let context = captureContext()
+        model.captureChanged(context)
+        XCTAssertEqual(context.frames.fps, 2)
+    }
+
+    func testMovedTurnsFramesOff() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        await server.takeOver(by: "Bench iPhone")
+        await model.poll()
+        XCTAssertEqual(model.status, .moved("Bench iPhone"))
+        XCTAssertNil(context.frames.fps)
+    }
+
+    func testReleaseTurnsFramesOff() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        model.release()
+        XCTAssertNil(context.frames.fps)
+    }
+
+    func testFramesUploadAsTheCameraWithItsEpoch() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        let jpeg = Data([0xFF, 0xD8, 1])
+        try XCTUnwrap(context.frames.onFrame)(jpeg)
+        await framesUploaded(1)
+        let frames = await server.frames, queries = await server.frameQueries
+        XCTAssertEqual(frames, [jpeg])
+        XCTAssertEqual(queries, [["deviceId": "camera-1", "epoch": "1"]])
+    }
+
+    func testOnlyTheNewestFrameWaitingIsUploaded() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        await server.holdFrameUploads(true)
+        let send = try XCTUnwrap(context.frames.onFrame)
+        send(Data([1]))
+        await framesUploaded(1)
+        send(Data([2])); send(Data([3])); send(Data([4]))
+        await settle()
+        let held = await server.frames
+        XCTAssertEqual(held, [Data([1])], "one upload at a time")
+        await server.holdFrameUploads(false)
+        await framesUploaded(2)
+        await settle()
+        let all = await server.frames
+        XCTAssertEqual(all, [Data([1]), Data([4])])
+    }
+
+    func testAnUploadAnswerChangesTheRateAtOnce() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        await server.setPreview(nil)
+        try XCTUnwrap(context.frames.onFrame)(Data([1]))
+        await eventually { context.frames.fps == nil }
+    }
+
+    func testNotCameraAnswerTurnsFramesOff() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        await server.takeOver(by: "Bench iPhone")
+        try XCTUnwrap(context.frames.onFrame)(Data([1]))
+        await eventually { context.frames.fps == nil }
+        XCTAssertNil(model.message, "frame errors are never shown")
+    }
+
+    func testFramesAreDroppedWhenNoOneIsLooking() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await goCamera(model, context)
+        try XCTUnwrap(context.frames.onFrame)(Data([1]))
+        await settle()
+        let count = await server.frames.count
+        XCTAssertEqual(count, 0)
+    }
+
+    private func framesUploaded(_ count: Int) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await server.frames.count < count, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+        let uploaded = await server.frames.count
+        XCTAssertGreaterThanOrEqual(uploaded, count)
+    }
+
     private func eventually(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition(), ContinuousClock.now < deadline {
@@ -468,6 +590,17 @@ actor CameraTestServer {
     private var offline = false
     private var roleOverride: String?
     private var failingHeartbeats = 0
+    private var previewFPS: Int?
+    private var holdingFrames = false
+    /// Each uploaded frame, in order.
+    var frames: [Data] = []
+    /// The deviceId and epoch of each frame upload.
+    var frameQueries: [[String: String]] = []
+
+    /// What claims and heartbeats (and frame answers) ask for: nil when no one is looking.
+    func setPreview(_ fps: Int?) { previewFPS = fps }
+    /// Frame uploads wait (as if the network were slow) until released.
+    func holdFrameUploads(_ value: Bool) { holdingFrames = value }
 
     func setStreamRunning(_ value: Bool) { streamRunning = value }
     func setOffline(_ value: Bool) { offline = value }
@@ -486,6 +619,9 @@ actor CameraTestServer {
         requestCount += 1
         if offline { throw URLError(.notConnectedToInternet) }
         let path = request.url!.path
+        if path == "/v1/teams/t1/camera/frame", request.httpMethod == "PUT" {
+            return try await respondToFrame(request)
+        }
         let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data("{}".utf8)) as? [String: Any] ?? [:]
         let phone: (deviceId: String, epoch: Int)
         if path == "/v1/teams/t1/camera" {
@@ -511,7 +647,8 @@ actor CameraTestServer {
             health: nil, youtube: nil)
         let state = CameraState(role: isCamera ? .camera : .moved, movedTo: isCamera ? nil : camera?.deviceName,
             epoch: camera?.epoch ?? 0, publishURL: isCamera && streamRunning ? Self.publishURL : nil,
-            onAir: onAir, next: nil, teamName: "Wildcats", stream: stream, serverTime: Date())
+            onAir: onAir, next: nil, teamName: "Wildcats", stream: stream,
+            preview: isCamera ? previewFPS.map(PreviewRequest.init) : nil, serverTime: Date())
         var data = try JSONEncoder().encode(state)
         if let roleOverride {
             var object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
@@ -519,5 +656,20 @@ actor CameraTestServer {
             data = try JSONSerialization.data(withJSONObject: object)
         }
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+
+    private func respondToFrame(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        frameQueries.append(query)
+        frames.append(request.httpBody ?? Data())
+        while holdingFrames { try await Task.sleep(for: .milliseconds(2)) }
+        func answer(_ status: Int, _ json: String) -> (Data, URLResponse) {
+            (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+        guard camera?.deviceId == query["deviceId"], camera?.epoch == Int(query["epoch"] ?? "") else {
+            return answer(409, "{\"error\":\"not_camera\"}")
+        }
+        return answer(200, previewFPS.map { "{\"preview\":{\"fps\":\($0)}}" } ?? "{\"preview\":null}")
     }
 }

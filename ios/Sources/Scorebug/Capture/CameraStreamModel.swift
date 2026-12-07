@@ -46,6 +46,11 @@ import ScorebugStreaming
     private var heartbeating = false
     /// The server refused the last heartbeat (not a network failure): don't publish until it answers.
     private var controlRefused = false
+    /// Frames a second the server last asked for; nil while no one is looking.
+    private var previewRate: Int?
+    /// The newest frame not yet sent, and whether one is on its way.
+    private var pendingFrame: Data?
+    private var uploadingFrame = false
 
     private var onAirID: String?
     private var onAirTitles: [String: String] = [:]
@@ -132,6 +137,7 @@ import ScorebugStreaming
     func release() {
         generation += 1
         claim = nil; wantedClaim = nil; controlRefused = false
+        previewRate = nil; pendingFrame = nil; current?.frames.fps = nil
         try? storage.save(nil)
         cancelReconnect()
         detachPublisher()
@@ -204,6 +210,7 @@ import ScorebugStreaming
         if let match = answer.onAir { fileTitle = match.title }
         onAirID = onAir
         state = answer
+        previewRate = answer.role == .camera ? answer.preview?.fps : nil
         reconcile()
         if onAir != previous { onAirChanged?(previous, onAir) }
     }
@@ -226,6 +233,36 @@ import ScorebugStreaming
         return false
     }
 
+    // MARK: Preview frames
+
+    /// Keeps only the newest frame while one is uploading. Errors are never shown: the preview
+    /// is a courtesy, and the next heartbeat says what the server wants.
+    private func frameReady(_ jpeg: Data) {
+        guard claim != nil, state?.role == .camera, previewRate != nil else { return }
+        pendingFrame = jpeg
+        guard !uploadingFrame else { return }
+        uploadingFrame = true
+        Task { await uploadFrames() }
+    }
+
+    private func uploadFrames() async {
+        defer { uploadingFrame = false }
+        while let jpeg = pendingFrame, let claim {
+            pendingFrame = nil
+            let sent = generation
+            do {
+                let preview = try await client(claim.access).uploadFrame(jpeg, deviceId: claim.access.deviceId,
+                                                                         epoch: claim.epoch, token: claim.access.token)
+                guard sent == generation else { return }
+                previewRate = preview?.fps
+            } catch {
+                guard sent == generation else { return }
+                if case MatchClientError.http(409, "not_camera") = error { previewRate = nil }
+            }
+            reconcile()
+        }
+    }
+
     // MARK: Publishing
 
     /// Where to publish now: this phone is the camera and the stream is starting or live.
@@ -237,6 +274,18 @@ import ScorebugStreaming
     /// Called in the same MainActor turn that FilmModel's camera session starts or stops. A stop
     /// detaches at once; a rollover doesn't call this.
     func captureChanged(_ context: CurrentCapture?) {
+        if context?.frames !== current?.frames {
+            current?.frames.fps = nil; current?.frames.onFrame = nil
+            pendingFrame = nil
+            if let frames = context?.frames {
+                frames.onFrame = { [weak self, weak frames] jpeg in
+                    Task { @MainActor in
+                        guard let self, let frames, self.current?.frames === frames else { return }
+                        self.frameReady(jpeg)
+                    }
+                }
+            }
+        }
         if context?.id != current?.id || context?.tap !== current?.tap {
             cancelReconnect()
             detachPublisher()
@@ -250,6 +299,9 @@ import ScorebugStreaming
 
     /// Publishes exactly when it should: attaches, detaches or moves to a new publish URL.
     private func reconcile() {
+        // Frames are taken only for a camera that the server is answering and that someone is watching.
+        let wanted = claim != nil && !controlRefused && state?.role == .camera ? previewRate : nil
+        if current?.frames.fps != wanted { current?.frames.fps = wanted }
         guard let url = publishURL, let context = current else {
             cancelReconnect()
             detachPublisher()

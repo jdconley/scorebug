@@ -10,8 +10,9 @@ import Foundation
 /// Releasing this owner cancels and schedules source teardown.
 public final class CaptureRecording: Sendable {
     private let core: CaptureRecordingCore
-    public init(source: any CaptureSource, session: RecordingSession, publishingTap: PublishingTap? = nil) {
-        core = CaptureRecordingCore(source: source, session: session, publishingTap: publishingTap)
+    public init(source: any CaptureSource, session: RecordingSession, publishingTap: PublishingTap? = nil,
+                frameTap: PreviewFrameTap? = nil) {
+        core = CaptureRecordingCore(source: source, session: session, publishingTap: publishingTap, frameTap: frameTap)
     }
     deinit { core.cancel() }
     public var snapshot: RecordingSessionSnapshot { core.session.snapshot }
@@ -32,9 +33,9 @@ private final class CaptureRecordingCore: @unchecked Sendable {
     private var starting = false
     private var stopRequested = false
 
-    init(source: any CaptureSource, session: RecordingSession, publishingTap: PublishingTap?) {
+    init(source: any CaptureSource, session: RecordingSession, publishingTap: PublishingTap?, frameTap: PreviewFrameTap?) {
         self.source = source; self.session = session
-        ingress = CaptureIngress(session: session, publishingTap: publishingTap)
+        ingress = CaptureIngress(session: session, publishingTap: publishingTap, frameTap: frameTap)
     }
 
     func start() async throws {
@@ -124,10 +125,11 @@ private final class CaptureIngress: @unchecked Sendable {
     private let lock = NSLock()
     private let session: RecordingSession
     private let publishingTap: PublishingTap?
+    private let frameTap: PreviewFrameTap?
     private var acceptsSamples = false
     private var closed = false
-    init(session: RecordingSession, publishingTap: PublishingTap?) {
-        self.session = session; self.publishingTap = publishingTap
+    init(session: RecordingSession, publishingTap: PublishingTap?, frameTap: PreviewFrameTap?) {
+        self.session = session; self.publishingTap = publishingTap; self.frameTap = frameTap
     }
     func detachPublishing() { publishingTap?.close() }
     func open() { lock.withLock { if !closed { acceptsSamples = true } } }
@@ -142,6 +144,8 @@ private final class CaptureIngress: @unchecked Sendable {
             let attachment = publishingTap?.beginCapture(sample)
             guard session.offer(sample) else { return session.snapshot.failure != nil }
             attachment?.offer(sample)
+            // Preview frames never cost the recording: the tap only hands the pixels to its own queue.
+            frameTap?.offer(sample)
             return false
         }
     }
