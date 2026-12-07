@@ -1,0 +1,303 @@
+import Foundation
+import ScorebugCore
+import XCTest
+
+@MainActor final class MatchDayModelTests: XCTestCase {
+    private var server: FakeScorebugServer!
+    private let owner = TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "d1")
+    private let member = TeamAccess(endpoint: "https://scorebug.live", token: "mom-session", teamId: "t1", deviceId: "d2")
+    private let team = Team(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB")
+
+    override func setUp() async throws {
+        server = FakeScorebugServer()
+        await server.signedIn("jd@example.com", token: "session", team: "t1", role: .owner)
+        await server.signedIn("mom@example.com", token: "mom-session", team: "t1", role: .member)
+    }
+
+    private func factory() -> AppModel.ClientFactory {
+        let server = server!
+        return { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) }
+    }
+
+    private func makeDay(_ source: MatchDayModel.Source? = nil, ids: [String] = ["n1", "n2", "n3"]) -> MatchDayModel {
+        var ids = ids
+        return MatchDayModel(source: source ?? .team(owner, teamName: "Cascade 14 Black", role: .owner),
+                             clientFactory: factory(), pendingStore: { MemoryPendingCommandStore() },
+                             newID: { ids.removeFirst() })
+    }
+
+    private func makeMemberDay() -> MatchDayModel { makeDay(.team(member, teamName: "Cascade 14 Black", role: .member)) }
+
+    /// Waits until the board has sent everything it queued.
+    private func settle(_ board: ScoreboardModel?) async {
+        guard let board else { return }
+        for _ in 0..<50 { await Task.yield() }
+        let deadline = Date().addingTimeInterval(10)
+        while !board.isIdle, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        await board.drain()
+    }
+
+    // MARK: Selection
+
+    func testSelectsOnAirElseNext() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, teams: ("Eagles", "Hawks"), order: 1), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, teams: ("Eagles", "Owls"),
+                                           scheduledAt: Date().addingTimeInterval(3600), order: 2), team: "t1")
+        let day = makeDay()
+        await day.refresh()
+        XCTAssertEqual(day.matches.map(\.id), ["m2", "m1"])
+        XCTAssertNil(day.onAir)
+        XCTAssertEqual(day.next?.id, "m2", "a timed match comes before an untimed one")
+        XCTAssertNil(day.selectedID)
+        XCTAssertEqual(day.selected?.id, "m2", "nothing on air: the next match")
+        XCTAssertNil(day.board, "an upcoming match has nothing to score yet")
+
+        await server.startMatch("m1")
+        await day.refresh()
+        XCTAssertEqual(day.onAir?.id, "m1")
+        XCTAssertEqual(day.selected?.id, "m1", "the on-air match is preselected")
+        let board = try XCTUnwrap(day.board)
+        XCTAssertEqual(board.snapshot?.id, "m1")
+        XCTAssertTrue(board.scoringElsewhere, "another phone started it; this one takes over only when asked")
+
+        day.select("m2")
+        XCTAssertEqual(day.selected?.id, "m2")
+        await day.refresh()
+        XCTAssertNil(day.board)
+        day.select(nil)
+        await day.refresh()
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertEqual(day.board?.snapshot?.id, "m1")
+    }
+
+    // MARK: Starting
+
+    func testStartingAnUpcomingMatchJoinsAndStartsIt() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, scorer: "creator", teams: ("Eagles", "Hawks")), team: "t1")
+        let day = makeDay()
+        await day.refresh()
+        await day.startMatch()
+        XCTAssertNil(day.problem)
+        let board = try XCTUnwrap(day.board)
+        XCTAssertEqual(board.snapshot?.status, .active)
+        XCTAssertTrue(board.canScore, "starting it takes the seat")
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertEqual(day.selected?.status, .active)
+        XCTAssertEqual(day.onAir?.id, "m1")
+        let requests = await server.requests.map { "\($0.method) \($0.path)" }
+        XCTAssertTrue(requests.contains("POST /v1/teams/t1/matches/m1/join"))
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations, ["start_match"])
+
+        // New match now: created started, it takes the air, and the one still going is a nudge.
+        var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: day.defaultRules)
+        draft.team2.setName("Owls")
+        let started = await day.newMatchNow(draft)
+        XCTAssertTrue(started)
+        XCTAssertEqual(day.onAir?.id, "n1")
+        XCTAssertEqual(day.board?.snapshot?.id, "n1")
+        XCTAssertTrue(day.board?.canScore == true)
+        XCTAssertEqual(day.problem, "Eagles vs Hawks is still going. End it?")
+        let body = await server.creationBodies.last
+        XCTAssertEqual(body?["start"] as? Bool, true)
+
+        await day.endMatch("m1")
+        let ended = await server.snapshot("m1")
+        XCTAssertEqual(ended?.status, .ended)
+        XCTAssertNil(day.problem)
+        XCTAssertEqual(day.onAir?.id, "n1", "ending the other match leaves this one on air")
+    }
+
+    func testStartingWithAnotherMatchGoingNudges() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", teams: ("Eagles", "Hawks")), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, teams: ("Eagles", "Owls"), order: 1), team: "t1")
+        let day = makeDay()
+        await day.refresh()
+        day.select("m2")
+        await day.startMatch()
+        XCTAssertEqual(day.problem, "Eagles vs Hawks is still going. End it?")
+        XCTAssertEqual(day.selected?.status, .active, "starting it anyway is allowed")
+        XCTAssertEqual(day.onAir?.id, "m2")
+    }
+
+    // MARK: Schedule
+
+    func testScheduledMatchUsesTheDefaultFormat() async throws {
+        await server.set(defaultRules: MatchFormat.bestOf5.rules, team: "t1")
+        let day = makeDay(ids: ["m9"])
+        await day.refresh()
+        XCTAssertEqual(day.defaultRules, MatchFormat.bestOf5.rules)
+        var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: day.defaultRules)
+        XCTAssertEqual(draft.team1.name, "Cascade 14 Black", "Team 1 is this team")
+        XCTAssertEqual(draft.team1.color, "#2563eb")
+        XCTAssertEqual(draft.format, .bestOf5)
+        draft.team2.setName("Summit 14 Red")
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let saved = await day.save(draft, scheduledAt: at, court: " Court 3 ", tournament: "Spring Classic", editing: nil)
+        XCTAssertTrue(saved, String(describing: day.problem))
+        let bodies = await server.creationBodies
+        let body = try XCTUnwrap(bodies.last)
+        XCTAssertEqual((body["rules"] as? [String: Any])?["bestOf"] as? Int, 5)
+        XCTAssertEqual(body["start"] as? Bool, false)
+        XCTAssertEqual(body["court"] as? String, "Court 3")
+        XCTAssertEqual(body["tournament"] as? String, "Spring Classic")
+        XCTAssertEqual(day.matches.map(\.id), ["m9"])
+        XCTAssertEqual(day.matches.first?.status, .upcoming)
+        XCTAssertEqual(day.matches.first?.scheduledAt, at)
+        XCTAssertNil(day.board, "scheduling never starts it")
+
+        draft.format = .bestOf3
+        let edited = await day.save(draft, scheduledAt: nil, court: nil, tournament: nil, editing: "m9")
+        XCTAssertTrue(edited)
+        let patch = await server.requests.last { $0.method == "PATCH" }
+        XCTAssertEqual(patch?.path, "/v1/teams/t1/matches/m9")
+        XCTAssertEqual(day.matches.first?.rules.bestOf, 3)
+        XCTAssertNil(day.matches.first?.court)
+
+        // The last draft's opponent is kept, but another team's Team 1 never becomes this team's.
+        var other = NewMatchDraft()
+        other.team1.setName("Summit 14 Red")
+        other.team2.setName("Cascade 14 Black")
+        let next = NewMatchDraft.next(for: team, last: other, defaultRules: nil)
+        XCTAssertEqual(next.team1.name, "Cascade 14 Black")
+        XCTAssertEqual(next.team2.name, "", "the old Team 1 isn't this team's opponent")
+        XCTAssertEqual(NewMatchDraft.next(for: team, last: draft, defaultRules: nil).team2.name, "Summit 14 Red")
+    }
+
+    func testOnlyUpcomingMatchesCanBeEditedOrDeleted() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", teams: ("Eagles", "Hawks")), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, order: 1), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m3", status: .upcoming, order: 2), team: "t1")
+        let day = makeDay()
+        await day.refresh()
+
+        await day.delete("m1")
+        XCTAssertEqual(day.problem, "This match has started.")
+        XCTAssertTrue(day.matches.contains { $0.id == "m1" })
+        var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: nil)
+        draft.team2.setName("Hawks")
+        let edited = await day.save(draft, scheduledAt: nil, court: nil, tournament: nil, editing: "m1")
+        XCTAssertFalse(edited)
+        XCTAssertEqual(day.problem, "This match has started.")
+
+        await day.move(["m3", "m2"])
+        XCTAssertNil(day.problem)
+        XCTAssertEqual(day.matches.map(\.id), ["m1", "m3", "m2"])
+
+        day.select("m2")
+        await day.delete("m2")
+        XCTAssertNil(day.problem)
+        XCTAssertEqual(day.matches.map(\.id), ["m1", "m3"])
+        XCTAssertNil(day.selectedID, "a deleted match is no longer selected")
+    }
+
+    // MARK: Stream
+
+    func testStreamControlsFollowRole() async throws {
+        let mom = makeMemberDay()
+        await mom.refresh()
+        XCTAssertEqual(mom.stream?.state, .off)
+        XCTAssertFalse(mom.canEndStream)
+        await mom.startStream()
+        XCTAssertNil(mom.problem)
+        XCTAssertEqual(mom.stream?.state, .live, "any member can start the stream")
+        XCTAssertFalse(mom.canEndStream, "only owners end it")
+        await mom.endStream()
+        let ends = await server.requests.filter { $0.path.hasSuffix("/stream/end") }
+        XCTAssertTrue(ends.isEmpty)
+
+        let day = makeDay()
+        await day.refresh()
+        XCTAssertTrue(day.canEndStream)
+        let cap = try XCTUnwrap(day.stream?.endsAt)
+        await day.extendStream()
+        XCTAssertGreaterThan(try XCTUnwrap(day.stream?.endsAt), cap)
+        await day.setShowCamera(true)
+        XCTAssertEqual(day.stream?.showCameraBetweenMatches, true)
+        await day.endStream()
+        XCTAssertNil(day.problem)
+        XCTAssertEqual(day.stream?.state, .off)
+        XCTAssertFalse(day.canEndStream)
+    }
+
+    func testRefusalCopy() async {
+        let day = makeDay(), mom = makeMemberDay()
+        let cases: [(String, Bool, String)] = [
+            ("busy", true, "Scorebug is busy. Try again in a minute."),
+            ("youtube_needs_reconnect", true, "YouTube needs reconnecting."),
+            ("youtube_needs_reconnect", false, "Ask your team owner to reconnect YouTube."),
+            ("youtube_live_disabled", false, "This YouTube channel can't stream yet."),
+            ("youtube_unavailable", true, "Couldn't start the stream. Try again."),
+            ("stream_unavailable", false, "Couldn't start the stream. Try again."),
+            ("container_unavailable", true, "Couldn't start the stream. Try again."),
+        ]
+        for (code, isOwner, message) in cases {
+            await server.set(refuseStreamStart: code)
+            let model = isOwner ? day : mom
+            await model.startStream()
+            XCTAssertEqual(model.problem, message, code)
+            XCTAssertNotEqual(model.stream?.state, .live, code)
+        }
+        await server.setStream("t1") { $0.state = .live }
+        await day.startStream()
+        XCTAssertNil(day.problem, "already live is not a problem")
+        XCTAssertEqual(day.stream?.state, .live)
+    }
+
+    // MARK: Guest
+
+    func testGuestSourceShowsOneMatchAndTheStream() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", scorer: "filming-phone"), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, order: 1), team: "t1")
+        await server.setStream("t1") {
+            $0.state = .live; $0.onAir = "m1"
+            $0.health = StreamHealth(status: .poor, rung: .p540, backlogMs: 1800, updatedAt: Date())
+        }
+        let credential = await server.issueCredential(gameId: "m1", deviceId: "guest-phone", role: .score)
+        let session = MatchSession(endpoint: "https://scorebug.live", credential: credential, layout: CourtLayout(), startedAt: Date())
+        let day = makeDay(.guest(session))
+        await day.refresh()
+        XCTAssertEqual(day.matches.map(\.id), ["m1"])
+        XCTAssertEqual(day.stream?.state, .live)
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertEqual(day.onAir?.id, "m1")
+        XCTAssertFalse(day.canEndStream)
+        let board = try XCTUnwrap(day.board)
+        await settle(board)
+        XCTAssertTrue(board.ownsScoring, "a phone that just joined with a code takes over once")
+
+        // The Watch mirrors the board, with the stream's live state and health.
+        let watch = try XCTUnwrap(board.watchState)
+        XCTAssertTrue(watch.isLive)
+        XCTAssertEqual(watch.streamHealth, .poor)
+        await server.setStream("t1") { $0.health = StreamHealth(status: .good, rung: .p1080, backlogMs: 100, updatedAt: Date()) }
+        await day.refresh()
+        XCTAssertEqual(board.watchState?.streamHealth, .good)
+
+        let paths = await server.requests.map(\.path)
+        XCTAssertFalse(paths.contains { $0.hasPrefix("/v1/teams/") }, "a match code reads only its own match")
+    }
+
+    // MARK: Routes
+
+    func testRouteRestoresAfterRelaunch() async throws {
+        let store = MemorySecureStore()
+        let defaults = UserDefaults(suiteName: "scorebug.tests.\(UUID().uuidString)")!
+        let app = makeTestApp(server: server, store: store, defaults: defaults)
+        await app.signInWithGoogle()
+        let access = try XCTUnwrap(app.access(teamId: "t1"))
+        app.begin(.scorer(access))
+        XCTAssertEqual(app.route, .scorer(access))
+        XCTAssertFalse(app.routeWasRestored)
+
+        let relaunched = makeTestApp(server: server, store: store, defaults: defaults)
+        XCTAssertEqual(relaunched.route, .scorer(access))
+        XCTAssertTrue(relaunched.routeWasRestored)
+        relaunched.begin(.camera(access))
+        XCTAssertEqual(makeTestApp(server: server, store: store, defaults: defaults).route, .camera(access))
+
+        relaunched.finish()
+        XCTAssertEqual(relaunched.route, .home)
+        XCTAssertEqual(makeTestApp(server: server, store: store, defaults: defaults).route, .home)
+    }
+}

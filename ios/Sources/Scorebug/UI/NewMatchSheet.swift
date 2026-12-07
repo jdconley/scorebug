@@ -1,36 +1,36 @@
 import ScorebugCore
 import SwiftUI
 
-/// Everything for a match on one sheet. Filming starts from the camera it opens.
+/// A new match for one team: start it now on this phone, or add it to the schedule.
+///
+/// Interim layout until the schedule screen is redesigned.
 struct NewMatchSheet: View {
     @ObservedObject var app: AppModel
-    @StateObject private var model: NewMatchModel
-    @State private var recordOnlyChoice = false
+    let membership: TeamMembership
+    let access: TeamAccess
+    @StateObject private var day: MatchDayModel
+    @State private var draft: NewMatchDraft
+    @State private var touched = false
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, model: NewMatchModel) {
+    init(app: AppModel, membership: TeamMembership, access: TeamAccess) {
         self.app = app
-        _model = StateObject(wrappedValue: model)
+        self.membership = membership
+        self.access = access
+        _day = StateObject(wrappedValue: MatchDayModel(source: .team(access, teamName: membership.name, role: membership.role)))
+        _draft = State(initialValue: .next(for: membership.team, last: app.preferences.lastDraft, defaultRules: nil))
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    TeamEditor(slot: .team1, team: $model.draft.team1)
-                    TeamEditor(slot: .team2, team: $model.draft.team2)
+                    TeamEditor(slot: .team1, team: $draft.team1)
+                    TeamEditor(slot: .team2, team: $draft.team2)
                     formatPicker
                     stylePicker
-                    settingsGroup
-                    if let error = model.error {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(error).font(.callout).foregroundStyle(Theme.warn).accessibilityIdentifier("newMatch.error")
-                            if model.otherMatchOpen {
-                                Button("Close the other match") { Task { await model.closeOtherMatch() } }
-                                    .buttonStyle(BigButtonStyle(kind: .surface, height: 48))
-                                    .disabled(model.busy)
-                            }
-                        }
+                    if let error = day.problem {
+                        Text(error).font(.callout).foregroundStyle(Theme.warn).accessibilityIdentifier("newMatch.error")
                     }
                     actions
                 }
@@ -39,7 +39,7 @@ struct NewMatchSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color(hex: "#111418").ignoresSafeArea())
-            .navigationTitle("New match · \(model.team.shortName)")
+            .navigationTitle("New match · \(membership.shortName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -48,16 +48,18 @@ struct NewMatchSheet: View {
             }
         }
         .task {
-            await model.loadChannel()
-            if model.goLiveBlocked != nil { recordOnlyChoice = true }
+            // The team's latest format, once the schedule says what it is.
+            await day.refresh()
+            if !touched { draft = .next(for: membership.team, last: app.preferences.lastDraft, defaultRules: day.defaultRules) }
         }
-        .interactiveDismissDisabled(model.busy)
+        .onChange(of: draft) { _, _ in touched = true }
+        .interactiveDismissDisabled(day.busy)
     }
 
     private var formatPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Format")
-            SegmentedChoice(options: MatchFormat.allCases, selection: $model.draft.format) { $0.label }
+            SegmentedChoice(options: MatchFormat.allCases, selection: $draft.format) { $0.label }
         }
     }
 
@@ -66,75 +68,60 @@ struct NewMatchSheet: View {
             SectionLabel("Scorebug on the stream")
             HStack(spacing: 10) {
                 ForEach(ScorebugStyle.allCases, id: \.self) { style in
-                    Button { model.draft.style = style } label: {
+                    Button { draft.style = style } label: {
                         VStack(spacing: 8) {
-                            ScorebugPreview(style: style, team1: model.draft.team1.color, team2: model.draft.team2.color)
+                            ScorebugPreview(style: style, team1: draft.team1.color, team2: draft.team2.color)
                                 .frame(height: 54)
                             Text(style.label).font(.footnote.weight(.semibold))
-                                .foregroundStyle(model.draft.style == style ? Theme.text : Theme.secondary)
+                                .foregroundStyle(draft.style == style ? Theme.text : Theme.secondary)
                         }
                         .padding(8)
                         .frame(maxWidth: .infinity)
                         .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(model.draft.style == style ? Theme.text : .clear, lineWidth: 2))
+                            .stroke(draft.style == style ? Theme.text : .clear, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(style.label)
-                    .accessibilityAddTraits(model.draft.style == style ? .isSelected : [])
+                    .accessibilityAddTraits(draft.style == style ? .isSelected : [])
                 }
             }
         }
-    }
-
-    private var settingsGroup: some View {
-        VStack(spacing: 0) {
-            Menu {
-                Button { recordOnlyChoice = false } label: { Text(model.streamLabel) }
-                    .disabled(model.goLiveBlocked != nil)
-                Button { recordOnlyChoice = true } label: { Text("Record only") }
-            } label: {
-                HStack {
-                    Text("Stream to").foregroundStyle(Theme.text)
-                    Spacer()
-                    if !recordOnlyChoice, let channel = model.channel { ChannelThumbnail(url: channel.channelThumbnail, size: 22) }
-                    Text(recordOnlyChoice ? "Record only" : model.streamLabel).foregroundStyle(Theme.muted).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(Theme.secondary)
-                }
-                .padding(.horizontal, 14).frame(minHeight: 52)
-                .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("newMatch.streamTo")
-        }
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var actions: some View {
         VStack(spacing: 14) {
-            if let blocked = model.goLiveBlocked {
-                Label(blocked, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.warn)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("newMatch.goLiveBlocked")
-            }
-            Button { start() } label: {
-                if model.busy { ProgressView().tint(Theme.ground) } else { Label("Open camera", systemImage: "video.fill") }
+            Button { startNow() } label: {
+                if day.busy { ProgressView().tint(Theme.ground) } else { Label("Start now", systemImage: "play.fill") }
             }
             .buttonStyle(BigButtonStyle())
-            .disabled(!model.canStart)
+            .disabled(!draft.isValid || day.busy)
             .accessibilityIdentifier("newMatch.start")
-            if !model.draft.isValid, let issue = model.issues.first {
+            Button { addToSchedule() } label: { Text("Add to schedule") }
+                .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
+                .disabled(!draft.isValid || day.busy)
+                .accessibilityIdentifier("newMatch.schedule")
+            if !draft.isValid, let issue = draft.issues.first {
                 Text(issue.message).font(.footnote).foregroundStyle(Theme.secondary)
             }
         }
         .padding(.top, 6)
     }
 
-    private func start() {
+    private func startNow() {
         Task {
-            guard let session = await model.start(recordOnly: recordOnlyChoice) else { return }
+            guard await day.newMatchNow(draft) else { return }
+            app.preferences.lastDraft = draft
             dismiss()
-            app.begin(session)
+            app.begin(.scorer(access))
+        }
+    }
+
+    private func addToSchedule() {
+        Task {
+            guard await day.save(draft, scheduledAt: nil, court: nil, tournament: nil, editing: nil) else { return }
+            app.preferences.lastDraft = draft
+            dismiss()
         }
     }
 }

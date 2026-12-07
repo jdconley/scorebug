@@ -1,9 +1,6 @@
 import Combine
 import Foundation
 import ScorebugCore
-#if os(iOS)
-import UIKit
-#endif
 
 /// App-wide state: the account and its teams, which screen is showing, and the
 /// `scorebug.live/invite/…` and `/join/…` links.
@@ -17,8 +14,12 @@ import UIKit
         /// No team yet: create one, join one, or sign in to an account that has them.
         case welcome
         case home
-        case filming(MatchSession)
-        case scoring(MatchSession)
+        /// Scoring the team's matches, one after another.
+        case scorer(TeamAccess)
+        /// This phone is the team's camera.
+        case camera(TeamAccess)
+        /// Scoring one match joined with a match code (no account needed).
+        case guest(MatchSession)
     }
 
     /// A link waiting for the person to confirm, so a stray link can't join anything on its own.
@@ -38,6 +39,9 @@ import UIKit
     @Published private(set) var account: Account?
     @Published private(set) var me: Me?
     @Published private(set) var route: Route = .welcome
+    /// The route came back from storage at launch (not opened by a tap), so the camera resumes
+    /// its claim rather than taking the camera back.
+    private(set) var routeWasRestored = false
     @Published var pendingLink: PendingLink?
     /// A first team just made on Welcome: Home opens its page once.
     var teamToOpen: String?
@@ -75,8 +79,9 @@ import UIKit
         if let saved = try? store.value(String.self, for: StoreKey.deviceId) { deviceId = saved }
         else { deviceId = newID(); try? store.setValue(deviceId, for: StoreKey.deviceId) }
         account = try? store.value(Account.self, for: StoreKey.account)
-        if let session = try? store.value(MatchSession.self, for: StoreKey.session) {
-            route = session.kind == .filming ? .filming(session) : .scoring(session)
+        if let saved = try? store.value(SavedRoute.self, for: StoreKey.route), let restored = restore(saved) {
+            route = restored
+            routeWasRestored = true
         } else {
             route = restingRoute
         }
@@ -91,7 +96,15 @@ import UIKit
     }
 
     private func settleRoute() {
-        if activeSession == nil { route = restingRoute }
+        if !inMatchDay { route = restingRoute }
+    }
+
+    private func restore(_ saved: SavedRoute) -> Route? {
+        switch saved {
+        case .scorer(let teamId): access(teamId: teamId).map(Route.scorer)
+        case .camera(let teamId): access(teamId: teamId).map(Route.camera)
+        case .guest(let session): .guest(session)
+        }
     }
 
     var client: MatchHTTPClient { clientFactory(server) }
@@ -104,10 +117,11 @@ import UIKit
         return TeamAccess(endpoint: server.url.absoluteString, token: account.token, teamId: teamId, deviceId: deviceId)
     }
 
-    var activeSession: MatchSession? {
+    /// On the scorer, camera or match-code screen.
+    var inMatchDay: Bool {
         switch route {
-        case .filming(let session), .scoring(let session): session
-        default: nil
+        case .scorer, .camera, .guest: true
+        case .welcome, .home: false
         }
     }
 
@@ -235,7 +249,7 @@ import UIKit
     /// Revokes the session token (best effort) and starts over with a fresh device account.
     /// Recordings stay.
     func signOut() async {
-        guard activeSession == nil, canSignOut, let account else { return }
+        guard !inMatchDay, canSignOut, let account else { return }
         try? await client.deleteSession(token: account.token)
         forgetAccount()
         await ensureAccount()
@@ -244,7 +258,7 @@ import UIKit
     /// Deletes the account on the server, then starts over like sign-out. Recordings stay.
     /// False (with `error` set) when the server didn't confirm; the account is kept.
     func deleteAccount() async -> Bool {
-        guard activeSession == nil, let account, !busy else { return false }
+        guard !inMatchDay, let account, !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
         do {
@@ -353,7 +367,7 @@ import UIKit
             }
             endpoint = custom
         }
-        guard activeSession == nil else { return false }
+        guard !inMatchDay else { return false }
         if endpoint.canonicalAddress != server.canonicalAddress { forgetAccount() }
         preferences.serverOverride = trimmed.isEmpty ? nil : endpoint.url.absoluteString
         server = endpoint
@@ -431,13 +445,12 @@ import UIKit
         guard !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
-        await closing?.value
         do {
             let redeemed = try await client.redeemInvite(code: code, deviceId: deviceId)
             guard redeemed.credential.role == .score, redeemed.credential.deviceId == deviceId,
                   redeemed.snapshot.id == redeemed.credential.gameId else { throw MatchClientError.invalidResponse }
-            begin(MatchSession(kind: .scoring, endpoint: server.url.absoluteString, credential: redeemed.credential,
-                               recordOnly: true, layout: CourtLayout(), startedAt: Date()))
+            begin(.guest(MatchSession(endpoint: server.url.absoluteString, credential: redeemed.credential,
+                                      layout: CourtLayout(), startedAt: Date())))
             return true
         } catch MatchClientError.unauthorized {
             error = FriendlyError.message(code: "invite_invalid", status: 401)
@@ -448,44 +461,38 @@ import UIKit
         }
     }
 
-    // MARK: Sessions
+    // MARK: Routes
 
-    func begin(_ session: MatchSession) {
-        do { try store.setValue(session, for: StoreKey.session) }
-        catch { self.error = FriendlyError.message(error) }
-        route = session.kind == .filming ? .filming(session) : .scoring(session)
-    }
-
-    func saveLayout(_ layout: CourtLayout) {
-        guard var session = activeSession, session.layout != layout else { return }
-        session.layout = layout
-        try? store.setValue(session, for: StoreKey.session)
-        route = session.kind == .filming ? .filming(session) : .scoring(session)
-    }
-
-    /// The last match closing on the server after its screen has gone. Opening or creating a
-    /// match waits for it, so one match never inherits another's stream or unsent changes.
-    private(set) var closing: Task<Void, Never>?
-
-    func close(_ work: Task<Void, Never>) {
-        let previous = closing
-        closing = Task {
-            #if os(iOS)
-            let background = UIApplication.shared.beginBackgroundTask(withName: "Close match")
-            defer { UIApplication.shared.endBackgroundTask(background) }
-            #endif
-            await previous?.value
-            await work.value
+    /// Opens the scorer, camera or match-code screen (kept for a relaunch), or Home.
+    func begin(_ route: Route) {
+        let saved: SavedRoute?
+        switch route {
+        case .scorer(let access): saved = .scorer(teamId: access.teamId)
+        case .camera(let access): saved = .camera(teamId: access.teamId)
+        case .guest(let session): saved = .guest(session)
+        case .welcome, .home: saved = nil
         }
+        do { try store.setValue(saved, for: StoreKey.route) }
+        catch { self.error = FriendlyError.message(error) }
+        routeWasRestored = false
+        self.route = route
     }
 
-    /// Leaves the match screen. A finished match becomes the Home card; one left open stays
-    /// with its team.
-    func finish(lastSnapshot: MatchSnapshot?, leftOpen: Bool = false) {
-        if let lastSnapshot, !leftOpen, activeSession?.kind == .filming || lastSnapshot.status == .ended {
+    /// A match-code scorer's court sides, kept with its route.
+    func saveLayout(_ layout: CourtLayout) {
+        guard case .guest(var session) = route, session.layout != layout else { return }
+        session.layout = layout
+        try? store.setValue(SavedRoute.guest(session), for: StoreKey.route)
+        route = .guest(session)
+    }
+
+    /// Back to Home (or Welcome). A match-code scorer's finished match becomes the Home card.
+    func finish(lastSnapshot: MatchSnapshot? = nil) {
+        if let lastSnapshot, lastSnapshot.status == .ended {
             preferences.lastMatch = MatchRecap(snapshot: lastSnapshot, date: Date())
         }
-        try? store.setValue(MatchSession?.none, for: StoreKey.session)
+        try? store.setValue(SavedRoute?.none, for: StoreKey.route)
+        routeWasRestored = false
         route = restingRoute
     }
 }

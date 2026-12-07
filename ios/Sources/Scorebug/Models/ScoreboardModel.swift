@@ -3,7 +3,7 @@ import Foundation
 import ScorebugCore
 
 /// Live scoring for one match: tap a court half to score, undo, swap sides, and
-/// the set-point → "Teams switching sides?" flow. Used by the filming screen,
+/// the set-point → "Teams switching sides?" flow. Used by the camera screen,
 /// the scorer screen and (through the phone) the Watch.
 ///
 /// Every change goes through `MatchCommandCoordinator`, the durable one-command
@@ -51,6 +51,7 @@ import ScorebugCore
     // MARK: What the screens show
 
     var ownsScoring: Bool { snapshot.map { $0.scorer.deviceId == session.credential.deviceId } ?? false }
+    var isUpcoming: Bool { snapshot?.status == .upcoming }
     var isActive: Bool { snapshot?.status == .active }
     var isEnded: Bool { snapshot?.status == .ended }
     var canScore: Bool { isActive && ownsScoring }
@@ -122,6 +123,13 @@ import ScorebugCore
     func takeOver() {
         guard scoringElsewhere else { return }
         enqueue(.takeOver)
+    }
+
+    /// Starts an upcoming match from this phone: it takes the seat, and the match goes on air.
+    func startMatch() async {
+        guard snapshot == nil || isUpcoming else { return }
+        queue.append(.startMatch)
+        await drain()
     }
 
     func swapSides() {
@@ -225,7 +233,7 @@ import ScorebugCore
                 }
                 apply(state)
                 if let outcome = state.outcome, !outcome.accepted {
-                    // Going live moves the match's revision without touching the score. The server
+                    // Another change (like the scorebug style) moves the revision without touching the score. The server
                     // refused this change outright, so sending it again can't count twice.
                     if outcome.error == "revision_conflict", resends < 3, let before, let now = snapshot,
                        now.score == before.score, now.completedSets == before.completedSets,
@@ -299,10 +307,12 @@ import ScorebugCore
     var watchState: WatchRemote.State? {
         guard let snapshot else { return nil }
         let note: String? = scoringElsewhere ? "Scoring on another device" : problem.map { _ in "Can't reach server" }
-        return WatchRemote.State(snapshot: snapshot, layout: layout, flow: flow, isLive: isLiveForWatch,
+        return WatchRemote.State(snapshot: snapshot, layout: layout, flow: flow, stream: stream,
                                  canScore: canScore, busy: sending, note: note)
     }
 
-    /// Set by the filming screen while the broadcast runs.
-    var isLiveForWatch = false { didSet { if oldValue != isLiveForWatch { onChange() } } }
+    /// The team stream, for the Watch's live state and health.
+    var stream: TeamStreamView? {
+        didSet { if oldValue?.isLive != stream?.isLive || oldValue?.health?.status != stream?.health?.status { onChange() } }
+    }
 }

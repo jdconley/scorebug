@@ -3,14 +3,16 @@ import ScorebugCore
 import SwiftUI
 import UIKit
 
-/// Filming and scoring, landscape. Opens on the camera; the shutter starts and stops. Once filming,
-/// tapping the left or right half of the picture gives the team on that side a point.
+/// The team's camera, landscape. Opens on the camera; the shutter starts and stops recording, and
+/// the team stream takes the picture whenever it runs. Once filming, tapping the left or right
+/// half of the picture gives the team on that side a point in the selected match.
+///
+/// Interim layout until the camera screen is redesigned.
 struct LiveScreen: View {
     @ObservedObject var app: AppModel
-    let session: MatchSession
     @ObservedObject var watch: PhoneWatchLink
+    @StateObject private var day: MatchDayModel
     @StateObject private var live: LiveModel
-    @StateObject private var watchLink = WatchLinkModel()
     @StateObject private var preview = PreviewHandle()
     @State private var confirmStop = false
     @State private var confirmLeave = false
@@ -21,17 +23,16 @@ struct LiveScreen: View {
     /// A pinch's fingers lift off like taps; they must not score.
     @State private var pinching = false
 
-    init(app: AppModel, session: MatchSession, film: FilmModel, camera: CameraModel, streaming: CaptureStreamingModel,
-         watch: PhoneWatchLink) {
+    init(app: AppModel, access: TeamAccess, teamName: String, role: TeamRole, film: FilmModel, camera: CameraModel,
+         streaming: CameraStreamModel, watch: PhoneWatchLink) {
         self.app = app
-        self.session = session
         self.watch = watch
-        let preferences = app.preferences
-        _live = StateObject(wrappedValue: LiveModel(session: session, access: app.access(teamId: session.teamId), scoreboard: .make(session: session),
-                                                    film: film, camera: camera, streaming: streaming, preferences: preferences))
+        let day = MatchDayModel(source: .team(access, teamName: teamName, role: role))
+        _day = StateObject(wrappedValue: day)
+        _live = StateObject(wrappedValue: LiveModel(access: access, day: day, film: film, camera: camera, streaming: streaming))
     }
 
-    private var board: ScoreboardModel { live.scoreboard }
+    private var board: ScoreboardModel? { live.board }
     private var camera: CameraModel { live.camera }
 
     var body: some View {
@@ -39,7 +40,7 @@ struct LiveScreen: View {
             CameraLayer(camera: camera, preview: preview)
             if camera.settings.grid { GridLines().ignoresSafeArea() }
             Group {
-                if live.tapsScore { tapHalves }
+                if live.tapsScore, let board { tapHalves(board) }
                 else { FocusLayer(camera: camera, pinching: pinching, convert: preview.devicePoint) }
             }
             .ignoresSafeArea()
@@ -66,48 +67,52 @@ struct LiveScreen: View {
             })
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
-        .confirmationDialog("Stop filming?", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("End match", role: .destructive) { end(endMatch: true) }
+        .confirmationDialog("Stop recording?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop recording") { Task { await live.stopRecording() } }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The video goes to Photos. The stream and the match carry on.")
         }
         .confirmationDialog("Leave the camera?", isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button("End match", role: .destructive) { end(endMatch: true) }
-            Button("Keep match open") { leave() }
+            Button("Leave", role: .destructive) { leave() }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This phone stops being the team's camera.")
         }
-        .sheet(isPresented: $inviting) { InviteSheet(session: session, access: app.access(teamId: session.teamId)) }
+        .sheet(isPresented: $inviting) {
+            if let gameId = board?.session.credential.gameId { InviteSheet(gameId: gameId, access: live.access) }
+        }
         .task {
             OrientationLock.set(.landscape, rotateTo: .landscapeRight)
             tutorial = !app.preferences.sawLiveTutorial
-            board.feedback = { Haptics.play($0) }
-            board.onLayoutChange = { app.saveLayout($0) }
-            board.onChange = { [weak watch, weak board] in watch?.push(board?.watchState) }
-            watch.attach(board)
+            day.feedback = { Haptics.play($0) }
+            updateTeam()
+            watch.follow(day)
             async let opened: Void = camera.open()
-            await board.start()
+            await live.claimCamera(deviceName: UIDevice.current.name, resume: app.routeWasRestored)
             await opened
-            while !Task.isCancelled {
-                board.isLiveForWatch = live.isLive
-                if live.isRecording { live.noteRecording() }
-                await board.poll()
-                if board.isEnded { end(endMatch: false) }
-                try? await Task.sleep(for: .seconds(2))
-            }
+            await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
         }
-        .task { if !session.recordOnly { await watchLink.watch(session) } }
-        .onReceive(live.streaming.$youtube) { watchLink.found($0) }
+        .onChange(of: app.teams) { _, _ in updateTeam() }
         .onDisappear {
-            watch.attach(nil)
+            watch.follow(nil)
             Task { [camera] in await camera.close() }
         }
     }
 
-    private func teamColor(_ side: CourtSide) -> Color { Theme.teamColor(board.info(board.team(on: side))?.color) }
+    private func updateTeam() {
+        guard let team = app.teams.first(where: { $0.id == live.access.teamId }) else { return }
+        day.updateTeam(name: team.name, role: team.role)
+    }
+
+    private func teamColor(_ side: CourtSide) -> Color {
+        guard let board else { return Theme.secondary }
+        return Theme.teamColor(board.info(board.team(on: side))?.color)
+    }
 
     // MARK: Tap to score
 
-    private var tapHalves: some View {
+    private func tapHalves(_ board: ScoreboardModel) -> some View {
         HStack(spacing: 0) {
             ForEach(CourtSide.allCases, id: \.self) { side in
                 let slot = board.team(on: side)
@@ -140,8 +145,8 @@ struct LiveScreen: View {
                         menu
                     }
                 }
-                .overlay(alignment: .top) { CompactScore(board: board).padding(.horizontal, 150) }
-                if let message = live.banner ?? board.problem { banner(message) }
+                .overlay(alignment: .top) { if let board { CompactScore(board: board).padding(.horizontal, 150) } }
+                if let message = live.banner ?? board?.problem ?? day.problem { banner(message) }
                 Spacer()
             }
             HStack(spacing: 14) {
@@ -151,13 +156,13 @@ struct LiveScreen: View {
                     .opacity(live.canPressShutter || live.film.state == .stopping ? 1 : 0.5)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            if live.tapsScore {
+            if live.tapsScore, let board {
                 icon("arrow.uturn.backward", "Undo", id: "live.undo") { board.undo() }
                     .disabled(!board.canUndo)
                     .opacity(board.canUndo ? 1 : 0.4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
-            if board.scoringElsewhere {
+            if let board, board.scoringElsewhere {
                 Button { board.takeOver() } label: { Label("Take over scoring", systemImage: "hand.raised") }
                     .buttonStyle(OverlayButtonStyle())
                     .accessibilityIdentifier("live.takeOver")
@@ -200,17 +205,21 @@ struct LiveScreen: View {
         .frame(minHeight: 44)
     }
 
+    /// LIVE while this phone streams, else REC while it records, else OFF.
     private var pill: some View {
-        let streams = !session.recordOnly
-        let on = live.isRecording && (!streams || live.isLive)
-        return Text(streams && !(live.isRecording && !live.isLive) ? "LIVE" : "REC")
+        let text = live.isLive ? "LIVE" : live.isRecording ? "REC" : "OFF"
+        return Text(text)
             .font(.footnote.weight(.bold)).kerning(1)
-            .foregroundStyle(on || live.isRecording ? Theme.text : Theme.secondary)
+            .foregroundStyle(live.isLive || live.isRecording ? Theme.text : Theme.secondary)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(on ? Theme.live : Theme.scrim, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { if !on { RoundedRectangle(cornerRadius: 6).strokeBorder(live.isRecording ? Theme.live : Theme.secondary, lineWidth: 1) } }
-            .accessibilityLabel(live.isRecording ? "Recording. \(live.streamLabel)" : streams ? "Will go live" : "Record only")
-            .accessibilityIdentifier(live.isRecording && live.isLive ? "live.livePill" : "live.status")
+            .background(live.isLive ? Theme.live : Theme.scrim, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                if !live.isLive {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(live.isRecording ? Theme.live : Theme.secondary, lineWidth: 1)
+                }
+            }
+            .accessibilityLabel(live.isRecording ? "Recording. \(live.streamLabel)" : live.streamLabel)
+            .accessibilityIdentifier(live.isLive ? "live.livePill" : "live.status")
     }
 
     private var formatChip: some View {
@@ -228,16 +237,22 @@ struct LiveScreen: View {
 
     private var menu: some View {
         Menu {
-            Button { board.swapSides() } label: { Label("Swap sides", systemImage: "arrow.left.arrow.right") }
-                .accessibilityIdentifier("live.swap")
-            if app.access(teamId: session.teamId) != nil {
+            if let board {
+                Button { board.swapSides() } label: { Label("Swap sides", systemImage: "arrow.left.arrow.right") }
+                    .accessibilityIdentifier("live.swap")
                 Button { inviting = true } label: { Label("Invite scorer", systemImage: "person.badge.plus") }
                     .accessibilityIdentifier("live.invite")
             }
-            if let url = watchLink.url {
-                // The match's one YouTube link: share it with the families watching.
+            if live.isMoved {
+                Button { Task { await live.claimCamera(deviceName: UIDevice.current.name, resume: false) } } label: {
+                    Label("Take over the camera", systemImage: "video.badge.checkmark")
+                }
+                .accessibilityIdentifier("live.takeOverCamera")
+            }
+            if let url = day.stream?.youtube?.url {
+                // The team stream's one YouTube link: share it with the families watching.
                 ShareLink(item: url, subject: Text("Watch our match live"),
-                          message: Text(watchLink.shareText(teams: board.matchTitle) ?? "")) {
+                          message: Text("Watch \(day.teamName ?? "our volleyball team") live on YouTube: \(url.absoluteString)")) {
                     Label("Share watch link", systemImage: "play.rectangle.fill")
                 }
                 .accessibilityIdentifier("live.watchLink")
@@ -260,9 +275,10 @@ struct LiveScreen: View {
                 Link("Open Settings", destination: settings).font(.footnote.weight(.semibold))
             } else if camera.state == .failed {
                 Button("Try again") { Task { await camera.open() } }.font(.footnote.weight(.semibold))
-            } else if live.canRetryStream {
-                Button("Go live again") { live.retryStream() }.font(.footnote.weight(.semibold))
-                    .accessibilityIdentifier("live.retryStream")
+            } else if live.isMoved {
+                Button("Take over") { Task { await live.claimCamera(deviceName: UIDevice.current.name, resume: false) } }
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("live.takeOver.camera")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -282,15 +298,13 @@ struct LiveScreen: View {
     }
 
     @ViewBuilder private var modal: some View {
-        if board.isEnded || live.finishing {
+        if let board, board.isEnded {
             Theme.ground.opacity(0.6).ignoresSafeArea()
-            MatchOverCard(board: board, savingVideo: !live.isSaved) {
-                app.finish(lastSnapshot: board.snapshot)
-            }
-        } else if let prompt = board.flow.prompt {
+            MatchOverCard(board: board) { day.select(nil) }
+        } else if let board, let prompt = board.flow.prompt {
             Theme.ground.opacity(0.6).ignoresSafeArea()
             SetPointCard(board: board, prompt: prompt)
-        } else if board.flow.asksToSwap {
+        } else if let board, board.flow.asksToSwap {
             Theme.ground.opacity(0.6).ignoresSafeArea()
             SwapSidesCard(board: board)
         }
@@ -304,14 +318,10 @@ struct LiveScreen: View {
         else { Task { await live.startRecording() } }
     }
 
-    private func end(endMatch: Bool) {
-        if let closing = live.finish(endMatch: endMatch) { app.close(closing) }
-    }
-
     private func leave() {
-        guard let closing = live.leave() else { return }
-        app.close(closing)
-        app.finish(lastSnapshot: board.snapshot, leftOpen: true)
+        let live = live
+        Task { await live.leave() }
+        app.finish()
     }
 }
 

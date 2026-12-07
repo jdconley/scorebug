@@ -16,19 +16,23 @@ struct TeamAccess: Equatable {
     var deviceId: String
 }
 
-/// A match this phone is filming or scoring; restored after a relaunch.
+/// One match this phone scores with a score credential: joined with a match code (restored
+/// after a relaunch), or a team match on the scorer or camera screen.
 struct MatchSession: Codable, Equatable {
-    enum Kind: String, Codable { case filming, scoring }
-    var kind: Kind
     var endpoint: String
     var credential: MatchCredential
-    var recordOnly: Bool
     var layout: CourtLayout
     var startedAt: Date
-    /// The team whose match this is; nil when joined with a match code (no account).
-    var teamId: String? = nil
 
     var endpointScope: String { "\(endpoint)|\(credential.deviceId)" }
+}
+
+/// The screen to reopen after a relaunch. Team routes keep only the team: the access is rebuilt
+/// from the account, so a newer session token is always the one used.
+enum SavedRoute: Codable, Equatable {
+    case scorer(teamId: String)
+    case camera(teamId: String)
+    case guest(MatchSession)
 }
 
 /// Small secrets in the device-only Keychain. Tests use `MemorySecureStore`.
@@ -48,7 +52,8 @@ extension SecureStore {
 
 enum StoreKey {
     static let account = "account"
-    static let session = "session"
+    /// The scorer, camera or match-code screen this phone was on.
+    static let route = "route"
     /// This install's device ID for match credentials, kept across sign-outs.
     static let deviceId = "device-id"
 }
@@ -140,7 +145,7 @@ struct MatchRecap: Codable, Equatable {
     }
 }
 
-/// Non-secret preferences: the last New match sheet, the last match card, the camera and (Debug) the server.
+/// Non-secret preferences: the last match editor, the last match card, the camera and (Debug) the server.
 final class AppPreferences {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }

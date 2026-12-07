@@ -12,7 +12,7 @@ struct RecordingsView: View {
     @ObservedObject var film: FilmModel
     let preferences: AppPreferences
     @State private var playing: Playback?
-    @State private var recaps: [String: MatchRecap] = [:]
+    @State private var titles: [String: String] = [:]
     @State private var sharing: URL?
     @State private var note: String?
     @State private var opening: String?
@@ -32,7 +32,7 @@ struct RecordingsView: View {
                 ForEach(days, id: \.day) { group in
                     SectionLabel(group.title).padding(.top, 14)
                     ForEach(group.entries) { entry in
-                        RecordingCard(entry: entry, recap: recaps[entry.id],
+                        RecordingCard(entry: entry, matchTitle: titles[entry.id],
                                       state: RecordingRowState(entry: entry, saving: film.savingIDs.contains(entry.id)),
                                       opening: opening == entry.id,
                                       canSave: film.canStart,
@@ -50,7 +50,7 @@ struct RecordingsView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(Theme.ground, for: .navigationBar)
         .task {
-            recaps = preferences.recordingMatches
+            titles = preferences.recordingTitles
             await film.refreshRecordings()
         }
         .refreshable { await film.refreshRecordings() }
@@ -139,7 +139,8 @@ private struct RecordingCard: View {
     enum Action { case play, save, share }
 
     let entry: RecordingEntry
-    let recap: MatchRecap?
+    /// "Eagles vs Hawks", "Eagles warmup"; nil when the recording has no name.
+    let matchTitle: String?
     let state: RecordingRowState
     let opening: Bool
     let canSave: Bool
@@ -180,9 +181,6 @@ private struct RecordingCard: View {
                 Text(title).font(Theme.score(22)).foregroundStyle(Theme.text)
                     .lineLimit(2).minimumScaleFactor(0.8)
                 Text(details).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(2)
-                if let result = recap?.status {
-                    Text(Self.unbroken(result)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -281,7 +279,7 @@ private struct RecordingCard: View {
         .accessibilityIdentifier("recordings.share")
     }
 
-    private var title: String { recap.map { Self.unbroken($0.title) } ?? "Recording" }
+    private var title: String { matchTitle.map(Self.unbroken) ?? "Recording" }
 
     /// A score never splits across lines: "RIVERSIDE 0–2 / NORTHSHORE", not "RIVERSIDE 0– / 2".
     private static func unbroken(_ text: String) -> String { text.replacingOccurrences(of: "–", with: "\u{2060}–\u{2060}") }

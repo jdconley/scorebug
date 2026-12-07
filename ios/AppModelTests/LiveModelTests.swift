@@ -7,40 +7,39 @@ import XCTest
     private var root: URL!
     private var defaults: UserDefaults!
     private var server: FakeScorebugServer!
-    /// Set to hold every request to the server, like a gym with no signal.
-    private let network = HeldNetwork()
+    private let access = TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "camera-phone")
 
     override func setUp() async throws {
         root = testRecordingRoot()
         defaults = UserDefaults(suiteName: "live.tests.\(UUID().uuidString)")
         server = FakeScorebugServer()
-        await server.addMatch(makeSnapshot())
+        await server.signedIn("jd@example.com", token: "session", team: "t1")
+        await server.addMatch(makeSnapshot(id: "m1", scorer: "camera-phone", teams: ("Eagles", "Hawks")), team: "t1")
+        await server.setStream("t1") { $0.onAir = "m1" }
     }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
-    private func makeModel(recordOnly: Bool = true) async -> (LiveModel, SimulatedCamera) {
-        let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
-        let session = MatchSession(kind: .filming, endpoint: "https://score.example.com", credential: credential,
-                                   recordOnly: recordOnly, layout: CourtLayout(), startedAt: Date())
-        let server = server!, network = network
-        let client = MatchHTTPClient(endpoint: try! ScoringEndpoint(session.endpoint), transport: { request in
-            await network.wait()
-            return try await server.respond(request)
-        })
-        let board = ScoreboardModel(session: session, client: client, pendingStore: MemoryPendingCommandStore())
-        await board.start()
+    private func makeModel() async -> (LiveModel, SimulatedCamera, FakeImporter) {
+        let server = server!
+        let factory: AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) }
+        let day = MatchDayModel(source: .team(access, teamName: "Eagles", role: .owner), clientFactory: factory,
+                                pendingStore: { MemoryPendingCommandStore() })
+        await day.refresh()
         let preferences = AppPreferences(defaults: defaults)
         let backend = SimulatedCamera { _ in FilmTestSource() }
         let camera = CameraModel(backend: backend, preferences: preferences)
-        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()),
+        let importer = FakeImporter()
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
                              configuredSourceFactory: { try backend.recordingSource(profile: $0) }, sinkFactory: testArchiveSink)
-        let streaming = CaptureStreamingModel(storage: CaptureMemoryStorage(nil), pendingStore: CaptureMemoryPending())
-        return (LiveModel(session: session, access: nil, scoreboard: board, film: film, camera: camera,
-                          streaming: streaming, preferences: preferences), backend)
+        let streaming = CameraStreamModel(storage: CameraClaimMemoryStorage(), clientFactory: factory)
+        film.onCaptureChanged = { [weak streaming] in streaming?.captureChanged($0) }
+        let live = LiveModel(access: access, day: day, film: film, camera: camera, streaming: streaming)
+        return (live, backend, importer)
     }
 
-    func testTheCameraOpensWithoutRecordingUntilTheShutter() async {
-        let (live, backend) = await makeModel()
+    func testTheCameraOpensWithoutRecordingUntilTheShutter() async throws {
+        let (live, backend, _) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
         XCTAssertFalse(live.canPressShutter)
         await live.startRecording()
         XCTAssertEqual(live.film.state, .idle, "nothing to film before the camera is open")
@@ -54,66 +53,58 @@ import XCTest
         await live.startRecording()
         XCTAssertTrue(live.isRecording)
         XCTAssertEqual(live.film.currentCapture?.profile.framesPerSecond, 60)
-        XCTAssertTrue(live.tapsScore)
+        XCTAssertTrue(live.tapsScore, "filming the match on air: taps score it")
+        XCTAssertEqual(live.streamLabel, "Not streaming", "the team stream is off")
         await live.stopRecording()
         XCTAssertTrue(backend.isOpen, "the picture stays after a recording")
-        XCTAssertTrue(live.scoreboard.isActive, "the match stays open")
         XCTAssertTrue(live.tapsScore)
-        XCTAssertFalse(live.finishing)
         await live.startRecording()
         XCTAssertTrue(live.isRecording)
         await live.film.stop()
         XCTAssertEqual(live.film.recordings.count, 2)
     }
 
-    func testEndSavesTheVideoWithoutWaitingForTheServer() async {
-        let (live, _) = await makeModel()
+    func testTheShutterNamesTheVideoAfterTheMatchOnAir() async throws {
+        let (live, _, importer) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        let claims = await server.requests.filter { $0.path == "/v1/teams/t1/camera" }
+        XCTAssertEqual(claims.first?.body?["deviceName"] as? String, "Bench iPhone")
         await live.camera.open()
         await live.startRecording()
-        await network.hold()
-        let closing = live.finish(endMatch: true)
-        XCTAssertNotNil(closing)
-        XCTAssertNil(live.finish(endMatch: true), "ends once")
-        let deadline = Date().addingTimeInterval(5)
-        while !live.isSaved, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(live.isSaved)
-        XCTAssertTrue(live.scoreboard.isActive, "the server hasn't answered yet")
-        while live.film.recordings.isEmpty, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
-        // Finished, and on its way to (or already in) Photos.
-        XCTAssertTrue([.completed, .inPhotos].contains(live.film.recordings.first?.status),
-                      String(describing: live.film.recordings.first?.status))
-        await network.release()
-        await closing?.value
-        XCTAssertTrue(live.scoreboard.isEnded)
+        await live.stopRecording()
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
     }
 
-    func testLeavingKeepsTheMatchOpenAndNeedsTheRecordingStopped() async {
-        let (live, _) = await makeModel()
+    func testAnotherPhoneTakingTheCameraSaysSo() async throws {
+        let (live, _, _) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        XCTAssertFalse(live.isMoved)
+        await server.setStream("t1") { $0.camera?.epoch += 1; $0.camera?.deviceName = "Coach iPad" }
+        await live.streaming.poll()
+        XCTAssertTrue(live.isMoved)
+        XCTAssertEqual(live.banner, "Streaming moved to Coach iPad")
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        XCTAssertFalse(live.isMoved, "Take over brings it back")
+    }
+
+    func testLeavingSavesTheVideoAndReleasesTheCamera() async throws {
+        let (live, _, _) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
         await live.camera.open()
         await live.startRecording()
-        XCTAssertNil(live.leave())
-        await live.stopRecording()
-        let closing = live.leave()
-        XCTAssertNotNil(closing)
-        await closing?.value
+        await live.leave()
+        XCTAssertFalse(live.isRecording)
+        XCTAssertEqual(live.film.recordings.count, 1)
+        XCTAssertNil(live.streaming.state, "no longer the camera")
         let snapshot = await server.snapshot("m1")
-        XCTAssertEqual(snapshot?.status, .active)
+        XCTAssertEqual(snapshot?.status, .active, "the match carries on")
     }
 
     func testAMatchAlreadyUnderWayScoresOnTap() async {
-        await server.addMatch(makeSnapshot(home: 3, away: 1))
-        let (live, _) = await makeModel()
+        await server.addMatch(makeSnapshot(id: "m1", home: 3, away: 1, scorer: "camera-phone"), team: "t1")
+        let (live, _, _) = await makeModel()
         XCTAssertTrue(live.tapsScore)
-    }
-}
-
-private actor HeldNetwork {
-    private var held = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    func hold() { held = true }
-    func release() { held = false; waiters.forEach { $0.resume() }; waiters = [] }
-    func wait() async {
-        guard held else { return }
-        await withCheckedContinuation { waiters.append($0) }
     }
 }

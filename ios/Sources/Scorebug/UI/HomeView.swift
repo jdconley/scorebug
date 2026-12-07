@@ -23,12 +23,13 @@ struct HomeView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
                     }
                     ForEach(app.teams) { team in
-                        TeamBlock(team: team, match: home.activeMatches[team.id], watchLink: home.watchLinks[team.id],
-                                  channel: home.channels[team.id], prominent: app.teams.count == 1,
-                                  busy: home.busy,
+                        TeamBlock(team: team, channel: home.channels[team.id], prominent: app.teams.count == 1,
                                   openTeam: { path.append(Destination.team(team.id)) },
                                   newMatch: { newMatchTeam = team },
-                                  open: { snapshot, kind in Task { await open(snapshot, team: team, kind: kind) } })
+                                  open: { mode in
+                                      guard let access = app.access(teamId: team.id) else { return }
+                                      app.begin(mode == .camera ? .camera(access) : .scorer(access))
+                                  })
                     }
                     Button { app.error = nil; joining = true } label: { Text("Join with a code") }
                         .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
@@ -65,9 +66,7 @@ struct HomeView: View {
         }
         .sheet(item: $newMatchTeam) { team in
             if let access = app.access(teamId: team.id) {
-                NewMatchSheet(app: app, model: NewMatchModel(team: team.team, isOwner: team.isOwner, access: access,
-                                                            preferences: app.preferences,
-                                                            settled: { await app.closing?.value }))
+                NewMatchSheet(app: app, membership: team, access: access)
             }
         }
         .sheet(isPresented: $joining) { JoinSheet(app: app) }
@@ -81,7 +80,7 @@ struct HomeView: View {
             // A first team made on Welcome: show its page, where the invites are.
             if let id = app.teamToOpen { app.teamToOpen = nil; path.append(Destination.team(id)) }
         }
-        .onChange(of: app.teams) { _, _ in Task { await home.loadMatches(app) } }
+        .onChange(of: app.teams) { _, _ in Task { await home.loadChannels(app) } }
         .onAppear { OrientationLock.set(.portrait, rotateTo: .portrait) }
     }
 
@@ -98,29 +97,22 @@ struct HomeView: View {
         }
     }
 
-    private func open(_ snapshot: MatchSnapshot, team: TeamMembership, kind: MatchSession.Kind) async {
-        guard let session = await home.open(snapshot, team: team, kind: kind, app: app) else { return }
-        app.begin(session)
-    }
-
     private var recordingCount: String {
         let count = film.recordings.filter { $0.status != .unavailable }.count
         return count == 1 ? "1 saved" : "\(count) saved"
     }
 }
 
-/// One team on Home: its open match to film or score, and New match.
+/// One team on Home: Score, Camera and New match. Interim until Home is redesigned.
 private struct TeamBlock: View {
+    enum Mode { case scorer, camera }
     let team: TeamMembership
-    let match: MatchSnapshot?
-    let watchLink: MatchYouTube?
     /// Outer nil: not read yet. Inner nil: no channel set.
     let channel: TeamYouTube??
     let prominent: Bool
-    let busy: Bool
     let openTeam: () -> Void
     let newMatch: () -> Void
-    let open: (MatchSnapshot, MatchSession.Kind) -> Void
+    let open: (Mode) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -144,13 +136,18 @@ private struct TeamBlock: View {
                     .font(.footnote.weight(.medium)).foregroundStyle(Theme.warn)
                     .accessibilityIdentifier("home.channelNote")
             }
-            if let match {
-                ActiveMatchCard(match: match, watchLink: watchLink, busy: busy, open: { open(match, $0) })
+            HStack(spacing: 10) {
+                Button { open(.scorer) } label: { Label("Score", systemImage: "hand.tap.fill") }
+                    .buttonStyle(BigButtonStyle(height: prominent ? 60 : 52))
+                    .accessibilityIdentifier("home.score")
+                Button { open(.camera) } label: { Label("Camera", systemImage: "video.fill") }
+                    .buttonStyle(BigButtonStyle(kind: .surface, height: prominent ? 60 : 52))
+                    .accessibilityIdentifier("home.camera")
             }
             Button(action: newMatch) {
                 Label("New match", systemImage: "plus").labelStyle(.titleAndIcon)
             }
-            .buttonStyle(BigButtonStyle(kind: prominent && match == nil ? .primary : .surface, height: prominent && match == nil ? 60 : 52))
+            .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
             .accessibilityIdentifier("home.newMatch")
         }
     }
@@ -164,61 +161,6 @@ private struct TeamBlock: View {
         case .liveDisabled: return "\(current.channelTitle) can't live stream yet (YouTube's 24-hour wait)."
         case .needsReconnect: return team.isOwner ? "YouTube needs reconnecting" : "Ask your team owner to reconnect YouTube"
         }
-    }
-}
-
-/// The team's open match, as it stands, with Film and Score.
-private struct ActiveMatchCard: View {
-    let match: MatchSnapshot
-    let watchLink: MatchYouTube?
-    let busy: Bool
-    let open: (MatchSession.Kind) -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                StatusDot(color: Theme.live)
-                Text(match.broadcast.desired == .running ? "Live · Set \(match.score.set)" : "Match open · Set \(match.score.set)")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                Spacer()
-                if let url = watchLink?.url {
-                    ShareLink(item: url, subject: Text("Watch our match live"),
-                              message: Text("Watch \(match.teams.home.name) vs \(match.teams.away.name) live on YouTube: \(url.absoluteString)")) {
-                        Label("Watch link", systemImage: "play.rectangle.fill").font(.footnote.weight(.semibold))
-                    }
-                    .foregroundStyle(Theme.text)
-                    .accessibilityIdentifier("home.match.watchLink")
-                }
-            }
-            .padding(.horizontal, 16).padding(.top, 14)
-            row(.team1).padding(.top, 10).padding(.bottom, 6)
-            row(.team2).padding(.bottom, 12)
-            Divider().overlay(Theme.line)
-            HStack(spacing: 10) {
-                Button { open(.filming) } label: { Label("Film", systemImage: "video.fill") }
-                    .buttonStyle(BigButtonStyle(kind: .surface, height: 48))
-                    .accessibilityIdentifier("home.match.film")
-                Button { open(.scoring) } label: { Label("Score", systemImage: "hand.tap.fill") }
-                    .buttonStyle(BigButtonStyle(height: 48))
-                    .accessibilityIdentifier("home.match.score")
-            }
-            .disabled(busy)
-            .padding(12)
-        }
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func row(_ slot: TeamSlot) -> some View {
-        let team = match.teams[slot]
-        return HStack {
-            TeamChip(team: team, size: 24)
-            Spacer()
-            Text("\(match.score.sets(slot))").font(Theme.score(20, weight: .semibold)).foregroundStyle(Theme.secondary)
-                .accessibilityLabel("\(match.score.sets(slot)) sets")
-            Text("\(match.score.points(slot))").font(Theme.score(34)).monospacedDigit().frame(minWidth: 44, alignment: .trailing)
-        }
-        .padding(.horizontal, 16)
-        .accessibilityElement(children: .combine)
     }
 }
 

@@ -1,19 +1,6 @@
 import ScorebugCore
 import SwiftUI
 
-extension ScoreboardModel {
-    /// Production scoreboard: real HTTP client and the durable on-disk outbox.
-    static func make(session: MatchSession, takeOverOnStart: Bool = false) -> ScoreboardModel {
-        let endpoint = (try? ScoringEndpoint(session.endpoint)) ?? (try! ScoringEndpoint("http://localhost"))
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Scorebug", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return ScoreboardModel(session: session, client: MatchHTTPClient(endpoint: endpoint),
-                               pendingStore: JSONFilePendingCommandStore(url: directory.appendingPathComponent("pending-command.json")),
-                               takeOverOnStart: takeOverOnStart)
-    }
-}
-
 /// "CASCADE 18  SET 3  15 SUMMIT", ordered by court side.
 struct CompactScore: View {
     @ObservedObject var board: ScoreboardModel
@@ -157,7 +144,7 @@ struct MatchOverCard: View {
 
 /// Invite scorer: QR, short code and a share sheet for the join link.
 struct InviteSheet: View {
-    let session: MatchSession
+    let gameId: String
     let access: TeamAccess?
     @StateObject private var model = InviteModel()
     @Environment(\.dismiss) private var dismiss
@@ -185,7 +172,7 @@ struct InviteSheet: View {
                         Text("Works until the match ends.").font(.footnote).foregroundStyle(Theme.secondary)
                     } else if let error = model.error {
                         Text(error).foregroundStyle(Theme.warn).multilineTextAlignment(.center)
-                        Button("Try again") { Task { await model.create(session: session, access: access) } }
+                        Button("Try again") { Task { await model.create(gameId: gameId, access: access) } }
                             .buttonStyle(BigButtonStyle(kind: .surface, height: 48))
                     } else {
                         ProgressView().padding(40)
@@ -199,7 +186,7 @@ struct InviteSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .task { await model.create(session: session, access: access) }
+        .task { await model.create(gameId: gameId, access: access) }
     }
 }
 

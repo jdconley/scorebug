@@ -29,7 +29,7 @@ struct ScorebugApp: App {
         // Simulator QA only: start from a fresh install state.
         if ProcessInfo.processInfo.environment["SCOREBUG_TEST_RESET"] == "1" {
             let keychain = KeychainStore()
-            for key in [StoreKey.account, StoreKey.session] { try? keychain.set(nil, for: key) }
+            for key in [StoreKey.account, StoreKey.route] { try? keychain.set(nil, for: key) }
             // The camera claim too, so a fresh local server isn't heartbeated with an old one.
             try? CameraClaimKeychain().save(nil)
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

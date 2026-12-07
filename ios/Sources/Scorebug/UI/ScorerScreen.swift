@@ -1,29 +1,138 @@
 import ScorebugCore
 import SwiftUI
 
-/// A second phone scoring a match someone else is filming. Portrait, no camera:
-/// two big team-colored halves, left and right as the court is filmed.
+/// Scoring the team's matches one after another, or one match joined with a code. Portrait,
+/// no camera: two big team-colored halves, left and right as the court is filmed.
+///
+/// Interim layout until the scorer is redesigned: a header with the match picker and stream
+/// state, the board once the selected match has started, else its Start match card.
 struct ScorerScreen: View {
     @ObservedObject var app: AppModel
-    let session: MatchSession
     @ObservedObject var watch: PhoneWatchLink
-    @StateObject private var board: ScoreboardModel
-    @StateObject private var watchLink = WatchLinkModel()
+    @StateObject private var day: MatchDayModel
     @State private var confirmLeave = false
 
-    init(app: AppModel, session: MatchSession, watch: PhoneWatchLink) {
+    init(app: AppModel, source: MatchDayModel.Source, watch: PhoneWatchLink) {
         self.app = app
-        self.session = session
         self.watch = watch
-        // Take over once, right after joining; a relaunch never steals scoring back.
-        _board = StateObject(wrappedValue: .make(session: session,
-                                                 takeOverOnStart: Date().timeIntervalSince(session.startedAt) < 60))
+        _day = StateObject(wrappedValue: MatchDayModel(source: source))
     }
+
+    private var isGuest: Bool { if case .guest = day.source { true } else { false } }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            header
+            if let message = day.problem {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.text)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Theme.surface, in: Capsule())
+                    .accessibilityIdentifier("scorer.dayProblem")
+            }
+            if let board = day.board {
+                ScoringBoard(board: board) { app.finish(lastSnapshot: board.snapshot) }
+            } else {
+                Spacer()
+                startCard
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 16).padding(.bottom, 12)
+        .screenBackground()
+        .confirmationDialog("Stop scoring on this phone?", isPresented: $confirmLeave, titleVisibility: .visible) {
+            Button("Stop scoring", role: .destructive) { app.finish(lastSnapshot: isGuest ? day.board?.snapshot : nil) }
+        } message: {
+            Text(isGuest ? "You can join again with the same code." : "The team's matches carry on.")
+        }
+        .task {
+            OrientationLock.set(.portrait, rotateTo: .portrait)
+            day.feedback = { Haptics.play($0) }
+            day.onLayoutChange = { app.saveLayout($0) }
+            updateTeam()
+            watch.follow(day)
+            await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
+        }
+        .onChange(of: app.teams) { _, _ in updateTeam() }
+        .onDisappear { watch.follow(nil) }
+    }
+
+    private func updateTeam() {
+        guard case .team(let access, _, _) = day.source, let team = app.teams.first(where: { $0.id == access.teamId }) else { return }
+        day.updateTeam(name: team.name, role: team.role)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            if isGuest {
+                Text(day.selected?.title ?? "Match").font(.headline).lineLimit(1)
+            } else {
+                Menu {
+                    Button("Follow the stream") { day.select(nil) }
+                    ForEach(day.matches.filter { $0.status != .ended }, id: \.id) { match in
+                        Button(match.title) { day.select(match.id) }
+                    }
+                } label: {
+                    Label(day.selected?.title ?? "No match", systemImage: "chevron.up.chevron.down")
+                        .font(.headline).lineLimit(1)
+                }
+                .accessibilityIdentifier("scorer.picker")
+            }
+            Spacer()
+            if day.stream?.isLive == true {
+                HStack(spacing: 6) { Circle().fill(.white).frame(width: 7, height: 7); Text("LIVE").font(.footnote.weight(.bold)).kerning(1) }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Theme.live, in: RoundedRectangle(cornerRadius: 6))
+            }
+            if let url = day.stream?.youtube?.url {
+                ShareLink(item: url, subject: Text("Watch our match live"),
+                          message: Text("Watch \(day.selected?.title ?? "our volleyball match") live on YouTube: \(url.absoluteString)")) {
+                    Image(systemName: "play.rectangle.fill")
+                }
+                .buttonStyle(OverlayButtonStyle())
+                .accessibilityLabel("Share the YouTube watch link")
+                .accessibilityIdentifier("scorer.watchLink")
+            }
+            Button("Leave") { confirmLeave = true }
+                .buttonStyle(OverlayButtonStyle())
+                .accessibilityIdentifier("scorer.leave")
+        }
+        .padding(.top, 8)
+    }
+
+    @ViewBuilder private var startCard: some View {
+        if let match = day.selected, match.status == .upcoming {
+            VStack(spacing: 12) {
+                Text("Next").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+                Text(match.title).font(Theme.score(26)).multilineTextAlignment(.center)
+                Button { Task { await day.startMatch() } } label: { Text("Start match") }
+                    .buttonStyle(BigButtonStyle())
+                    .disabled(day.busy)
+                    .accessibilityIdentifier("scorer.startMatch")
+            }
+            .padding(20)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else {
+            Text("No match to score yet.").font(.callout).foregroundStyle(Theme.secondary)
+        }
+    }
+}
+
+/// The board for a started match: score halves, undo, swap, take over and the set-point prompts.
+private struct ScoringBoard: View {
+    @ObservedObject var board: ScoreboardModel
+    let done: () -> Void
 
     var body: some View {
         ZStack {
             VStack(spacing: 14) {
-                header
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SET \(board.snapshot?.score.set ?? 1)").font(Theme.score(22)).kerning(1)
+                        Text(setsLine).font(.footnote).foregroundStyle(Theme.secondary)
+                    }
+                    Spacer()
+                }
                 if let message = board.problem {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote.weight(.medium)).foregroundStyle(Theme.text)
@@ -52,10 +161,9 @@ struct ScorerScreen: View {
                 }
                 Text("Left and right as the court is filmed.").font(.footnote).foregroundStyle(Theme.secondary)
             }
-            .padding(.horizontal, 16).padding(.bottom, 12)
             if board.isEnded {
                 Theme.ground.opacity(0.7).ignoresSafeArea()
-                MatchOverCard(board: board) { app.finish(lastSnapshot: board.snapshot) }.padding(20)
+                MatchOverCard(board: board, done: done).padding(20)
             } else if let prompt = board.flow.prompt {
                 Theme.ground.opacity(0.7).ignoresSafeArea()
                 SetPointCard(board: board, prompt: prompt).padding(20)
@@ -64,54 +172,6 @@ struct ScorerScreen: View {
                 SwapSidesCard(board: board).padding(20)
             }
         }
-        .screenBackground()
-        .confirmationDialog("Stop scoring on this phone?", isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button("Stop scoring", role: .destructive) { app.finish(lastSnapshot: nil) }
-        } message: {
-            Text("The match keeps going on the filming phone. You can join again with the same code.")
-        }
-        .task {
-            OrientationLock.set(.portrait, rotateTo: .portrait)
-            board.feedback = { Haptics.play($0) }
-            board.onLayoutChange = { app.saveLayout($0) }
-            board.onChange = { [weak watch, weak board] in watch?.push(board?.watchState) }
-            watch.attach(board)
-            await board.start()
-            while !Task.isCancelled {
-                await board.poll()
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
-        .task { await watchLink.watch(session, every: .seconds(15)) }
-        .onDisappear { watch.attach(nil) }
-    }
-
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("SET \(board.snapshot?.score.set ?? 1)").font(Theme.score(22)).kerning(1)
-                Text(setsLine).font(.footnote).foregroundStyle(Theme.secondary)
-            }
-            Spacer()
-            if board.snapshot?.broadcast.desired == .running {
-                HStack(spacing: 6) { Circle().fill(.white).frame(width: 7, height: 7); Text("LIVE").font(.footnote.weight(.bold)).kerning(1) }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Theme.live, in: RoundedRectangle(cornerRadius: 6))
-            }
-            if let url = watchLink.url {
-                ShareLink(item: url, subject: Text("Watch our match live"),
-                          message: Text(watchLink.shareText(teams: board.matchTitle) ?? "")) {
-                    Image(systemName: "play.rectangle.fill")
-                }
-                .buttonStyle(OverlayButtonStyle())
-                .accessibilityLabel("Share the YouTube watch link")
-                .accessibilityIdentifier("scorer.watchLink")
-            }
-            Button("Leave") { confirmLeave = true }
-                .buttonStyle(OverlayButtonStyle())
-                .accessibilityIdentifier("scorer.leave")
-        }
-        .padding(.top, 8)
     }
 
     private var setsLine: String {
