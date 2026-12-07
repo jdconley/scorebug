@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
-import { harness, invite, ownerWithTeam, type Harness } from './helpers.js';
+import { harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 type Credential = { gameId: string; deviceId: string; role: string; token: string };
 let h: Harness;
@@ -35,7 +35,7 @@ function point(credential: Credential, expectedRevision = 0) {
 it('member creates and scores a match', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'parent@example.com', code);
   const created = await createMatch(member.token, owner.teamId);
   expect(created.status).toBe(201);
   const body = (await created.json()) as { credential: Credential; snapshot: { id: string } };

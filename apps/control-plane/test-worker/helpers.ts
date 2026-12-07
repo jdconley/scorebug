@@ -73,11 +73,10 @@ export function harness() {
   /** Runs start → Google → callback and returns the app redirect. */
   async function callback(
     email: string,
-    opts: { invite?: string; emailVerified?: boolean; sub?: string; challenge?: string } = {},
+    opts: { emailVerified?: boolean; sub?: string; challenge?: string } = {},
   ) {
     const challenge = opts.challenge ?? (await pkce()).challenge;
     const query = new URLSearchParams({ challenge });
-    if (opts.invite) query.set('invite', opts.invite);
     const start = await call(`/v1/auth/google/start?${query}`);
     if (start.status !== 302) throw new Error(`start returned ${start.status}`);
     const state = new URL(start.headers.get('location')!).searchParams.get('state')!;
@@ -91,17 +90,25 @@ export function harness() {
     return { response, location, redirect: new URL(location), state };
   }
 
-  /** Full sign-in. Throws unless it ends with a session token. */
-  async function signIn(email: string, opts: { invite?: string; sub?: string } = {}) {
+  /** Full sign-in, from the phone holding `token` if given. Throws unless it ends with a
+   * session token. */
+  async function signIn(email: string, opts: { sub?: string; token?: string } = {}) {
     const { verifier, challenge } = await pkce();
-    const { redirect } = await callback(email, { ...opts, challenge });
+    const { redirect } = await callback(email, {
+      challenge,
+      ...(opts.sub === undefined ? {} : { sub: opts.sub }),
+    });
     if (redirect.searchParams.get('status') !== 'ok')
       throw new Error(`sign-in for ${email}: ${redirect.toString()}`);
-    const response = await json('/v1/auth/session', {
-      ticket: redirect.searchParams.get('ticket'),
-      verifier,
-      deviceName: 'Test iPhone',
-    });
+    const response = await json(
+      '/v1/auth/session',
+      {
+        ticket: redirect.searchParams.get('ticket'),
+        verifier,
+        deviceName: 'Test iPhone',
+      },
+      opts.token ? { headers: auth(opts.token) } : {},
+    );
     if (response.status !== 200) throw new Error(`session: ${response.status}`);
     const body = (await response.json()) as { token: string; person: { id: string } };
     return { token: body.token, personId: body.person.id };
@@ -151,4 +158,11 @@ export async function invite(h: Harness, token: string, teamId: string, body: Js
   const response = await h.json(`/v1/teams/${teamId}/invites`, body, { headers: h.auth(token) });
   if (response.status !== 201) throw new Error(`invite: ${response.status}`);
   return (await response.json()) as { invite: { id: string }; code: string; link: string };
+}
+
+/** Signs in, then accepts a team invite code (whether or not it still works). */
+export async function signInAndJoin(h: Harness, email: string, code: string) {
+  const person = await h.signIn(email);
+  await h.json('/v1/team-invites/accept', { code }, { headers: h.auth(person.token) });
+  return person;
 }

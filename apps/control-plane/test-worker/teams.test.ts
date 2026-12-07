@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
-import { harness, invite, ownerWithTeam, type Harness } from './helpers.js';
+import { harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 let h: Harness;
 beforeEach(() => {
@@ -85,7 +85,8 @@ it('non-member gets 404 for a team', async () => {
 it('member cannot invite', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await h.device();
+  await h.json('/v1/team-invites/accept', { code }, { headers: h.auth(member.token) });
   const response = await h.json(
     `/v1/teams/${owner.teamId}/invites`,
     {},
@@ -99,14 +100,18 @@ it('member cannot invite', async () => {
   expect(body.invites).toBeUndefined();
 });
 
-it('link invite joins the team at sign-in', async () => {
+it('link invite joins the team', async () => {
   const owner = await ownerWithTeam(h);
   const created = await invite(h, owner.token, owner.teamId);
   expect(created.code).toMatch(/^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
   expect(created.link).toBe(`https://scorebug.live/invite/${created.code.replace('-', '')}`);
-  const { redirect } = await h.callback('parent@example.com', { invite: created.code });
-  expect(redirect.searchParams.get('status')).toBe('ok');
-  const member = await h.signIn('parent@example.com');
+  const member = await h.device();
+  const accepted = await h.json(
+    '/v1/team-invites/accept',
+    { code: created.code },
+    { headers: h.auth(member.token) },
+  );
+  expect(accepted.status).toBe(200);
   const me = await h.call('/v1/me', { headers: h.auth(member.token) });
   expect(await me.json()).toMatchObject({ teams: [{ id: owner.teamId, role: 'member' }] });
   const detail = await h.call(`/v1/teams/${owner.teamId}`, { headers: h.auth(owner.token) });
@@ -128,9 +133,6 @@ it('email invite auto-accepts on first sign-in', async () => {
 it('email invite rejects another email', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId, { email: 'parent@example.com' });
-  // A link carrying someone else's invite signs a stranger in without joining the team.
-  const stranger = await h.signIn('stranger@example.com', { invite: code });
-  await expectNoTeams(stranger.token);
   const other = await h.signIn('other@example.com');
   const response = await h.json(
     '/v1/team-invites/accept',
@@ -173,7 +175,7 @@ it('revoked invite is invalid', async () => {
   expect(
     ((await revoked.json()) as { invite: { revokedAt: string | null } }).invite.revokedAt,
   ).not.toBeNull();
-  const parent = await h.signIn('parent@example.com', { invite: created.code });
+  const parent = await signInAndJoin(h, 'parent@example.com', created.code);
   await expectNoTeams(parent.token);
   const other = await h.signIn('other@example.com');
   const response = await h.json(
@@ -189,7 +191,7 @@ it('expired invite is invalid', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId, { expiresInDays: 1 });
   h.clock.now += 24 * 60 * 60 * 1000 + 1;
-  const parent = await h.signIn('parent@example.com', { invite: code });
+  const parent = await signInAndJoin(h, 'parent@example.com', code);
   await expectNoTeams(parent.token);
 });
 
@@ -220,7 +222,7 @@ it('last owner cannot leave', async () => {
 it('member can leave', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId, { email: 'parent@example.com' });
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'parent@example.com', code);
   const response = await h.call(`/v1/teams/${owner.teamId}/members/${member.personId}`, {
     method: 'DELETE',
     headers: h.auth(member.token),
@@ -238,7 +240,7 @@ it('member can leave', async () => {
 it('a member cannot remove someone else', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'parent@example.com', code);
   const response = await h.call(`/v1/teams/${owner.teamId}/members/${owner.personId}`, {
     method: 'DELETE',
     headers: h.auth(member.token),
@@ -249,7 +251,7 @@ it('a member cannot remove someone else', async () => {
 it('owner removes a member', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'parent@example.com', code);
   const response = await h.call(`/v1/teams/${owner.teamId}/members/${member.personId}`, {
     method: 'DELETE',
     headers: h.auth(owner.token),
@@ -264,8 +266,8 @@ it('one person on two teams sees both in /v1/me', async () => {
   const b = await ownerWithTeam(h, 'b@example.com', 'Hawks');
   const inviteA = await invite(h, a.token, a.teamId);
   const inviteB = await invite(h, b.token, b.teamId);
-  await h.signIn('parent@example.com', { invite: inviteA.code });
-  const parent = await h.signIn('parent@example.com', { invite: inviteB.code });
+  await signInAndJoin(h, 'parent@example.com', inviteA.code);
+  const parent = await signInAndJoin(h, 'parent@example.com', inviteB.code);
   const me = await h.call('/v1/me', { headers: h.auth(parent.token) });
   const teams = ((await me.json()) as { teams: { id: string; role: string }[] }).teams;
   expect(teams.map((t) => [t.id, t.role]).sort()).toEqual(

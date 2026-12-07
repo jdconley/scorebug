@@ -7,7 +7,6 @@ export type OAuthState =
   | {
       /** base64url(SHA-256(verifier)): the app (or the admin browser) proves it later. */
       challenge: string;
-      invite: string | null;
       purpose: 'app' | 'admin';
       exp: number;
     }
@@ -45,9 +44,7 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   } catch {
     return null;
   }
-  const s = value as Partial<
-    OAuthState & { challenge: string; invite: string | null; person: string }
-  >;
+  const s = value as Partial<OAuthState & { challenge: string; person: string }>;
   if (s.purpose === 'youtube')
     return typeof s.person === 'string' &&
       /^[A-Za-z0-9_-]{1,128}$/.test(s.person) &&
@@ -58,13 +55,12 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   if (
     typeof s.challenge !== 'string' ||
     !CHALLENGE_PATTERN.test(s.challenge) ||
-    (s.invite !== null && typeof s.invite !== 'string') ||
     (s.purpose !== 'app' && s.purpose !== 'admin') ||
     typeof s.exp !== 'number' ||
     s.exp <= now
   )
     return null;
-  return { challenge: s.challenge, invite: s.invite ?? null, purpose: s.purpose, exp: s.exp };
+  return { challenge: s.challenge, purpose: s.purpose, exp: s.exp };
 }
 
 export const DEVICE_CHALLENGE_TTL_MS = 5 * 60 * 1000;

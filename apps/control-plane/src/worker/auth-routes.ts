@@ -13,8 +13,6 @@ import { bearerToken, invalid, limited, readJson, serverTime } from './http.js';
 import {
   CHALLENGE_PATTERN,
   normalizeEmail,
-  normalizeTeamInviteCode,
-  routeCodeHash,
   sha256Base64url,
   signChallenge,
   signState,
@@ -63,43 +61,6 @@ export type YouTubeCallback = (
   c: Parameters<MiddlewareHandler<AppEnv>>[0],
   state: Extract<OAuthState, { purpose: 'youtube' }>,
 ) => Promise<Response>;
-
-/**
- * Signs in a Google-verified identity: stores the person and accepts every live invite bound
- * to its email, plus `invite` when it is a live team invite this person may accept. An admin
- * sign-in stores nothing for an account that is not an admin.
- */
-async function admit(
-  c: Parameters<MiddlewareHandler<AppEnv>>[0],
-  identity: GoogleIdentity,
-  invite: string | null,
-  admin: boolean,
-): Promise<Person | null> {
-  if (!identity.emailVerified) return null;
-  const dir = c.var.directory;
-  const email = normalizeEmail(identity.email);
-  if (admin && !isAdmin(c.env, email)) return null;
-  const code = invite ? normalizeTeamInviteCode(invite) : null;
-  const [emailInvites, linkRow] = await Promise.all([
-    dir.emailInvites(email),
-    code ? dir.liveInviteByHash(routeCodeHash(c.env.SERVER_SECRET, 'team-invite', code)) : null,
-  ]);
-  const link = linkRow && (linkRow.email === null || linkRow.email === email) ? linkRow : null;
-  const owner = await dir.identityOwner('google', identity.sub);
-  const person = owner
-    ? (await dir.person(owner))!
-    : await dir.addIdentity((await dir.createDevicePerson()).id, {
-        provider: 'google',
-        subject: identity.sub,
-        email,
-        emailVerified: true,
-        name: identity.name,
-        picture: identity.picture,
-      });
-  const teams = new Set([...emailInvites, ...(link ? [link] : [])].map((row) => row.team_id));
-  for (const teamId of teams) await dir.join(teamId, person.id);
-  return person;
-}
 
 export function authRoutes(
   google: GoogleOAuth,
@@ -198,18 +159,12 @@ export function authRoutes(
 
   app.get('/google/start', (c) => {
     const challenge = c.req.query('challenge') ?? '';
-    const invite = c.req.query('invite') ?? null;
     const purpose = c.req.query('purpose') ?? 'app';
-    if (
-      !CHALLENGE_PATTERN.test(challenge) ||
-      (purpose !== 'app' && purpose !== 'admin') ||
-      (invite !== null && invite.length > 32)
-    )
+    if (!CHALLENGE_PATTERN.test(challenge) || (purpose !== 'app' && purpose !== 'admin'))
       return invalid(c);
     const now = c.var.directory.now();
     const state = signState(c.env.SERVER_SECRET, {
       challenge,
-      invite,
       purpose,
       exp: now + STATE_TTL_MS,
     });
@@ -234,41 +189,49 @@ export function authRoutes(
     if (verified?.purpose === 'youtube')
       return youtube ? youtube(c, verified) : c.json({ error: 'invalid_request' }, 400);
     const state = verified;
-    let ticketIdentity: VerifiedIdentity | null = null;
-    const toApp = (outcome: SignInOutcome, ticket?: string) => {
-      const query = new URLSearchParams({ status: outcome.status });
+    const toApp = (status: SignInOutcome['status'], ticket?: string) => {
+      const query = new URLSearchParams({ status });
       if (ticket) query.set('ticket', ticket);
       return c.redirect(`${c.env.APP_AUTH_REDIRECT}?${query}`, 302);
     };
-    const finish = async (outcome: SignInOutcome) => {
-      if (state?.purpose === 'admin' && admin) return admin(c, state, outcome);
-      if (outcome.status !== 'ok' || !state || !ticketIdentity) return toApp(outcome);
-      return toApp(outcome, await c.var.directory.createTicket(ticketIdentity, state.challenge));
-    };
+    const fail = (status: 'cancelled' | 'error') =>
+      state?.purpose === 'admin' && admin ? admin(c, state, { status }) : toApp(status);
     const error = c.req.query('error');
-    if (error) return finish({ status: error === 'access_denied' ? 'cancelled' : 'error' });
+    if (error) return fail(error === 'access_denied' ? 'cancelled' : 'error');
     const code = c.req.query('code');
-    if (!state || !code) return finish({ status: 'error' });
-    let identity: GoogleIdentity;
+    if (!state || !code) return fail('error');
+    let googleIdentity: GoogleIdentity;
     try {
-      identity = (await google.exchange(code, callbackUrl(c.env))).identity;
+      googleIdentity = (await google.exchange(code, callbackUrl(c.env))).identity;
     } catch (cause) {
       if (cause instanceof GoogleOAuthError) {
-        console.warn('google_exchange_failed', cause.code);
-        return finish({ status: 'error' });
+        console.warn('googleIdentityexchange_failed', cause.code);
+        return fail('error');
       }
       throw cause;
     }
-    ticketIdentity = {
+    if (!googleIdentity.emailVerified) return fail('error');
+    const identity: VerifiedIdentity = {
       provider: 'google',
-      subject: identity.sub,
-      email: identity.email,
-      emailVerified: identity.emailVerified,
-      name: identity.name,
-      picture: identity.picture,
+      subject: googleIdentity.sub,
+      email: normalizeEmail(googleIdentity.email),
+      emailVerified: true,
+      name: googleIdentity.name,
+      picture: googleIdentity.picture,
     };
-    const person = await admit(c, identity, state.invite, state.purpose === 'admin');
-    return finish(person ? { status: 'ok', person } : { status: 'error' });
+    const dir = c.var.directory;
+    if (state.purpose === 'admin' && admin) {
+      // An admin sign-in stores nothing for an account that is not an admin.
+      if (!isAdmin(c.env, identity.email)) return admin(c, state, { status: 'error' });
+      const linked = await linkIdentity(dir, null, identity);
+      return admin(
+        c,
+        state,
+        linked.ok ? { status: 'ok', person: linked.person } : { status: 'error' },
+      );
+    }
+    // The app redeems the ticket with its own session, which decides what the identity links to.
+    return toApp('ok', await dir.createTicket(identity, state.challenge));
   });
 
   const redeem = z
@@ -283,11 +246,14 @@ export function authRoutes(
     if (!input) return invalid(c);
     const dir = c.var.directory;
     const identity = await dir.redeemTicket(input.ticket, sha256Base64url(input.verifier));
-    const personId = identity ? await dir.identityOwner(identity.provider, identity.subject) : null;
-    const person = personId ? await dir.person(personId) : null;
-    if (!person) return c.json({ error: 'ticket_invalid' }, 401);
-    const token = await dir.createSession(person.id, input.deviceName ?? null);
-    return c.json({ token, person, serverTime: serverTime() });
+    if (!identity) return c.json({ error: 'ticket_invalid' }, 401);
+    const token = bearerToken(c);
+    const current = await dir.sessionPerson(token);
+    const result = await linkIdentity(dir, current, identity);
+    if (!result.ok) return c.json({ error: result.error }, 409);
+    return c.json(
+      await issueSession(dir, result.person, input.deviceName ?? null, current ? token : ''),
+    );
   });
 
   app.delete('/session', async (c) => {
@@ -320,6 +286,14 @@ export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
       })),
       serverTime: serverTime(),
     });
+  });
+  const rename = z.object({ name: z.string().trim().min(1).max(64).nullable() }).strict();
+  /** The name teammates see; device accounts start without one. */
+  app.patch('/', requirePerson(), async (c) => {
+    const input = await readJson(c, rename);
+    if (!input) return invalid(c);
+    const person = await c.var.directory.renamePerson(c.var.person.id, input.name);
+    return c.json({ person, serverTime: serverTime() });
   });
   /** Deletes the account for good: see account.ts. */
   app.delete('/', requirePerson(), async (c) => {
