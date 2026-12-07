@@ -5,20 +5,26 @@ import Foundation
 /// Use one OperationLog per store: two instances over the same store overwrite each other.
 public actor OperationLog {
     private let client: any MatchScoringClient & ScoringStateClient
-    private let credential: MatchCredential
+    private let credentials: any MatchCredentialSource
+    private let gameId: String
+    private let deviceId: String
     private let endpointScope: String
     private let store: any OperationLogStore
     private let now: @Sendable () -> Date
     /// Always equal to the store's committed record once loaded.
     private var record: OperationLogRecord?
+    /// In memory only: asked for on the first send, and again after a 401.
+    private var credential: MatchCredential?
     private var connection = Connection.offline
     private var flushing = false
 
-    public init(client: any MatchScoringClient & ScoringStateClient, credential: MatchCredential,
-                endpointScope: String, store: any OperationLogStore,
+    public init(client: any MatchScoringClient & ScoringStateClient, credentials: any MatchCredentialSource,
+                gameId: String, deviceId: String, endpointScope: String, store: any OperationLogStore,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.client = client
-        self.credential = credential
+        self.credentials = credentials
+        self.gameId = gameId
+        self.deviceId = deviceId
         self.endpointScope = endpointScope
         self.store = store
         self.now = now
@@ -30,9 +36,36 @@ public actor OperationLog {
                                      connection: connection, discarded: record?.discarded)
         }
         let projected = project(base, record.pending)
-        let canUndo = projected.scoring.canUndo && isScorer(projected.snapshot)
+        let canUndo = projected.snapshot.status == .active && projected.scoring.canUndo
+            && projected.snapshot.scorer.deviceId == deviceId
         return OperationLogState(match: projected.snapshot, canUndo: canUndo, queued: record.pending.count,
                                  connection: connection, discarded: record.discarded)
+    }
+
+    /// Seeds a log that has no base from a cached schedule snapshot so it can score offline:
+    /// upcoming and active only (`not_scorable` otherwise). No-op if a base exists.
+    public func seed(_ snapshot: MatchSnapshot) throws -> OperationLogState {
+        var record = try loaded()
+        guard record.base == nil else { return state() }
+        guard snapshot.id == gameId else { throw OperationLogError.scopeMismatch }
+        record.base = try LogProjection.seeded(snapshot)
+        try commit(record)
+        return state()
+    }
+
+    /// Offline "New match now": records the creation, sent before any command, and a base of the
+    /// match as the server will create it. Repeating the same creation is a no-op.
+    public func create(_ creation: MatchCreation, createdAt: Date) throws -> OperationLogState {
+        var record = try loaded()
+        if record.creation == creation { return state() }
+        guard creation.id == gameId, creation.deviceId == deviceId else { throw OperationLogError.scopeMismatch }
+        guard record.base == nil, record.pending.isEmpty else { throw ScoringError(code: "match_id_reused") }
+        // The server would refuse it forever, stranding every command queued behind it.
+        try ScoringEngine.validate(creation.rules)
+        record.creation = creation
+        record.base = LogProjection.created(creation, at: createdAt)
+        try commit(record)
+        return state()
     }
 
     /// Validates against the projection, persists, then sends. Throws `ScoringError` for an
@@ -41,11 +74,9 @@ public actor OperationLog {
         var record = try loaded()
         guard let base = record.base else { throw ScoringError(code: "not_synced") }
         let projected = project(base, record.pending)
-        guard credential.role == .score else { throw ScoringError(code: "scoring_access_required") }
-        guard operation == .takeOver || isScorer(projected.snapshot) else { throw ScoringError(code: "scorer_changed") }
-        _ = try advance(projected, by: operation)
-        let issuedAt = ServerDate.format(now().addingTimeInterval(record.serverOffset ?? 0))
-        record.pending.append(command(operation, on: projected.snapshot, issuedAt: issuedAt))
+        let issuedAt = now().addingTimeInterval(record.serverOffset ?? 0)
+        _ = try LogProjection.advance(projected, by: operation, deviceId: deviceId, at: issuedAt)
+        record.pending.append(command(operation, on: projected.snapshot, issuedAt: ServerDate.format(issuedAt)))
         try commit(record)
         await flush()
         return state()
@@ -55,8 +86,8 @@ public actor OperationLog {
     public func sync() async -> OperationLogState {
         do {
             _ = try loaded()
-            let response = try await client.snapshot(credential: credential)
-            guard response.snapshot.id == credential.gameId,
+            let response = try await authorized { try await self.client.snapshot(credential: $0) }
+            guard response.snapshot.id == gameId,
                   let serverDate = ServerDate.parse(response.serverTime) else {
                 connection = .failing
                 return state()
@@ -89,8 +120,8 @@ public actor OperationLog {
         defer { flushing = false }
         while let command = record?.pending.first {
             do {
-                let outcome = try await client.execute(command, credential: credential)
-                guard outcome.commandId == command.commandId, outcome.snapshot.id == credential.gameId else {
+                let outcome = try await authorized { try await self.client.execute(command, credential: $0) }
+                guard outcome.commandId == command.commandId, outcome.snapshot.id == gameId else {
                     connection = .failing
                     return
                 }
@@ -114,7 +145,7 @@ public actor OperationLog {
         record.pending.removeFirst()
         record.base = ConfirmedMatch(snapshot: outcome.snapshot, scoring: scoring ?? base.scoring)
         try commit(record)
-        let agrees = scoring.map { Self.scoringMatches(outcome.snapshot, $0) } ?? false
+        let agrees = scoring.map { LogProjection.agrees(outcome.snapshot, $0) } ?? false
         if !agrees || outcome.snapshot.revision != base.snapshot.revision + 1 { try await refetchScoring() }
     }
 
@@ -122,21 +153,26 @@ public actor OperationLog {
         guard var record, let base = record.base, record.pending.first == command else { return }
         let seatKept = outcome.snapshot.scorer.epoch == command.scorerEpoch
         if outcome.error == "revision_conflict" && seatKept && outcome.snapshot.revision != command.expectedRevision
-            && Self.scoringMatches(outcome.snapshot, base.scoring) {
+            && LogProjection.scoringMatches(outcome.snapshot, base.scoring) {
             // A metadata bump (e.g. an edit to an upcoming match): nothing queued was applied,
             // so reissue the never-sent queue on the new revision.
             var projected = ConfirmedMatch(snapshot: outcome.snapshot, scoring: base.scoring)
             record.base = projected
             record.pending = record.pending.map { old in
                 let fresh = self.command(old.operation, on: projected.snapshot, issuedAt: old.issuedAt)
-                projected = (try? advance(projected, by: old.operation)) ?? projected
+                projected = (try? advance(projected, by: old)) ?? projected
                 return fresh
             }
             try commit(record)
             return
         }
-        let elsewhere = outcome.snapshot.scorer.deviceId != credential.deviceId
-            || outcome.snapshot.scorer.epoch > command.scorerEpoch
+        // Scored elsewhere: the seat moved after the command was made, a scoring command found
+        // someone else in it, or a start or take-over lost to the scorer's points. A claim refused
+        // for its own sake (e.g. expired) leaves the seat where it was: rejected, not scored elsewhere.
+        let claimsSeat = command.operation == .takeOver || command.operation == .startMatch
+        let otherScored = !claimsSeat || !LogProjection.scoringMatches(outcome.snapshot, base.scoring)
+        let elsewhere = outcome.snapshot.scorer.epoch > command.scorerEpoch
+            || (outcome.snapshot.scorer.deviceId != deviceId && otherScored)
         let reason: DiscardedOperations.Reason = elsewhere || record.discarded?.reason == .scoredElsewhere
             ? .scoredElsewhere : .rejected(code: outcome.error ?? "rejected")
         // An unacknowledged earlier notice keeps its operations (and a take-over elsewhere stays
@@ -153,14 +189,20 @@ public actor OperationLog {
 
     /// Adopts `fresh` with its scoring state when nothing is pending and it is newer, or its scoring
     /// differs. A newer revision always refetches: another device can reach the same score by a
-    /// different sequence, which changes what undo restores.
+    /// different sequence, which changes what undo restores. The same revision and scoring with
+    /// other details (a base made offline) takes the server's snapshot as is.
     private func adopt(_ fresh: MatchSnapshot, serverOffset: TimeInterval) async throws {
         guard var record else { return }
         record.serverOffset = serverOffset
         try commit(record)
-        guard record.pending.isEmpty, needsAdoption(fresh, base: record.base) else { return }
+        guard record.pending.isEmpty else { return }
+        guard needsAdoption(fresh, base: record.base) else {
+            if record.base?.snapshot.revision == fresh.revision { record.base?.snapshot = fresh }
+            try commit(record)
+            return
+        }
         let checked = record.base
-        let response = try await client.scoringState(credential: credential)
+        let response = try await authorized { try await self.client.scoringState(credential: $0) }
         // Another call may have moved the log on while this one waited.
         guard var latest = self.record, latest.pending.isEmpty, latest.base == checked,
               response.revision == fresh.revision else { return }
@@ -171,56 +213,66 @@ public actor OperationLog {
     private func needsAdoption(_ fresh: MatchSnapshot, base: ConfirmedMatch?) -> Bool {
         guard let base else { return true }
         if fresh.revision > base.snapshot.revision { return true }
-        return fresh.revision == base.snapshot.revision && !Self.scoringMatches(fresh, base.scoring)
+        return fresh.revision == base.snapshot.revision && !LogProjection.agrees(fresh, base.scoring)
     }
 
     /// Replaces the base's scoring with the server's when it is for the base's revision. A later
     /// revision is left for `sync`, which compares the snapshot and refetches.
     private func refetchScoring() async throws {
-        let response = try await client.scoringState(credential: credential)
+        let response = try await authorized { try await self.client.scoringState(credential: $0) }
         guard var record, let base = record.base, response.revision == base.snapshot.revision else { return }
         record.base?.scoring = response.scoring
         try commit(record)
+    }
+
+    // MARK: Credential
+
+    /// Runs `call` with this device's credential, asking for one first if none is held. A 401 asks
+    /// once for a fresh credential and retries; a second 401 is reported like any failure.
+    private func authorized<T>(_ call: (MatchCredential) async throws -> T) async throws -> T {
+        let held = try await currentCredential()
+        do { return try await call(held) } catch MatchClientError.unauthorized {
+            if credential == held { credential = nil }
+            let fresh = try await currentCredential()
+            do { return try await call(fresh) } catch MatchClientError.unauthorized {
+                if credential == fresh { credential = nil }
+                throw MatchClientError.unauthorized
+            }
+        }
+    }
+
+    /// The held credential, or a new one: creating the match first when a creation is queued.
+    private func currentCredential() async throws -> MatchCredential {
+        if let credential { return credential }
+        let creating = try loaded().creation
+        let fresh = try await credentials.credential(gameId: gameId, creating: creating)
+        guard fresh.gameId == gameId, fresh.deviceId == deviceId else { throw MatchClientError.invalidResponse }
+        // The server has the match now: never create it again.
+        if let creating, var record, record.creation == creating {
+            record.creation = nil
+            try commit(record)
+        }
+        credential = fresh
+        return fresh
     }
 
     // MARK: Projection
 
     private func project(_ base: ConfirmedMatch, _ commands: [MatchCommand]) -> ConfirmedMatch {
         // Every queued command was checked against this projection when it was submitted.
-        commands.reduce(base) { projected, command in (try? advance(projected, by: command.operation)) ?? projected }
+        commands.reduce(base) { projected, command in (try? advance(projected, by: command)) ?? projected }
     }
 
-    /// `match` after `operation`, as the server applies it.
-    private func advance(_ match: ConfirmedMatch, by operation: MatchOperation) throws -> ConfirmedMatch {
-        var next = match
-        next.scoring = try ScoringEngine.apply(operation, to: match.scoring, rules: match.snapshot.rules)
-        next.snapshot.revision += 1
-        if operation == .takeOver {
-            next.snapshot.scorer = MatchScorer(deviceId: credential.deviceId, epoch: match.snapshot.scorer.epoch + 1)
-        } else {
-            next.snapshot.score = next.scoring.score
-            next.snapshot.completedSets = next.scoring.completedSets
-            next.snapshot.status = next.scoring.status
-            next.snapshot.endReason = next.scoring.endReason
-            next.snapshot.canUndo = next.scoring.canUndo
-            next.snapshot.pendingSetEnd = ScoringEngine.pendingSetEnd(next.scoring, rules: match.snapshot.rules)
-        }
-        return next
+    /// `match` after `command`, as the server applies it.
+    private func advance(_ match: ConfirmedMatch, by command: MatchCommand) throws -> ConfirmedMatch {
+        let issuedAt = ServerDate.parse(command.issuedAt) ?? now()
+        return try LogProjection.advance(match, by: command.operation, deviceId: deviceId, at: issuedAt)
     }
 
     private func command(_ operation: MatchOperation, on snapshot: MatchSnapshot, issuedAt: String) -> MatchCommand {
-        MatchCommand(commandId: UUID().uuidString, gameId: credential.gameId, deviceId: credential.deviceId,
+        MatchCommand(commandId: UUID().uuidString, gameId: gameId, deviceId: deviceId,
                      expectedRevision: snapshot.revision, scorerEpoch: snapshot.scorer.epoch,
                      issuedAt: issuedAt, operation: operation)
-    }
-
-    private func isScorer(_ snapshot: MatchSnapshot) -> Bool {
-        credential.role == .score && snapshot.scorer.deviceId == credential.deviceId
-    }
-
-    private static func scoringMatches(_ snapshot: MatchSnapshot, _ scoring: ScoringState) -> Bool {
-        snapshot.score == scoring.score && snapshot.completedSets == scoring.completedSets
-            && snapshot.status == scoring.status && snapshot.endReason == scoring.endReason
     }
 
     // MARK: Storage
@@ -230,12 +282,11 @@ public actor OperationLog {
         if let record { return record }
         let stored: OperationLogRecord?
         do { stored = try store.load() } catch { throw OperationLogError.storageFailure }
-        if let stored, stored.endpointScope != endpointScope || stored.gameId != credential.gameId
-            || stored.deviceId != credential.deviceId {
+        if let stored, stored.endpointScope != endpointScope || stored.gameId != gameId || stored.deviceId != deviceId {
             throw OperationLogError.scopeMismatch
         }
-        let record = stored ?? OperationLogRecord(endpointScope: endpointScope, gameId: credential.gameId,
-                                                  deviceId: credential.deviceId, base: nil, pending: [],
+        let record = stored ?? OperationLogRecord(endpointScope: endpointScope, gameId: gameId,
+                                                  deviceId: deviceId, base: nil, pending: [],
                                                   serverOffset: nil, discarded: nil)
         self.record = record
         return record

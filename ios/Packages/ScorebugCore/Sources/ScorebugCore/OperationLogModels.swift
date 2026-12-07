@@ -16,6 +16,12 @@ public protocol ScoringStateClient: Sendable {
     func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse
 }
 
+/// Gets this device's credential for the log's match: creates the match first when the log holds
+/// a queued creation (offline "New match now"), else joins (join is idempotent per device).
+public protocol MatchCredentialSource: Sendable {
+    func credential(gameId: String, creating: MatchCreation?) async throws -> MatchCredential
+}
+
 /// The last server-confirmed match: its snapshot and the scoring state (with undo history) behind it.
 public struct ConfirmedMatch: Codable, Equatable, Sendable {
     public var snapshot: MatchSnapshot
@@ -45,6 +51,8 @@ public struct DiscardedOperations: Codable, Equatable, Sendable {
 }
 
 /// The durable operation log for one match, device and endpoint. Holds no credential.
+/// A base the server has not confirmed yet (seeded from a cached snapshot, or a queued creation)
+/// is replaced by the server's answer to the first command.
 public struct OperationLogRecord: Codable, Equatable, Sendable {
     public var endpointScope: String
     public var gameId: String
@@ -57,9 +65,12 @@ public struct OperationLogRecord: Codable, Equatable, Sendable {
     public var serverOffset: TimeInterval?
     /// Shown until acknowledged.
     public var discarded: DiscardedOperations?
+    /// A queued "New match now": sent before any command, dropped once the server has the match.
+    public var creation: MatchCreation?
 
     public init(endpointScope: String, gameId: String, deviceId: String, base: ConfirmedMatch?,
-                pending: [MatchCommand], serverOffset: TimeInterval?, discarded: DiscardedOperations?) {
+                pending: [MatchCommand], serverOffset: TimeInterval?, discarded: DiscardedOperations?,
+                creation: MatchCreation? = nil) {
         self.endpointScope = endpointScope
         self.gameId = gameId
         self.deviceId = deviceId
@@ -67,6 +78,7 @@ public struct OperationLogRecord: Codable, Equatable, Sendable {
         self.pending = pending
         self.serverOffset = serverOffset
         self.discarded = discarded
+        self.creation = creation
     }
 }
 

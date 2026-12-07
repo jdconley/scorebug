@@ -3,7 +3,8 @@ import XCTest
 @testable import ScorebugCore
 
 final class OperationLogTests: XCTestCase {
-    private let credential = MatchCredential(gameId: "fixture-game", deviceId: "fixture-phone", role: .score, token: "scoped-secret")
+    private let gameId = "fixture-game"
+    private let deviceId = "fixture-phone"
     /// Server time. The phone's clock is deliberately one hour ahead of it.
     private let date = Date(timeIntervalSince1970: 1_789_347_600)
 
@@ -490,7 +491,9 @@ final class OperationLogTests: XCTestCase {
         _ = try await first.submit(.undo)
         let stored = try XCTUnwrap(JSONFileOperationLogStore(url: url).load()).pending
         XCTAssertEqual(stored.count, 3)
-        XCTAssertFalse(try String(contentsOf: url).contains(credential.token))
+        let tokens = await server.issuedTokens
+        XCTAssertFalse(tokens.isEmpty)
+        for token in tokens { XCTAssertFalse(try String(contentsOf: url).contains(token)) }
         let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(permissions?.intValue, 0o600)
 
@@ -520,10 +523,9 @@ final class OperationLogTests: XCTestCase {
         await server.setNetwork(.online)
         let before = await server.requests
         for mismatch in ["scope", "game", "device"] {
-            var other = credential
-            if mismatch == "game" { other.gameId = "other-game" }
-            if mismatch == "device" { other.deviceId = "other-device" }
-            let log = log(server, store: store, scope: mismatch == "scope" ? "other-account" : "server/account", credential: other)
+            let log = log(server, store: store, scope: mismatch == "scope" ? "other-account" : "server/account",
+                          gameId: mismatch == "game" ? "other-game" : gameId,
+                          deviceId: mismatch == "device" ? "other-device" : deviceId)
             do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Must block \(mismatch)") }
             catch let error as OperationLogError { XCTAssertEqual(error, .scopeMismatch) }
             let state = await log.sync()
@@ -547,7 +549,8 @@ final class OperationLogTests: XCTestCase {
             pending: [MatchCommand(commandId: "c1", gameId: "fixture-game", deviceId: "fixture-phone", expectedRevision: 0,
                                    scorerEpoch: 1, issuedAt: iso(date), operation: .endSet(winner: .home, overrideReason: "Forfeit"))],
             serverOffset: -3600,
-            discarded: DiscardedOperations(reason: .rejected(code: "match_ended"), operations: [.undo]))
+            discarded: DiscardedOperations(reason: .rejected(code: "match_ended"), operations: [.undo]),
+            creation: try fixtureCreation())
         try store.save(record)
         XCTAssertEqual(try store.load(), record)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path),
@@ -558,20 +561,383 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), corrupt)
     }
 
+    // MARK: Match lifecycle
+
+    func testProjectionMirrorsTheServerLifecycle() async throws {
+        let server = try server()
+        await server.makeUpcoming(scorer: "fixture-phone")
+        let log = log(server, store: MemoryLogStore())
+        _ = await log.sync()
+        await server.setNetwork(.offline)
+
+        var state = try await log.submit(.takeOver)
+        XCTAssertEqual(state.match?.status, .upcoming, "A take-over does not start it")
+        XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "fixture-phone", epoch: 2))
+        XCTAssertNil(state.match?.startedAt)
+        state = try await log.submit(.awardPoint(side: .home))
+        XCTAssertEqual(state.match?.status, .active, "Its first point starts it")
+        XCTAssertEqual(state.match?.startedAt, date, "At the command's time")
+        XCTAssertEqual(state.match?.scorer.epoch, 2)
+        XCTAssertTrue(state.canUndo)
+        state = try await log.submit(.startMatch)
+        XCTAssertEqual(state.match?.scorer.epoch, 2, "Starting an active match takes no seat")
+        XCTAssertEqual(state.match?.revision, 3)
+        state = try await log.submit(.endMatch(reason: "Rain"))
+        XCTAssertEqual(state.match?.status, .ended)
+        XCTAssertEqual(state.match?.endedAt, date)
+        XCTAssertFalse(state.canUndo)
+        do { _ = try await log.submit(.startMatch); XCTFail("Ended") }
+        catch let error as ScoringError { XCTAssertEqual(error.code, "match_ended") }
+
+        await server.setNetwork(.online)
+        state = await log.sync()
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertNil(state.discarded)
+        let live = await server.currentSnapshot()
+        XCTAssertEqual(state.match, live, "The projection was the server's answer")
+        let applied = await server.applied.map(\.operation)
+        XCTAssertEqual(applied, [.takeOver, .awardPoint(side: .home), .startMatch, .endMatch(reason: "Rain")])
+    }
+
+    func testSeededUpcomingMatchStartsOfflineAndSyncsAsTheScorer() async throws {
+        let server = try server()
+        await server.makeUpcoming()
+        let cached = await server.currentSnapshot()
+        let store = MemoryLogStore()
+        let log = log(server, store: store, skew: 0)
+        await server.setNetwork(.offline)
+
+        var state = try await log.seed(cached)
+        XCTAssertEqual(state.match, cached)
+        XCTAssertEqual(store.value?.base?.scoring, .initial)
+        do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Its creator holds the seat until it starts") }
+        catch let error as ScoringError { XCTAssertEqual(error.code, "scorer_changed") }
+
+        state = try await log.submit(.startMatch)
+        XCTAssertEqual(state.match?.status, .active)
+        XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "fixture-phone", epoch: 2))
+        XCTAssertEqual(state.match?.startedAt, date)
+        XCTAssertEqual(state.match?.revision, 1)
+        state = try await log.submit(.awardPoint(side: .home))
+        XCTAssertEqual(state.match?.score.home, 1)
+        XCTAssertTrue(state.canUndo)
+        XCTAssertEqual(state.queued, 2)
+        XCTAssertEqual(state.connection, .offline)
+
+        await server.setNetwork(.online)
+        state = await log.sync()
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertNil(state.discarded)
+        let applied = await server.applied.map(\.operation)
+        XCTAssertEqual(applied, [.startMatch, .awardPoint(side: .home)])
+        let live = await server.currentSnapshot()
+        XCTAssertEqual(state.match, live)
+        XCTAssertEqual(live.startedAt, date)
+    }
+
+    func testSeededActiveMatchUndoesOnlyItsOwnPointsUntilTheServerHistoryArrives() async throws {
+        let server = try server()
+        for side in [MatchSide.home, .away, .home] { await server.otherDeviceScores(side) }
+        let cached = await server.currentSnapshot()
+        XCTAssertTrue(cached.canUndo)
+        let store = MemoryLogStore()
+        let log = log(server, store: store, skew: 0)
+        await server.setNetwork(.offline)
+
+        var state = try await log.seed(cached)
+        XCTAssertEqual(state.match?.score, MatchScore(home: 2, away: 1, set: 1, homeSets: 0, awaySets: 0))
+        XCTAssertEqual(store.value?.base?.scoring.history, [])
+        XCTAssertFalse(state.canUndo, "No history offline")
+        _ = try await log.submit(.awardPoint(side: .away))
+        state = try await log.submit(.undo)
+        XCTAssertEqual(state.match?.score, MatchScore(home: 2, away: 1, set: 1, homeSets: 0, awaySets: 0))
+        XCTAssertFalse(state.canUndo)
+        do { _ = try await log.submit(.undo); XCTFail("Undo reaches only this device's points") }
+        catch let error as ScoringError { XCTAssertEqual(error.code, "nothing_to_undo") }
+
+        await server.setNetwork(.online)
+        state = await log.sync()
+        XCTAssertEqual(state.queued, 0)
+        let serverScoring = await server.scoring
+        XCTAssertEqual(store.value?.base?.scoring, serverScoring)
+        XCTAssertTrue(state.canUndo)
+    }
+
+    func testSyncFetchesTheHistoryASeededActiveMatchLacks() async throws {
+        let server = try server()
+        for side in [MatchSide.home, .away] { await server.otherDeviceScores(side) }
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        _ = try await log.seed(await server.currentSnapshot())
+        let state = await log.sync()
+        let serverScoring = await server.scoring
+        XCTAssertEqual(store.value?.base?.scoring, serverScoring, "Same revision, but the server can undo")
+        XCTAssertTrue(state.canUndo)
+    }
+
+    func testSeedRefusesEndedAndUnknownMatchesAndKeepsAnExistingBase() async throws {
+        let server = try server()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        var cached = await server.currentSnapshot()
+        for status in [MatchStatus.ended, .unknown] {
+            cached.status = status
+            do { _ = try await log.seed(cached); XCTFail("Must refuse \(status)") }
+            catch let error as ScoringError { XCTAssertEqual(error.code, "not_scorable") }
+            let state = await log.state()
+            XCTAssertNil(state.match)
+        }
+        cached.status = .active
+        cached.id = "other-game"
+        do { _ = try await log.seed(cached); XCTFail("Another match") }
+        catch let error as OperationLogError { XCTAssertEqual(error, .scopeMismatch) }
+
+        _ = await log.sync()
+        let base = try XCTUnwrap(store.value?.base)
+        cached.id = gameId
+        cached.teams.home.name = "Stale"
+        let state = try await log.seed(cached)
+        XCTAssertEqual(store.value?.base, base)
+        XCTAssertEqual(state.match?.teams.home.name, "Spikers")
+    }
+
+    func testSubmitRefusesAnUnknownOrEndedMatch() async throws {
+        let server = try server()
+        var ended = ScoringState.initial
+        ended.status = .ended
+        ended.endReason = "Rain"
+        for (status, scoring, code) in [(MatchStatus.unknown, ScoringState.initial, "not_scorable"), (.ended, ended, "match_ended")] {
+            var snapshot = try fixtureSnapshot()
+            snapshot.status = status
+            let store = MemoryLogStore()
+            try store.save(OperationLogRecord(endpointScope: "server/account", gameId: gameId, deviceId: deviceId,
+                                              base: ConfirmedMatch(snapshot: snapshot, scoring: scoring),
+                                              pending: [], serverOffset: nil, discarded: nil))
+            let log = log(server, store: store)
+            for operation in [MatchOperation.startMatch, .takeOver, .awardPoint(side: .home)] {
+                do { _ = try await log.submit(operation); XCTFail("\(status) refuses \(operation)") }
+                catch let error as ScoringError { XCTAssertEqual(error.code, code) }
+            }
+            let state = await log.state()
+            XCTAssertFalse(state.canUndo)
+            XCTAssertEqual(store.value?.pending, [])
+        }
+        let requests = await server.requests
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testOfflineStartRebasesOverAnEditToTheUpcomingMatch() async throws {
+        let server = try server()
+        await server.makeUpcoming()
+        let log = log(server, store: MemoryLogStore())
+        _ = await log.sync()
+        _ = await log.sync()
+        let scoringRequests = await server.scoringRequests
+        XCTAssertEqual(scoringRequests, 1, "An upcoming match agrees with its scoring state")
+        await server.setNetwork(.offline)
+        _ = try await log.submit(.startMatch)
+        _ = try await log.submit(.awardPoint(side: .home))
+        await server.editMetadata()
+        await server.setNetwork(.online)
+
+        let state = await log.sync()
+        XCTAssertNil(state.discarded)
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.match?.teams.home.name, "Renamed")
+        XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "fixture-phone", epoch: 2))
+        let applied = await server.applied.map(\.operation)
+        XCTAssertEqual(applied, [.startMatch, .awardPoint(side: .home)])
+    }
+
+    func testFirstClaimWinsWhenTwoDevicesStartTheSameUpcomingMatchOffline() async throws {
+        let server = try server()
+        await server.makeUpcoming()
+        let cached = await server.currentSnapshot()
+        let first = log(server, store: MemoryLogStore(), deviceId: "phone-a", skew: 0)
+        let second = log(server, store: MemoryLogStore(), deviceId: "phone-b", skew: 0)
+        await server.setNetwork(.offline)
+        for log in [first, second] {
+            _ = try await log.seed(cached)
+            _ = try await log.submit(.startMatch)
+            _ = try await log.submit(.awardPoint(side: .home))
+        }
+        _ = try await second.submit(.awardPoint(side: .away))
+        await server.setNetwork(.online)
+
+        var state = await first.sync()
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertNil(state.discarded)
+        state = await second.sync()
+        XCTAssertEqual(state.discarded, DiscardedOperations(reason: .scoredElsewhere,
+                                                            operations: [.startMatch, .awardPoint(side: .home), .awardPoint(side: .away)]))
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "phone-a", epoch: 2))
+        XCTAssertEqual(state.match?.score, MatchScore(home: 1, away: 0, set: 1, homeSets: 0, awaySets: 0))
+        XCTAssertFalse(state.canUndo)
+        let applied = await server.applied
+        XCTAssertEqual(applied.map(\.deviceId), ["phone-a", "phone-a"])
+    }
+
+    func testExpiredOfflineStartIsRejectedNotScoredElsewhere() async throws {
+        let server = try server()
+        await server.makeUpcoming()
+        await server.setExpiry(10)
+        let log = log(server, store: MemoryLogStore(), skew: 0)
+        await server.setNetwork(.offline)
+        _ = try await log.seed(await server.currentSnapshot())
+        _ = try await log.submit(.startMatch)
+        await server.advance(seconds: 11)
+        await server.setNetwork(.online)
+        let state = await log.sync()
+        XCTAssertEqual(state.discarded, DiscardedOperations(reason: .rejected(code: "command_expired"), operations: [.startMatch]))
+        XCTAssertEqual(state.match?.status, .upcoming)
+        XCTAssertEqual(state.match?.scorer.deviceId, "owner-phone")
+    }
+
+    func testOfflineStartLostToTheCreatorScoringIsScoredElsewhere() async throws {
+        let server = try server()
+        await server.makeUpcoming()
+        let log = log(server, store: MemoryLogStore(), skew: 0)
+        await server.setNetwork(.offline)
+        _ = try await log.seed(await server.currentSnapshot())
+        _ = try await log.submit(.startMatch)
+        _ = try await log.submit(.awardPoint(side: .home))
+        await server.otherDeviceScores(.away)
+        await server.setNetwork(.online)
+        let state = await log.sync()
+        XCTAssertEqual(state.discarded, DiscardedOperations(reason: .scoredElsewhere,
+                                                            operations: [.startMatch, .awardPoint(side: .home)]))
+        XCTAssertEqual(state.match?.score.away, 1)
+    }
+
+    func testOfflineCreationIsSentOnceBeforeTheFirstCommandAndSurvivesRelaunch() async throws {
+        let url = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let server = try server()
+        await server.removeMatch()
+        await server.setNetwork(.offline)
+        let creation = try fixtureCreation()
+        let first = log(server, store: JSONFileOperationLogStore(url: url), skew: 0)
+
+        var state = try await first.create(creation, createdAt: date)
+        XCTAssertEqual(state.match?.id, gameId)
+        XCTAssertEqual(state.match?.status, .active)
+        XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: deviceId, epoch: 1))
+        XCTAssertEqual(state.match?.revision, 0)
+        XCTAssertEqual(state.match?.startedAt, date)
+        XCTAssertEqual(state.match?.teams, creation.teams)
+        XCTAssertEqual(state.match?.rules, creation.rules)
+        _ = try await first.submit(.awardPoint(side: .home))
+        state = try await first.submit(.awardPoint(side: .home))
+        XCTAssertEqual(state.queued, 2)
+        XCTAssertEqual(state.connection, .offline)
+        state = await first.sync()
+        XCTAssertEqual(state.connection, .offline)
+        XCTAssertEqual(state.queued, 2, "A failed credential keeps the queue")
+        XCTAssertEqual(try JSONFileOperationLogStore(url: url).load()?.creation, creation)
+
+        let second = log(server, store: JSONFileOperationLogStore(url: url), skew: 0)
+        await server.setNetwork(.online)
+        state = await second.sync()
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.connection, .online)
+        XCTAssertEqual(state.match?.score.home, 2)
+        XCTAssertNil(try JSONFileOperationLogStore(url: url).load()?.creation, "Dropped once the server has the match")
+        let applied = await server.applied.map(\.operation)
+        XCTAssertEqual(applied, [.awardPoint(side: .home), .awardPoint(side: .home)])
+        _ = await second.sync()
+
+        let third = log(server, store: JSONFileOperationLogStore(url: url), skew: 0)
+        state = await third.sync()
+        XCTAssertEqual(state.connection, .online)
+        let requests = await server.credentialRequests
+        XCTAssertEqual(requests.map(\.creating), [creation, nil], "Created once, then joined")
+    }
+
+    func testCreatedMatchTakesTheServerSnapshotOnSync() async throws {
+        let server = try server()
+        await server.removeMatch()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        var state = try await log.create(try fixtureCreation(), createdAt: date.addingTimeInterval(3600))
+        XCTAssertEqual(state.match?.order, 0)
+        state = await log.sync()
+        let live = await server.currentSnapshot()
+        XCTAssertEqual(state.match, live, "Same revision and scoring: the server's details win")
+        XCTAssertEqual(store.value?.base?.snapshot, live)
+        XCTAssertNil(store.value?.creation)
+    }
+
+    func testCreateRefusesAnotherMatchOrAnExistingOne() async throws {
+        let server = try server()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        var creation = try fixtureCreation()
+        creation.id = "other-game"
+        do { _ = try await log.create(creation, createdAt: date); XCTFail("Another match") }
+        catch let error as OperationLogError { XCTAssertEqual(error, .scopeMismatch) }
+        creation.id = gameId
+        creation.rules.bestOf = 4
+        do { _ = try await log.create(creation, createdAt: date); XCTFail("Invalid rules never reach the server") }
+        catch let error as ScoringError { XCTAssertEqual(error.code, "invalid_rules") }
+        XCTAssertNil(store.value)
+
+        creation.rules.bestOf = 3
+        _ = try await log.create(creation, createdAt: date)
+        let saved = store.value
+        XCTAssertEqual(saved?.creation, creation)
+        _ = try await log.create(creation, createdAt: date)
+        XCTAssertEqual(store.value, saved, "Repeating it is a no-op")
+        creation.court = "Court 9"
+        do { _ = try await log.create(creation, createdAt: date); XCTFail("The log already holds this match") }
+        catch let error as ScoringError { XCTAssertEqual(error.code, "match_id_reused") }
+        XCTAssertEqual(store.value, saved)
+    }
+
+    func testUnauthorizedAsksForAFreshCredentialOnce() async throws {
+        let server = try server()
+        let log = log(server, store: MemoryLogStore())
+        _ = await log.sync()
+        var requests = await server.credentialRequests.count
+        XCTAssertEqual(requests, 1, "Asked once, then held")
+
+        await server.revokeTokens()
+        var state = try await log.submit(.awardPoint(side: .home))
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.connection, .online)
+        requests = await server.credentialRequests.count
+        XCTAssertEqual(requests, 2)
+        let applied = await server.applied
+        XCTAssertEqual(applied.count, 1)
+
+        await server.setRejectsTokens(true)
+        state = await log.sync()
+        XCTAssertEqual(state.connection, .failing)
+        requests = await server.credentialRequests.count
+        XCTAssertEqual(requests, 3, "One fresh credential, never a loop")
+    }
+
     // MARK: Helpers
 
-    private func log(_ server: FakeScoringServer, store: any OperationLogStore,
-                     scope: String = "server/account", credential: MatchCredential? = nil) -> OperationLog {
-        let local = date.addingTimeInterval(3600)
-        return OperationLog(client: server, credential: credential ?? self.credential, endpointScope: scope,
-                            store: store, now: { local })
+    /// `skew` is how far the phone's clock runs ahead of the server's. A log that has never synced
+    /// has no server offset, so offline tests that seed use an honest clock.
+    private func log(_ server: FakeScoringServer, store: any OperationLogStore, scope: String = "server/account",
+                     gameId: String = "fixture-game", deviceId: String = "fixture-phone",
+                     skew: TimeInterval = 3600) -> OperationLog {
+        let local = date.addingTimeInterval(skew)
+        return OperationLog(client: server, credentials: FakeCredentials(server: server, deviceId: deviceId),
+                            gameId: gameId, deviceId: deviceId, endpointScope: scope, store: store, now: { local })
     }
 
-    private func fixtureSnapshot() throws -> MatchSnapshot {
-        struct Fixture: Decodable { let snapshot: MatchSnapshot }
+    private struct Fixture: Decodable { let creation: MatchCreation; let snapshot: MatchSnapshot }
+
+    private func fixture() throws -> Fixture {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "match-v1", withExtension: "json", subdirectory: "Fixtures"))
-        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).snapshot
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
+
+    private func fixtureSnapshot() throws -> MatchSnapshot { try fixture().snapshot }
+    private func fixtureCreation() throws -> MatchCreation { try fixture().creation }
 
     private func server() throws -> FakeScoringServer {
         FakeScoringServer(match: try fixtureSnapshot(), date: date)
@@ -607,11 +973,33 @@ private final class MemoryLogStore: OperationLogStore, @unchecked Sendable {
     }
 }
 
+private struct CredentialRequest: Equatable {
+    var deviceId: String
+    var creating: MatchCreation?
+}
+
+/// One device's credential source over the fake server: creates when asked, else joins.
+private struct FakeCredentials: MatchCredentialSource {
+    let server: FakeScoringServer
+    let deviceId: String
+
+    func credential(gameId: String, creating: MatchCreation?) async throws -> MatchCredential {
+        try await server.issue(gameId: gameId, deviceId: deviceId, creating: creating)
+    }
+}
+
 /// A scoring server with the real rules (dedupe by command ID, then revision and scorer checks,
-/// scoring through the engine). It can go offline, lose a reply, and play a second device.
+/// scoring through the engine, part 3's seat and start rules, match times from the command).
+/// It can go offline, lose a reply, revoke tokens, and play a second device.
 private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     enum Network { case online, offline }
     private var match: MatchSnapshot
+    private var exists = true
+    private var creation: MatchCreation?
+    private var tokens: Set<String> = []
+    private var rejectsTokens = false
+    private(set) var issuedTokens: [String] = []
+    private(set) var credentialRequests: [CredentialRequest] = []
     private(set) var scoring = ScoringState.initial
     private var date: Date
     private var network = Network.online
@@ -651,6 +1039,47 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     func prime(score: MatchScore, revision: Int) { scoring.score = score; match.revision = revision }
     func editMetadata() { match.teams.home.name = "Renamed"; match.revision += 1 }
     func setFailScoringState(_ fail: Bool) { failScoringState = fail }
+    func currentSnapshot() -> MatchSnapshot { current }
+    /// Scheduled by `scorer` (its creator) and not started.
+    func makeUpcoming(scorer: String = "owner-phone") {
+        match.startedAt = nil
+        match.scorer = MatchScorer(deviceId: scorer, epoch: 1)
+    }
+    func removeMatch() { exists = false }
+    func revokeTokens() { tokens = [] }
+    func setRejectsTokens(_ rejects: Bool) { rejectsTokens = rejects }
+
+    func issue(gameId: String, deviceId: String, creating: MatchCreation?) throws -> MatchCredential {
+        try reachable()
+        credentialRequests.append(CredentialRequest(deviceId: deviceId, creating: creating))
+        if let creating { try create(creating) }
+        guard exists, gameId == match.id else { throw MatchClientError.http(status: 404, code: "not_found") }
+        let token = UUID().uuidString
+        tokens.insert(token)
+        issuedTokens.append(token)
+        return MatchCredential(gameId: gameId, deviceId: deviceId, role: .score, token: token)
+    }
+
+    /// `MatchStore.create`: idempotent on the ID for an identical request.
+    private func create(_ request: MatchCreation) throws {
+        if exists {
+            guard request == creation else { throw MatchClientError.http(status: 409, code: "match_id_reused") }
+            return
+        }
+        creation = request
+        exists = true
+        scoring = .initial
+        match = MatchSnapshot(id: request.id, createdAt: iso(date), revision: 0, teams: request.teams, rules: request.rules,
+                              score: scoring.score, completedSets: [], status: .active, endReason: nil, canUndo: false,
+                              scorer: MatchScorer(deviceId: request.deviceId, epoch: 1),
+                              scorebugStyle: request.scorebugStyle ?? .bar, scheduledAt: request.scheduledAt, order: 1,
+                              tournament: request.tournament, court: request.court, startedAt: request.start ? date : nil)
+    }
+
+    private func authorize(_ credential: MatchCredential) throws {
+        guard !rejectsTokens, tokens.contains(credential.token) else { throw MatchClientError.unauthorized }
+        guard exists else { throw MatchClientError.http(status: 404, code: "not_found") }
+    }
     func otherDeviceTakesOver(_ deviceId: String = "other-phone") {
         match.scorer = MatchScorer(deviceId: deviceId, epoch: match.scorer.epoch + 1)
         match.revision += 1
@@ -665,9 +1094,9 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
         var snapshot = match
         snapshot.score = scoring.score
         snapshot.completedSets = scoring.completedSets
-        snapshot.status = scoring.status
+        snapshot.status = scoring.status == .ended ? .ended : match.startedAt == nil ? .upcoming : .active
         snapshot.endReason = scoring.endReason
-        snapshot.canUndo = scoring.canUndo
+        snapshot.canUndo = snapshot.status == .active && scoring.canUndo
         snapshot.pendingSetEnd = ScoringEngine.pendingSetEnd(scoring, rules: match.rules)
         return snapshot
     }
@@ -679,11 +1108,13 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
 
     func snapshot(credential: MatchCredential) async throws -> MatchSnapshotResponse {
         try reachable()
+        try authorize(credential)
         return MatchSnapshotResponse(snapshot: current, serverTime: iso(date))
     }
 
     func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse {
         try reachable()
+        try authorize(credential)
         scoringRequests += 1
         if failScoringState { throw FakeFailure() }
         return ScoringStateResponse(revision: match.revision, scoring: scoring)
@@ -691,11 +1122,13 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
 
     func receipt(commandId: String, credential: MatchCredential) async throws -> CommandOutcome? {
         try reachable()
+        try authorize(credential)
         return outcomes[commandId]
     }
 
     func execute(_ command: MatchCommand, credential: MatchCredential) async throws -> CommandOutcome {
         try reachable()
+        try authorize(credential)
         if failExecute { throw FakeFailure() }
         sent.append(command)
         if let observer { observations.append(observer(command)) }
@@ -708,23 +1141,27 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
         }
         if let stored = outcomes[command.commandId] { return try reply(stored) }
         var error: String?
-        let age = date.timeIntervalSince(ISO8601DateFormatter.fractional.date(from: command.issuedAt)!)
+        let issuedAt = ISO8601DateFormatter.fractional.date(from: command.issuedAt)!
+        let age = date.timeIntervalSince(issuedAt)
+        let status = current.status
+        let seat = command.operation == .takeOver || (command.operation == .startMatch && status == .upcoming)
         if credential.role != .score { error = "scoring_access_required" }
         else if scoring.status == .ended { error = "match_ended" }
         else if age < -5 { error = "clock_skew" }
         else if let expiry, age > expiry { error = "command_expired" }
         else if command.expectedRevision != match.revision { error = "revision_conflict" }
-        else if command.scorerEpoch != match.scorer.epoch
-                    || (command.operation != .takeOver && command.deviceId != match.scorer.deviceId) {
+        else if command.scorerEpoch != match.scorer.epoch || (!seat && command.deviceId != match.scorer.deviceId) {
             error = "scorer_changed"
         } else {
             do {
-                if command.operation == .takeOver {
-                    match.scorer = MatchScorer(deviceId: command.deviceId, epoch: match.scorer.epoch + 1)
-                } else {
+                if seat { match.scorer = MatchScorer(deviceId: command.deviceId, epoch: match.scorer.epoch + 1) }
+                if command.operation != .takeOver && command.operation != .startMatch {
                     if drifts { drifts = false; scoring.score.away += 1 }
                     scoring = try ScoringEngine.apply(command.operation, to: scoring, rules: match.rules)
                 }
+                // Part 3's start rule; times are the command's (task 3b).
+                if status == .upcoming && command.operation != .takeOver { match.startedAt = issuedAt }
+                if scoring.status == .ended { match.endedAt = issuedAt }
                 match.revision += skipRevision ? 2 : 1
                 applied.append(command)
             } catch let rejection as ScoringError { error = rejection.code }
