@@ -1,6 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
+import { agentOAuth, revokeAgentGrants } from '../src/worker/agent-oauth.js';
+import { connectAgent } from './agent-client.js';
 import { count, harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 type Json = Record<string, any>;
@@ -106,4 +108,30 @@ it('a member leaves their teams, and invites to their email go with them', async
   const again = await h.signIn('parent@example.com');
   const me = (await (await h.call('/v1/me', { headers: h.auth(again.token) })).json()) as Json;
   expect(me.teams).toEqual([]);
+});
+
+const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+const mcp = (token: string) =>
+  h.json('/mcp', ping, {
+    headers: { ...h.auth(token), accept: 'application/json, text/event-stream' },
+  });
+
+it('disconnects every AI agent the person connected', async () => {
+  const sam = await h.signIn('sam@example.com');
+  const first = await connectAgent(h, 'sam@example.com');
+  const second = await connectAgent(h, 'sam@example.com');
+  const { helpers } = agentOAuth(env);
+  expect((await helpers.listUserGrants(sam.personId)).items).toHaveLength(2);
+  for (const { accessToken } of [first, second]) expect((await mcp(accessToken)).status).toBe(200);
+
+  expect((await deleteAccount(sam.token)).status).toBe(204);
+  for (const { accessToken } of [first, second]) expect((await mcp(accessToken)).status).toBe(401);
+  expect((await helpers.listUserGrants(sam.personId)).items).toEqual([]);
+});
+
+it('revokes grants across pages', async () => {
+  const sam = await h.signIn('sam@example.com');
+  for (let i = 0; i < 3; i++) await connectAgent(h, 'sam@example.com');
+  await revokeAgentGrants(env, sam.personId, 1);
+  expect((await agentOAuth(env).helpers.listUserGrants(sam.personId)).items).toEqual([]);
 });

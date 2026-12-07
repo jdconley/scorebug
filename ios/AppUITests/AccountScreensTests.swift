@@ -1,8 +1,9 @@
 import XCTest
 
 /// First run and account screens against a local Worker, with a screenshot of each: Welcome, the
-/// sign-in sheet, Create a team, joining by team code (which asks a name), and Settings for a
-/// device account and then a signed-in one. Simulator QA, run by hand like ScreenTourTests:
+/// sign-in sheet, Create a team, joining by team code (which asks a name), Settings and its AI
+/// agent screen for a device account, linking Google from there, then both signed in. Simulator
+/// QA, run by hand like ScreenTourTests:
 ///   SCOREBUG_TEST_TOUR=<dir>      where PNGs are written (also kept as test attachments)
 ///   SCOREBUG_TEST_API_URL=<url>   the local Worker (ios/AppUITests/LocalWorker)
 final class AccountScreensTests: XCTestCase {
@@ -75,11 +76,33 @@ final class AccountScreensTests: XCTestCase {
         XCTAssertTrue(google.waitForExistence(timeout: 5))
         shot("a06-settings-device-only")
 
-        google.tap()
+        // Settings › AI agent: a device account is asked to sign in first, and links from there.
+        app.buttons["settings.agent"].tap()
+        let url = app.staticTexts["https://scorebug.live/mcp"]
+        XCTAssertTrue(url.waitForExistence(timeout: 5), "the agent screen shows the server URL")
+        XCTAssertTrue(app.otherElements["agent.signInFirst"].waitForExistence(timeout: 5), "a device account sees Sign in first")
+        shot("a07-agent-device-only")
+        app.swipeUp()
+        shot("a08-agent-device-only-end")
+        app.swipeDown()
+
+        app.buttons["signIn.google"].tap()
         let proceed = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Continue"]
         if proceed.waitForExistence(timeout: 20) { proceed.tap() }
+        XCTAssertTrue(app.otherElements["agent.signInFirst"].waitForNonExistence(timeout: 20), "linked: Sign in first goes away")
+        XCTAssertTrue(url.exists)
+        let copy = app.buttons["agent.copyURL"]
+        copy.tap()
+        XCTAssertEqual(copy.label, "Copied")
+        shot("a09-agent-signed-in")
+        app.swipeUp()
+        shot("a10-agent-signed-in-end")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["settings.signOut"].waitForExistence(timeout: 20))
-        shot("a07-settings-signed-in")
+        shot("a11-settings-signed-in")
+        app.swipeUp()
+        shot("a12-settings-signed-in-end")
 
         app.buttons["settings.signOut"].tap()
         app.sheets.buttons["Sign out"].firstMatch.tap()

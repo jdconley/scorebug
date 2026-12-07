@@ -26,7 +26,7 @@ struct WelcomeView: View {
                         .presentationDetents([.medium, .large])
                 case .join: JoinSheet(app: app)
                 case .signIn: SignInSheet(app: app).presentationDetents([.medium, .large])
-                case .settings: SettingsSheet(app: app, camera: camera)
+                case .settings: SettingsView(app: app, camera: camera)
                 case .developer: DeveloperServerSheet(app: app)
                 }
             }

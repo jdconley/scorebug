@@ -4,6 +4,8 @@ import type { TeamObject } from './team-object.js';
 /** Bindings from wrangler.jsonc, plus the secrets set with `wrangler secret put`. */
 export interface Env {
   DB: D1Database;
+  /** The agent API's OAuth server storage: clients, grants and tokens (hashed). */
+  OAUTH_KV: KVNamespace;
   /** Files in public/ (fonts and icons). Cloudflare serves them before the Worker runs. */
   ASSETS: Fetcher;
   TEAM: DurableObjectNamespace<TeamObject>;
@@ -26,6 +28,8 @@ export interface Env {
    * keeps a refresh token and account deletion revokes it; without them both are skipped. */
   APPLE_SIGN_IN_KEY_ID?: string;
   APPLE_SIGN_IN_KEY?: string;
+  /** The Sign in with Apple Services ID for scorebug.live's web sign-in. Empty hides Apple there. */
+  APPLE_WEB_SERVICES_ID: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   /** At least 32 characters: HMAC key for OAuth state, route codes and match credentials,

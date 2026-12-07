@@ -16,6 +16,13 @@ export type OAuthState =
       purpose: 'youtube';
       person: string;
       exp: number;
+    }
+  | {
+      /** An agent's web sign-in through Google (agent-authorize.ts): `upstream` is the OAuth
+       * library's state for the approved authorization request, which the callback hands back. */
+      purpose: 'agent';
+      upstream: string;
+      exp: number;
     };
 export const STATE_TTL_MS = 10 * 60 * 1000;
 export const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -44,7 +51,14 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   } catch {
     return null;
   }
-  const s = value as Partial<OAuthState & { challenge: string; person: string }>;
+  const s = value as Partial<OAuthState & { challenge: string; person: string; upstream: string }>;
+  if (s.purpose === 'agent')
+    return typeof s.upstream === 'string' &&
+      /^[A-Za-z0-9_-]{16,256}$/.test(s.upstream) &&
+      typeof s.exp === 'number' &&
+      s.exp > now
+      ? { purpose: 'agent', upstream: s.upstream, exp: s.exp }
+      : null;
   if (s.purpose === 'youtube')
     return typeof s.person === 'string' &&
       /^[A-Za-z0-9_-]{1,128}$/.test(s.person) &&

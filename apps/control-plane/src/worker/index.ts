@@ -1,3 +1,4 @@
+import { purgeAgentOAuth } from './agent-oauth.js';
 import { createWorkerApp } from './app.js';
 import type { Env } from './env.js';
 import { realGoogle } from './google.js';
@@ -14,6 +15,9 @@ export default {
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(
       sweep(env, mediaAdapters(env)).then((result) => console.log('sweep_done', result)),
+    );
+    ctx.waitUntil(
+      purgeAgentOAuth(env).then((result) => result && console.log('agent_oauth_purged', result)),
     );
   },
 } satisfies ExportedHandler<Env>;

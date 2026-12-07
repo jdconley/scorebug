@@ -16,7 +16,7 @@ export const APP_ID = 'B222J9J7B8.live.scorebug.app';
 const YOUTUBE_FEATURES = 'https://www.youtube.com/features';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';
 
-type Body = HtmlEscapedString | Promise<HtmlEscapedString>;
+export type Body = HtmlEscapedString | Promise<HtmlEscapedString>;
 
 const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; font-src 'self'; " +
@@ -105,9 +105,55 @@ const STYLE = raw(`
     font-size: 15px; }
   footer.site nav { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-bottom: 10px; }
   footer.site nav a { color: var(--muted); }
+  :focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+
+  /* The agent API's consent page and the pages around it (agent-pages.ts). */
+  .card { max-width: 460px; margin: 0 auto; padding: 28px 22px 22px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 24px; }
+  @media (min-width: 560px) { .card { padding: 36px 36px 28px; } }
+  .card > :last-child { margin-bottom: 0; }
+  .card h1 { font-size: clamp(34px, 9vw, 44px); margin-bottom: 12px; overflow-wrap: anywhere; }
+  .card h1 .verb { display: block; margin-bottom: 6px; font-size: 18px; letter-spacing: 0.16em;
+    color: var(--secondary); }
+  .card h1 .client { font-size: clamp(40px, 12vw, 56px); }
+  .card .lede { font-size: 17px; margin-bottom: 22px; overflow-wrap: anywhere; }
+  .scopes { list-style: none; padding: 0; margin: 0 0 10px; display: grid; gap: 8px; }
+  .scopes li { display: flex; align-items: center; gap: 12px; margin: 0; padding: 13px 14px;
+    background: var(--raised); border: 1px solid var(--line); border-radius: 14px; line-height: 1.3; }
+  .scopes svg { flex: none; width: 22px; height: 22px; }
+  .scopes circle { fill: var(--blue); }
+  .footnote { margin: 0 0 22px; font-size: 15px; color: var(--secondary); }
+  .origin { margin: 0 0 18px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px;
+    line-height: 1.45; color: var(--secondary); }
+  .origin p { margin: 0 0 4px; }
+  .origin strong { color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+  .callout { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 20px; padding: 12px 14px;
+    border-radius: 14px; background: rgba(249, 115, 22, 0.1); border: 1px solid rgba(249, 115, 22, 0.35);
+    color: #fdba74; font-size: 15px; line-height: 1.4; }
+  .callout svg { flex: none; width: 20px; height: 20px; margin-top: 1px; }
+  .card form { display: grid; gap: 10px; margin: 0; }
+  .card .button { width: 100%; gap: 12px; min-height: 56px; padding: 0 16px; border: 0;
+    cursor: pointer; font-size: 19px; letter-spacing: 0.05em; white-space: nowrap; }
+  @media (min-width: 560px) { .card .button { font-size: 21px; } }
+  .card .button svg { flex: none; width: 22px; height: 22px; }
+  .button.apple { background: #fff; color: #000; }
+  .card .button.google, .card .button.secondary { border: 1px solid var(--line); }
+  .button.google { background: var(--raised); color: var(--text); }
+  .hint { margin: 4px 0 0; font-size: 14px; line-height: 1.4; color: var(--secondary);
+    text-align: center; }
+  .cancel { justify-self: center; margin-top: 2px; padding: 12px 20px; border: 0; border-radius: 12px;
+    background: none; color: var(--secondary); font: 600 16px/1 -apple-system, BlinkMacSystemFont,
+    "Segoe UI", system-ui, sans-serif; cursor: pointer; }
+  .cancel:hover { color: var(--text); }
+  .card .actions { margin: 8px 0 0; grid-template-columns: 1fr; }
 `);
 
-function page(c: Context, opts: { title: string; description: string; path: string }, body: Body) {
+/** A page in the site's look: header, footer, fonts and palette around `body`. */
+export function page(
+  c: Context,
+  opts: { title: string; description: string; path: string },
+  body: Body,
+) {
   const canonical = `${c.env.PUBLIC_URL}${opts.path}`;
   return html`<!doctype html>
     <html lang="en">

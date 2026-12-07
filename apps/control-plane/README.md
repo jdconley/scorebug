@@ -49,17 +49,18 @@ Durable Object storage with the migrations applied. Google, YouTube and Stream a
 
 Vars, in `wrangler.jsonc`:
 
-| Var                 | Purpose                                                                        |
-| ------------------- | ------------------------------------------------------------------------------ |
-| `PUBLIC_URL`        | `https://scorebug.live`: OAuth callback, invite and join links                 |
-| `APP_AUTH_REDIRECT` | `scorebug://auth`: where sign-in and channel connections return                |
-| `APP_STORE_URL`     | The app's App Store page; empty shows "Coming soon" on the site                |
-| `GOOGLE_CLIENT_ID`  | Google OAuth client                                                            |
-| `APPLE_APP_ID`      | `<team ID>.<bundle ID>`: App Attest's app and Sign in with Apple's client      |
-| `CF_ACCOUNT_ID`     | Cloudflare account that owns the Stream live inputs                            |
-| `LIVE_STREAM_CAP`   | Service-wide live cap: concurrent team streams across every team (5)           |
-| `SCORE_DELAY_MS`    | How long the team stream container holds score changes (Stream's intake delay) |
-| `VIDEO_PROFILE`     | The team stream container's video profile, `1080p30` or `720p30`               |
+| Var                     | Purpose                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`            | `https://scorebug.live`: OAuth callback, invite and join links                              |
+| `APP_AUTH_REDIRECT`     | `scorebug://auth`: where sign-in and channel connections return                             |
+| `APP_STORE_URL`         | The app's App Store page; empty shows "Coming soon" on the site                             |
+| `GOOGLE_CLIENT_ID`      | Google OAuth client                                                                         |
+| `APPLE_APP_ID`          | `<team ID>.<bundle ID>`: App Attest's app and Sign in with Apple's client                   |
+| `APPLE_WEB_SERVICES_ID` | Services ID for Sign in with Apple on the web (agent sign-in); empty hides the Apple button |
+| `CF_ACCOUNT_ID`         | Cloudflare account that owns the Stream live inputs                                         |
+| `LIVE_STREAM_CAP`       | Service-wide live cap: concurrent team streams across every team (5)                        |
+| `SCORE_DELAY_MS`        | How long the team stream container holds score changes (Stream's intake delay)              |
+| `VIDEO_PROFILE`         | The team stream container's video profile, `1080p30` or `720p30`                            |
 
 Secrets, set with `wrangler secret put` and never committed:
 
@@ -79,8 +80,30 @@ Rotating `SERVER_SECRET` makes stored YouTube connections unreadable; they then
 show as needing a reconnect.
 
 Bindings: `DB` (D1), `TEAM` (the `TeamObject` namespace and its container),
-`ASSETS` (`public/`), and the rate limits `AUTH_LIMIT` and `REDEEM_LIMIT`. A daily
-cron trigger runs the sweep in `src/worker/sweep.ts`.
+`OAUTH_KV` (agent OAuth clients, grants and tokens), `ASSETS` (`public/`), and the
+rate limits `AUTH_LIMIT` and `REDEEM_LIMIT`. A daily cron trigger runs the sweep in
+`src/worker/sweep.ts` and purges expired agent grants from `OAUTH_KV`.
+
+### Sign in with Apple on the web
+
+AI agents sign in at `/authorize` with Apple or Google. The Apple button needs a
+Services ID, which only the developer portal can make:
+
+1. Certificates, Identifiers & Profiles → Identifiers → + → Services IDs →
+   `live.scorebug.web`, description "Scorebug web".
+2. Enable Sign in with Apple → Configure: primary App ID `live.scorebug.app`, domain
+   `scorebug.live`, return URL `https://scorebug.live/oauth/apple/callback`.
+3. Set `APPLE_WEB_SERVICES_ID` to `live.scorebug.web` in `wrangler.jsonc`.
+
+Grouping it under the app's primary App ID gives a person the same Apple user ID on
+the web as in the app, so the web finds their account. The client secret is signed
+with the `APPLE_SIGN_IN_KEY` secret.
+
+## Agent API end-to-end check
+
+[`e2e/agent/README.md`](e2e/agent/README.md) runs the worker locally, connects a real
+MCP client through OAuth, and has an agent fill a schedule from a sample tournament
+page.
 
 ## Deploy
 

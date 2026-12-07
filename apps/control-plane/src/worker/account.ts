@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { PersonEnv } from './env.js';
 import type { AppleSignIn } from './apple.js';
 import type { GoogleOAuth } from './google.js';
+import { revokeAgentGrants } from './agent-oauth.js';
 import { APPLE_REFRESH_TOKEN, open } from './secret-box.js';
 import { channels } from './youtube-routes.js';
 
@@ -15,6 +16,7 @@ import { channels } from './youtube-routes.js';
  *   ends, while the stored token still works. Then Google's grants are revoked (best effort)
  *   and the stored tokens deleted.
  * - Sign in with Apple's refresh token is revoked (best effort).
+ * - AI agents' grants are revoked, so connected agents stop working.
  * - Sessions go last, with the person, so every token stops working.
  */
 export async function deleteAccount(
@@ -55,6 +57,7 @@ export async function deleteAccount(
       console.warn('apple_revoke_failed', String(error));
     }
   }
+  await revokeAgentGrants(c.env, person.id);
   await dir.deletePerson(person, erase);
   console.log('account_deleted', erase.length);
 }
