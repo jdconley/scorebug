@@ -36,8 +36,11 @@ required because Google sign-in is offered.
 4. **Instant save.** Each finished recording moves into Photos automatically, within about a
    second, named like `2026-12-06 0855 Eagles vs Hawks.mp4`.
 5. **Our own viewing link.** One permanent page per team on scorebug.live, also shown in the
-   apps, that plays the live stream with the scorebug. No Google account is needed to watch or
-   share it. YouTube becomes optional and is sent a copy of the same stream.
+   apps, that always plays the current stream with the scorebug. No Google account is needed to
+   watch or share it. YouTube becomes optional and is sent a copy of the same stream; when it's
+   connected, the page embeds YouTube's player so we don't pay for viewers.
+5a. **Dead time and Start match.** Between matches the stream shows a screensaver with the audio
+   muted. The scorer taps Start match to bring back the camera, the audio and the scorebug.
 6. **Stream status everywhere.** Scoring phones and the Watch show the stream's quality and health,
    as the camera phone already does.
 7. **Preview the camera.** Scoring phones show the live video. The Watch shows a camera frame
@@ -141,9 +144,11 @@ required because Google sign-in is offered.
 - **Record-only.** "On air" means the team's *current match* and exists whether or not the stream
   is publishing. Record-only is a team stream with no outputs and no SRT publish; rollover and
   naming work the same. The per-match `recordOnly` field goes away. *(Builder's call.)*
-- **On air:** when a scoring device starts scoring a match while the team stream is live, that
-  match goes on air and the scorebug shows it. When it ends, `onAirMatchId` clears and the overlay
-  shows **"Next: Eagles vs Hawks"**, or nothing when no match is upcoming.
+- **On air is explicit: "Start match".** Between matches the stream is in dead time (screensaver,
+  audio muted). The scorer taps **Start match** on the selected match. That puts it on air, brings
+  back the camera and the audio, and shows its scorebug. The first point does the same if the
+  scorer forgot. When the match ends, `onAirMatchId` clears and the stream returns to dead time
+  with **"Next: Eagles vs Hawks"**, or the team name when nothing is upcoming. *(JD.)*
 
 ### Media pipeline (team stream)
 
@@ -188,9 +193,11 @@ is one, otherwise just "Next", or the team name when nothing is scheduled.
 - **Rendering:** in the container at the output frame rate, using the spare CPU. On 2026-12-06 the
   container used about 1.7 of its 4 vCPUs. The approach (ffmpeg filter graphs versus our renderer)
   is the builder's call, and must keep encoding real-time.
-- **Camera between matches:** the camera is replaced by the screensaver. This also stops filming
-  random kids between games. The owner can turn on "Show camera between matches", which puts the
-  camera full-frame behind the card instead. *(Builder's call.)*
+- **Camera and audio between matches:** the camera is replaced by the screensaver and the audio is
+  **muted** by default. This also stops filming and recording the sound of random kids between
+  games. **Start match** brings both back. The owner can turn on "Show camera between matches",
+  which puts the camera full-frame behind the card instead, still muted. *(JD: auto-mute and Start
+  match; the toggle is the builder's call.)*
 
 ### Camera phone and recordings
 
@@ -246,14 +253,25 @@ is one, otherwise just "Next", or the team name when nothing is scheduled.
 
 ### Viewing link
 
-- **Page:** `scorebug.live/<team-slug>`. The slug is the team name plus a short random suffix, so it
-  isn't guessable; the team owner can change it. Because it's a youth team, the page is `noindex`
-  and the owner can hide the schedule from it. *(Builder's call.)*
-- **Live:** an HLS player (hls.js, or native on Safari) shows the stream with the scorebug. Below
-  it are the on-air match and the next match.
-- **Not live:** the team's upcoming schedule and "Not live right now".
-- **Sharing:** sharing uses the system share sheet, with Open Graph tags and a poster frame.
-- **In the apps:** the same link appears on Home, and a native AVPlayer plays the stream.
+- **One permanent link per team: `scorebug.live/<team-slug>`.** It never changes, so parents
+  bookmark it once and it works at every tournament. This is the answer to "what's the link?" The
+  slug is the team name plus a short random suffix, so it isn't guessable; the team owner can
+  change it. Because it's a youth team, the page is `noindex`. *(JD: long-lived and shareable;
+  the suffix and `noindex` are the builder's call.)*
+- **It always shows the current stream:**
+  - **With YouTube connected:** the page embeds YouTube's player for the team's channel live
+    stream (`embed/live_stream?channel=<id>`), so viewers cost us nothing. Broadcasts are created
+    with embedding allowed. *(JD.)*
+  - **Without YouTube:** an HLS player (hls.js, or native on Safari) plays our own Stream output
+    with the scorebug.
+  - **Below the player:** the on-air match and the next match.
+  - **Not live:** the team's upcoming schedule and "Not live right now". It switches to the player
+    on its own when the stream starts, with no reload.
+- **Sharing:** sharing is easy everywhere the team appears in the app: a share button and a QR
+  code for parents standing nearby, using the system share sheet, with Open Graph tags and a
+  poster frame for message previews.
+- **In the apps:** the same link appears on Home. It plays the YouTube embed when a channel is
+  connected, otherwise our own stream.
 - **Scorer preview:** the point is checking the framing of a camera that's out of reach, so it has
   to be close to live. HLS through a second Stream ingest runs 15–30 s behind. Scoring phones
   instead show the **camera frames** (next item) at a few frames per second, near live, with a
