@@ -72,7 +72,7 @@ struct ScorerScreen: View {
             await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
         }
         .onChange(of: app.teams) { _, _ in updateTeam() }
-        .onDisappear { watch.follow(nil) }
+        .onDisappear { watch.unfollow(day) }
     }
 
     private func updateTeam() {

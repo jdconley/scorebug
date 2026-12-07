@@ -130,13 +130,29 @@ local Worker (`AppUITests/LocalWorker`) accepts.
 
 ### Watch
 
-The Watch needs no setup. While the paired iPhone has a match open, filming or scoring, the Watch
-shows two team-colored halves in court-side order: tap to score, long-press or the undo button to
-undo, swap sides, the set-point prompt, a LIVE indicator and the phone's offline/sync status.
-**More → Camera** shows the team camera's latest preview frame (up to ~1 fps, relayed by the paired
-iPhone only while the sheet is open). Taps go to the iPhone over WatchConnectivity and run through
-the iPhone's own operation log, so the Watch holds no server credential. With no match open the
-Watch shows "No match yet". It needs the iPhone in range.
+The Watch needs no setup and works across every size from 40 to 49 mm. While the paired iPhone has
+Scorer or Camera open, the Watch is a two-page horizontal swipe (**Score** or **Matches** on the
+left, **Stream** on the right, with no page dots):
+
+- **Score:** toolbar **Undo** (top-leading), **•••** match menu (top-trailing), plain `Set N` title
+  centered beside the clock, two team-colored targets with dynamically scaled points and set pips
+  (`setsToWin`), and a single colored bottom status line (`Live · Good`, `Offline · 3 waiting`,
+  `iPhone away`) that also opens the **Stream** page. The Digital Crown never changes the score.
+- **Prompts:** non-scrolling Set Point (winner-colored card `SET 2 TO WILDCATS? 25–23`, `[Play on]`
+  / `[End set]`, Undo top-leading) and Switch Sides (`SWITCH SIDES?` with color chips, `[Keep]` /
+  `[Switch]`) fit 40 mm without scrolling.
+- **Match menu (`•••`):** Switch sides, End set N (with leader detail and confirmation), End match
+  (with confirmation), Change match, and Take over scoring when another device holds the seat.
+- **Match picker:** shown between matches or via Change match — a **Next** hero card (time, court,
+  team color bars, green **Start match** button) and **Later** rows that promote to the hero on tap.
+- **Stream:** 16:9 live camera preview frame (up to ~1 fps, relayed by the paired iPhone only while
+  this page is visible) with an age badge, stream health word + dot, Quality (rung and bitrate),
+  Backlog, and iPhone / offline queue status (plus an OK-dismissible notice if offline taps were
+  discarded).
+
+Taps go to the iPhone over WatchConnectivity (`WatchBridge` / `PhoneWatchLink`) and run through the
+iPhone's own match day and operation logs, so the Watch holds no server credential. It needs the
+iPhone in range.
 
 ## Build and test
 
@@ -263,7 +279,8 @@ and upload them) lives in [`AppStore/`](AppStore/README.md).
   a full match in 4K.
 - Universal links from Messages or Safari.
 - SRT streaming over a real network, and the stream banner on a weak network.
-- WatchConnectivity between a physical iPhone and Watch: taps score within a second, the haptic
-  plays, long-press undoes and the set-point prompt appears. Walk away until the Watch says "iPhone
-  out of reach", then come back.
+- WatchConnectivity between a physical iPhone and Watch: taps score within a second, haptics play,
+  toolbar Undo and the Match menu work, the set-point and swap prompts appear, Start match launches
+  the next match from the picker, and the Stream page relays live frames. Walk away until the Watch
+  says "iPhone away", then come back.
 - Save to Photos (the permission prompt) and the share sheet.

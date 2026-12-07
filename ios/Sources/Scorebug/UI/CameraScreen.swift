@@ -111,7 +111,7 @@ struct CameraScreen: View {
             if ended == true, let id = board?.gameId { day.select(id) }
         }
         .onDisappear {
-            watch.follow(nil)
+            watch.unfollow(day)
             Task { [camera] in await camera.close() }
         }
     }

@@ -1,30 +1,28 @@
-import Combine
 import Foundation
 import ScorebugCore
 import SwiftUI
 @preconcurrency import WatchConnectivity
 
-/// Mirrors the selected match to the paired Apple Watch and runs its taps through
-/// this phone's scoreboard. No Watch setup, pairing codes or server credentials:
-/// whenever this phone is scoring or filming a match, the Watch can score it. With an
-/// upcoming match selected there is no board, and the Watch shows its idle view.
+/// Mirrors the open Scorer or Camera day (active match, stream status and schedule) to the
+/// paired Apple Watch and runs Watch intents through the phone's `MatchDayModel` and
+/// `ScoreboardModel` via `WatchBridge`.
 ///
-/// State goes out as application context (delivered whenever the Watch app next
-/// runs) and, while the Watch is reachable, as an immediate message. Intents come
-/// back as messages with a reply carrying the fresh state.
+/// State goes out as application context (delivered whenever the Watch app next runs) and,
+/// while the Watch is reachable, as an immediate message. Intents come back as messages with
+/// a reply carrying the fresh envelope.
 ///
-/// Camera frames: the Watch sends `.watchCamera` at least every 5 s while it shows a frame, and
-/// `WatchFrameRelay` answers with `["frame": JPEG, "frameAt": Double]` messages at about 1 fps for
-/// 10 s after the latest request (see docs/api.md, "Watch frames").
+/// Camera frames: the Watch sends `.watchCamera` at least every 5 s while the Stream page is
+/// visible, and `WatchFrameRelay` answers with `["frame": JPEG, "frameAt": Double]` messages
+/// at about 1 fps for 10 s after the latest request (see docs/api.md, "Watch frames").
 @MainActor final class PhoneWatchLink: NSObject, ObservableObject {
     @Published private(set) var isWatchConnected = false
-    private weak var board: ScoreboardModel?
-    private weak var day: MatchDayModel?
     private lazy var relay = WatchFrameRelay(
         makePreview: { [weak self] in self?.makePreview() },
         send: { [weak self] in self?.sendFrame($0) })
-    private var following: AnyCancellable?
-    private var lastSent: WatchRemote.State??
+    private lazy var bridge = WatchBridge(
+        sendEnvelope: { [weak self] in self?.deliver($0) ?? false },
+        onCameraRequested: { [weak self] in self?.relay.requested() },
+        onStopCamera: { [weak self] in self?.relay.stop() })
     private var activated = false
 
     func activate() {
@@ -34,43 +32,31 @@ import SwiftUI
         WCSession.default.activate()
     }
 
-    /// Follows the day's selected board as it changes; nil when the screen goes.
-    func follow(_ day: MatchDayModel?) {
-        relay.stop()
-        self.day = day
-        following = day?.$board.sink { [weak self] board in self?.attach(board) }
-        if day == nil { attach(nil) }
-    }
+    /// Follows the Scorer or Camera screen's day; nil when the screen goes.
+    func follow(_ day: MatchDayModel?) { bridge.follow(day) }
 
-    /// The scoreboard on screen, or nil when no match is open. Its changes, the stream's live
-    /// state and health included, go to the Watch.
-    func attach(_ board: ScoreboardModel?) {
-        guard board !== self.board || board == nil else { return }
-        self.board?.onChange = {}
-        self.board = board
-        board?.onChange = { [weak self, weak board] in self?.push(board?.watchState) }
-        push(board?.watchState)
-    }
+    /// Identity-checked detach so an outgoing screen never clobbers a newly opened screen.
+    func unfollow(_ day: MatchDayModel) { bridge.unfollow(day) }
 
-    func push(_ state: WatchRemote.State?) {
-        guard WCSession.isSupported() else { return }
+    private func deliver(_ envelope: WatchRemote.Envelope) -> Bool {
+        guard WCSession.isSupported() else { return false }
         let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired else { return }
-        if let lastSent, lastSent == state { return }
-        guard let message = try? WatchRemote.message(WatchRemote.Envelope(state: state, sentAt: Date().timeIntervalSince1970)) else { return }
+        guard session.activationState == .activated, session.isPaired else { return false }
+        guard let message = try? WatchRemote.message(envelope) else { return false }
         // isWatchAppInstalled can lag (and stays false for a Watch app installed on its own, as on
         // simulators); a reachable Watch app is proof enough for a live message.
         if session.isWatchAppInstalled { try? session.updateApplicationContext(message) }
         if session.isReachable {
             session.sendMessage(message, replyHandler: nil, errorHandler: nil)
         }
-        if session.isWatchAppInstalled || session.isReachable { lastSent = .some(state) }
+        return session.isWatchAppInstalled || session.isReachable
     }
 
     /// The open team's camera preview at 1 fps. Nil with no team open, or for a match joined with a
     /// code, which has no access to the team's camera.
     private func makePreview() -> CameraPreviewModel? {
-        guard case .team(let access, _, _)? = day?.source, let endpoint = try? ScoringEndpoint(access.endpoint) else { return nil }
+        guard case .team(let access, _, _)? = bridge.day?.source,
+              let endpoint = try? ScoringEndpoint(access.endpoint) else { return nil }
         let team = MatchHTTPClient(endpoint: endpoint).team(access.teamId)
         return CameraPreviewModel(access: access, fps: 1, client: { _ in team })
     }
@@ -88,10 +74,12 @@ import SwiftUI
     }
 
     fileprivate func handle(_ message: [String: Any]) -> [String: Any] {
+        let envelope: WatchRemote.Envelope
         if let intent = WatchRemote.decode(WatchRemote.Intent.self, from: message) {
-            if intent == .watchCamera { relay.requested() } else { board?.handle(intent) }
+            envelope = bridge.handle(intent)
+        } else {
+            envelope = bridge.envelope()
         }
-        let envelope = WatchRemote.Envelope(state: board?.watchState, sentAt: Date().timeIntervalSince1970)
         return (try? WatchRemote.message(envelope)) ?? [:]
     }
 }
@@ -100,8 +88,7 @@ extension PhoneWatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         Task { @MainActor in
             self.refreshConnection()
-            self.lastSent = nil
-            self.push(self.board?.watchState)
+            self.bridge.forcePush()
         }
     }
 
@@ -114,7 +101,7 @@ extension PhoneWatchLink: WCSessionDelegate {
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         Task { @MainActor in
             self.refreshConnection()
-            if session.isReachable { self.lastSent = nil; self.push(self.board?.watchState) }
+            if session.isReachable { self.bridge.forcePush() }
         }
     }
 

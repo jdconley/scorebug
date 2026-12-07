@@ -640,15 +640,21 @@ Deleting the account revokes every agent grant.
 - `update_match` and `remove_match` work only on upcoming matches. A match on another team reads
   as not found.
 
-## Watch frames
+## Watch link and frames
 
-The phone relays the team camera's preview to the Apple Watch over WatchConnectivity. This is the
-phone-to-Watch link, not an HTTP route. Part of `WatchRemote` in ScorebugCore.
+The phone mirrors the open Scorer or Camera day to the Apple Watch over WatchConnectivity
+(`WatchRemote` in ScorebugCore). This is the phone-to-Watch link, not an HTTP route.
 
-- The Watch sends the intent `WatchRemote.Intent.watchCamera` (`{"type": "watchCamera"}`) at least
-  every 5 s while it shows a frame. The phone replies to each `watchCamera` intent with the normal
-  state envelope, and sends frames as separate WatchConnectivity messages with no reply and no
-  `type` field.
+- `WatchRemote.Envelope` carries the active match `state` (nil between matches), the team `stream`
+  summary (`state`, `health`, `rung`, `backlogMs`, `cameraName`, `canWatchCamera`), today's
+  non-ended `matches` (`Next` first, then `Later`), `hasDay`, and `sentAt`.
+- Intents from the Watch (`WatchRemote.Intent`) cover scoring (`point`, `undo`, `swapSides`,
+  `confirmSetEnd`, `declineSetEnd`, `answerSwap`, `endSet`, `endMatch`), `takeOver`,
+  `startMatch(matchId)`, `acknowledgeDiscarded`, `hello`, and `watchCamera`.
+- The Watch sends `WatchRemote.Intent.watchCamera` (`{"type": "watchCamera"}`) at least every 5 s
+  while the Stream page is visible. The phone replies to each `watchCamera` intent with the normal
+  envelope, and sends frames as separate WatchConnectivity messages with no reply and no `type`
+  field.
 - Frame messages have the shape `["frame": Data, "frameAt": Double]`, sent at up to ~1 fps (only
   new frames are sent) for 10 s after the latest request, then the phone stops polling. `frame` is
   a JPEG of at most 60 000 bytes (about 480×270); `frameAt` is when it was captured, in seconds
