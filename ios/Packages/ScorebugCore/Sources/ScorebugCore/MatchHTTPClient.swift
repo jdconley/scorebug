@@ -106,7 +106,7 @@ public struct MatchHTTPClient: MatchScoringClient {
         if !query.isEmpty {
             var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             components?.queryItems = query
-            guard let withQuery = components?.url else { throw MatchClientError.invalidIdentifier }
+            guard let withQuery = components?.url else { throw URLError(.badURL) }
             url = withQuery
         }
         var request = URLRequest(url: url, timeoutInterval: 20)
@@ -257,12 +257,14 @@ extension MatchHTTPClient {
             switch response.statusCode {
             case 304: return .unchanged
             case 204: return .none
-            default:
+            case 200:
                 guard let tag = response.value(forHTTPHeaderField: "ETag"),
                       let age = response.value(forHTTPHeaderField: "X-Frame-Age-Ms").flatMap({ Int($0) }), age >= 0 else {
                     throw MatchClientError.invalidResponse
                 }
                 return .frame(CameraFrame(jpeg: data, age: .milliseconds(age), tag: tag))
+            default:
+                throw MatchClientError.http(status: response.statusCode, code: nil)
             }
         }
     }

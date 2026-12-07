@@ -313,6 +313,21 @@ final class TeamStreamClientTests: XCTestCase {
         catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 409, code: "not_camera")) }
     }
 
+    func testUploadFrameRejectedAsInvalidSurfacesTheCode() async throws {
+        let team = try frameClient(status: 400, body: Data(#"{"error":"invalid_frame"}"#.utf8), Captured())
+        do { _ = try await team.uploadFrame(Data([1]), deviceId: "d", epoch: 3, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 400, code: "invalid_frame")) }
+    }
+
+    func testFrameFetchMapsUnauthorizedAndOtherSuccessStatuses() async throws {
+        let unauthorized = try frameClient(status: 401, Captured())
+        do { _ = try await unauthorized.frame(fps: 1, ifNoneMatch: nil, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .unauthorized) }
+        let partial = try frameClient(status: 206, headers: ["ETag": "\"1\"", "X-Frame-Age-Ms": "1"], body: Data([1]), Captured())
+        do { _ = try await partial.frame(fps: 1, ifNoneMatch: nil, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 206, code: nil)) }
+    }
+
     func testFrameFetchHandlesFrameUnchangedAndNone() async throws {
         let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
         let captured = Captured()
