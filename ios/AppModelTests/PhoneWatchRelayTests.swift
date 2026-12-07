@@ -27,7 +27,8 @@ import XCTest
     }
 
     /// A relay whose preview polls a scripted server quickly; `preview: false` means no team is open.
-    private func makeRelay(preview: Bool = true) -> WatchFrameRelay {
+    private func makeRelay(preview: Bool = true,
+                           expirySleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) -> WatchFrameRelay {
         let server = server!
         let access = access
         return WatchFrameRelay(
@@ -40,7 +41,8 @@ import XCTest
                     sleep: { _ in try await Task.sleep(for: .milliseconds(5)) })
             },
             send: { [unowned self] in sent.append($0) },
-            now: { [unowned self] in clock })
+            now: { [unowned self] in clock },
+            sleep: expirySleep)
     }
 
     private func waitFor(_ what: String, _ done: () -> Bool) async throws {
@@ -99,5 +101,18 @@ import XCTest
         relay.requested()
         XCTAssertEqual(previews, 1)
         relay.stop()
+    }
+
+    func testWindowExpiresWhenNoNewFramesArrive() async throws {
+        var slept: Duration?
+        let relay = makeRelay(expirySleep: { duration in
+            slept = duration
+            try await Task.sleep(for: .milliseconds(30))
+        })
+        relay.requested()
+        XCTAssertTrue(relay.isRunning)
+        try await waitFor("expiry timer stops relay") { !relay.isRunning }
+        XCTAssertEqual(slept, .seconds(WatchFrameRelay.window))
+        XCTAssertTrue(sent.isEmpty)
     }
 }

@@ -584,14 +584,19 @@ The phone relays the team camera's preview to the Apple Watch over WatchConnecti
 phone-to-Watch link, not an HTTP route. Part of `WatchRemote` in ScorebugCore.
 
 - The Watch sends the intent `WatchRemote.Intent.watchCamera` (`{"type": "watchCamera"}`) at least
-  every 5 s while it shows a frame.
-- The phone answers with messages `["frame": Data, "frameAt": Double]` at about 1 fps, for 10 s
-  after the latest request, then stops. `frame` is a JPEG of at most 60 000 bytes (about 480×270);
-  `frameAt` is when it was captured, in seconds since 1970.
+  every 5 s while it shows a frame. The phone replies to each `watchCamera` intent with the normal
+  state envelope, and sends frames as separate WatchConnectivity messages with no reply and no
+  `type` field.
+- Frame messages have the shape `["frame": Data, "frameAt": Double]`, sent at up to ~1 fps (only
+  new frames are sent) for 10 s after the latest request, then the phone stops polling. `frame` is
+  a JPEG of at most 60 000 bytes (about 480×270); `frameAt` is when it was captured, in seconds
+  since 1970.
 - Decode them with `WatchRemote.decodeFrame(_:)`, which gives `(jpeg, capturedAt)`, or nil for a
   malformed or oversized frame. The phone builds them with `WatchRemote.frameMessage(jpeg:capturedAt:)`.
 - Frames only go out while the Watch is reachable and the phone has a team open. A match joined with a
   code has no camera access, so it sends none.
+- When the camera goes stale or turns off, frames simply stop arriving with no "gone" signal — the
+  Watch keeps its last frame and lets its age tick up.
 
 ## Worker endpoints
 

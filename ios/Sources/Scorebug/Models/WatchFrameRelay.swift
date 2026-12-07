@@ -16,6 +16,7 @@ import ScorebugCore
     private let makePreview: () -> CameraPreviewModel?
     private let send: ([String: Any]) -> Void
     private let now: () -> Date
+    private let sleep: (Duration) async throws -> Void
     private var preview: CameraPreviewModel?
     private var task: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
@@ -24,31 +25,38 @@ import ScorebugCore
     /// `makePreview` returns nil when there is nothing to show: no team is open, or the open match
     /// was joined with a code (a code does not see the camera). Then nothing is sent.
     init(makePreview: @escaping () -> CameraPreviewModel?, send: @escaping ([String: Any]) -> Void,
-         now: @escaping () -> Date = Date.init) {
+         now: @escaping () -> Date = Date.init,
+         sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.makePreview = makePreview
         self.send = send
         self.now = now
+        self.sleep = sleep
     }
 
     var isRunning: Bool { task != nil }
 
     /// The Watch wants frames: starts the preview if it is not running and extends the window.
     func requested() {
-        openUntil = now().addingTimeInterval(Self.window)
+        if task == nil {
+            guard let preview = makePreview() else { return }
+            self.preview = preview
+            preview.onFrame = { [weak self] jpeg, capturedAt in
+                guard let self else { return }
+                guard now() <= openUntil else { return stop() }
+                if let message = WatchRemote.frameMessage(jpeg: jpeg, capturedAt: capturedAt) { send(message) }
+            }
+            openUntil = now().addingTimeInterval(Self.window)
+            task = Task { await preview.run() }
+        } else {
+            openUntil = now().addingTimeInterval(Self.window)
+        }
         expiry?.cancel()
+        let sleep = self.sleep
         expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.window))
+            do { try await sleep(.seconds(Self.window)) } catch { return }
             guard !Task.isCancelled else { return }
             self?.stop()
         }
-        guard task == nil, let preview = makePreview() else { return }
-        self.preview = preview
-        preview.onFrame = { [weak self] jpeg, capturedAt in
-            guard let self else { return }
-            guard now() <= openUntil else { return stop() }
-            if let message = WatchRemote.frameMessage(jpeg: jpeg, capturedAt: capturedAt) { send(message) }
-        }
-        task = Task { await preview.run() }
     }
 
     /// Cancels the preview now.

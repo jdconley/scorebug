@@ -36,6 +36,7 @@ import WatchKit
     /// While a view shows the camera: asks the phone for frames now and every 5 s. The phone sends about
     /// 1 frame a second for 10 s after each request, so call this from a `.task` and let it be cancelled.
     func watchCamera() async {
+        if !demo { frame = nil }
         while !Task.isCancelled, !demo {
             if WCSession.default.activationState == .activated, WCSession.default.isReachable { send(.watchCamera, haptic: nil) }
             try? await Task.sleep(for: .seconds(5))
