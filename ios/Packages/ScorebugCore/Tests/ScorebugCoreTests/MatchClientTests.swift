@@ -192,6 +192,7 @@ final class MatchClientTests: XCTestCase {
         XCTAssertTrue(state.scoring.canUndo)
     }
 
+    /// Scoped to team t1: member routes go under `/v1/teams/t1/matches`, match-token routes don't.
     private func client(status: Int, body: String, inspect: @escaping (URLRequest) throws -> Void = { _ in }) throws -> MatchHTTPClient {
         MatchHTTPClient(endpoint: try ScoringEndpoint("https://example.com/control/"), transport: { request in
             try inspect(request)
