@@ -42,6 +42,8 @@ export type TeamStreamView = {
   camera: TeamCamera | null;
   health: StreamHealth | null;
   youtube: StreamYouTube | null;
+  /** A still of the live video (360 px high); null unless the stream is live. */
+  posterUrl: string | null;
 };
 
 export type ScheduleResponse = {

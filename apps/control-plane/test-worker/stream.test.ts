@@ -1,7 +1,7 @@
 import { env as workerEnv } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../src/worker/env.js';
-import { parseInputName, realStream, teamInputName } from '../src/worker/stream.js';
+import { parseInputName, posterUrl, realStream, teamInputName } from '../src/worker/stream.js';
 import { sweep } from '../src/worker/sweep.js';
 import { resetFakes } from './fake-media.js';
 
@@ -30,7 +30,7 @@ describe('realStream', () => {
         rtmpsPlayback: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'playkey' },
       }),
     );
-    const input = await stream.createInput('scorebug:t:g');
+    const input = await stream.createInput('scorebug:t:g', { record: false });
     expect(input.ingestUrl).toBe('rtmps://live.cloudflare.com:443/live/pushkey');
     expect(input.readUrl).toBe('rtmps://live.cloudflare.com:443/live/playkey');
     expect(input.publishUrl).toMatch(
@@ -46,7 +46,9 @@ describe('realStream', () => {
         srt: { url: 'srt://live.cloudflare.com:778', streamId: 'abc', passphrase: 'pub' },
       }),
     );
-    await expect(stream.createInput('scorebug:t:g')).rejects.toThrow('stream_error');
+    await expect(stream.createInput('scorebug:t:g', { record: false })).rejects.toThrow(
+      'stream_error',
+    );
   });
 });
 
@@ -129,6 +131,70 @@ describe('live outputs', () => {
       readUrl: 'rtmps://live.cloudflare.com:443/live/p',
     });
     await expect(stream.input('missing')).resolves.toBeNull();
+  });
+});
+
+describe('viewing and recordings', () => {
+  const base = 'https://api.cloudflare.com/client/v4/accounts/acct/stream';
+  const resource = {
+    uid: 'in1',
+    srt: { url: 'srt://live.cloudflare.com:778', streamId: 'in1', passphrase: 'pub' },
+    rtmps: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'k' },
+    rtmpsPlayback: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'p' },
+    playback: { hls: 'https://customer-x.cloudflarestream.com/in1/manifest/video.m3u8' },
+    recording: { mode: 'automatic' },
+  };
+
+  it('creates an input that records, with its HLS playback URL', async () => {
+    const { fetcher, calls } = recorder([json(resource)]);
+    const input = await realStream(env, fetcher).createInput('scorebug:t:view', { record: true });
+    expect(calls[0]!.body).toMatchObject({ recording: { mode: 'automatic' } });
+    expect(input).toMatchObject({
+      playbackUrl: 'https://customer-x.cloudflarestream.com/in1/manifest/video.m3u8',
+      recording: true,
+    });
+  });
+
+  it('creates an input that does not record', async () => {
+    const { fetcher, calls } = recorder([
+      json({ ...resource, playback: undefined, recording: { mode: 'off' } }),
+    ]);
+    const input = await realStream(env, fetcher).createInput('scorebug:t:camera', {
+      record: false,
+    });
+    expect(calls[0]!.body).toMatchObject({ recording: { mode: 'off' } });
+    expect(input).toMatchObject({ playbackUrl: null, recording: false });
+  });
+
+  it('switches recording with a PUT', async () => {
+    const { fetcher, calls } = recorder([json(resource)]);
+    const input = await realStream(env, fetcher).setRecording('u', true);
+    expect(calls[0]).toEqual({
+      url: `${base}/live_inputs/u`,
+      method: 'PUT',
+      body: { recording: { mode: 'automatic' } },
+    });
+    expect(input?.recording).toBe(true);
+  });
+
+  it('deletes every recording of an input; one already gone counts', async () => {
+    const { fetcher, calls } = recorder([
+      json([{ uid: 'v1' }, { uid: 'v2' }]),
+      new Response(null, { status: 200 }),
+      new Response('{}', { status: 404 }),
+    ]);
+    await expect(realStream(env, fetcher).deleteRecordings('u')).resolves.toBe(2);
+    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      `GET ${base}/live_inputs/u/videos`,
+      `DELETE ${base}/v1`,
+      `DELETE ${base}/v2`,
+    ]);
+  });
+
+  it('builds a poster URL from the playback URL', () => {
+    expect(posterUrl('https://customer-x.cloudflarestream.com/abc/manifest/video.m3u8', 630)).toBe(
+      'https://customer-x.cloudflarestream.com/abc/thumbnails/thumbnail.jpg?height=630',
+    );
   });
 });
 

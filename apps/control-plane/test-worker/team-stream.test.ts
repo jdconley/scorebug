@@ -28,6 +28,7 @@ beforeEach(() => {
 });
 
 const HOUR = 60 * 60 * 1000;
+const WORKER_AUTH = 'Bearer outbound-intercept-only-not-a-secret';
 const team = (teamId: string) => env.TEAM.getByName(teamId);
 const body = async (response: Response) => (await response.json()) as Json;
 
@@ -490,4 +491,75 @@ it('the daily sweep keeps the team’s inputs and deletes leftovers', async () =
   expect(inputNamed(owner.teamId, 'camera')).toBeDefined();
   expect(inputNamed(owner.teamId, 'view')).toBeDefined();
   expect(fakes.container.running).toBe(true);
+});
+
+// ------------------------------------------------------------- viewing and recordings
+
+it('the view input records and the camera input does not', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  expect(fakes.stream.created).toEqual([
+    { name: teamInputName(owner.teamId, 'camera'), record: false },
+    { name: teamInputName(owner.teamId, 'view'), record: true },
+  ]);
+  expect(fakes.stream.recordingSets).toEqual([]);
+});
+
+it('a view input that does not record is switched on at the next start', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  const camera = inputNamed(owner.teamId, 'camera')!;
+  fakes.stream.inputs.get(view)!.recording = false;
+  await startStream(owner);
+  expect(fakes.stream.recordingSets).toEqual([{ uid: view, record: true }]);
+  expect(fakes.stream.inputs.get(view)!.recording).toBe(true);
+  expect(fakes.stream.inputs.get(camera)!.recording).toBe(false);
+});
+
+it('ending deletes the recordings after the container stops; a failure does not stop the end', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['v1', 'v2']);
+  await endStream(owner);
+  expect(fakes.stream.deletedRecordings).toEqual(['v1', 'v2']);
+  expect(fakes.container.stops).toBe(1);
+
+  await startStream(owner);
+  fakes.stream.failDeleteRecordings = true;
+  expect((await endStream(owner)).status).toBe(200);
+  expect((await streamOf(owner)).state).toBe('off');
+  expect(fakes.container.running).toBe(false);
+});
+
+it('the sweep deletes recordings while the stream is off', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['left']);
+  await sweep(env, mediaAdapters(env));
+  expect(fakes.stream.deletedRecordings).toEqual(['left']);
+});
+
+it('the stream view has a poster only while live', async () => {
+  const owner = await liveReadyTeam(h);
+  const started = await body(await startStream(owner));
+  expect((await streamOf(owner)).posterUrl).toBeNull();
+  const status = await team(owner.teamId).workerApi(
+    'POST',
+    '/v1/worker/status',
+    WORKER_AUTH,
+    JSON.stringify({ streamId: started.stream.id, output: 'live', camera: 'absent', frames: 1 }),
+  );
+  expect(status.status).toBe(204);
+  const view = inputNamed(owner.teamId, 'view')!;
+  expect(await streamOf(owner)).toMatchObject({
+    state: 'live',
+    posterUrl: `https://customer-x.cloudflarestream.example/${view}/thumbnails/thumbnail.jpg?height=360`,
+  });
+  await endStream(owner);
+  expect((await streamOf(owner)).posterUrl).toBeNull();
 });

@@ -40,6 +40,10 @@ export type LiveInput = {
   readUrl: string;
   /** RTMPS publish URL with the stream key: the container pushes its composed output here. */
   ingestUrl: string;
+  /** The HLS manifest viewers play; null when Stream reports none. */
+  playbackUrl: string | null;
+  /** Stream keeps a recording of each broadcast on this input. */
+  recording: boolean;
 };
 export type ListedInput = { uid: string; name: string | null; createdAt: number };
 
@@ -51,12 +55,16 @@ export class StreamError extends Error {
 
 /** Cloudflare Stream live inputs, behind an interface so tests need no network. */
 export interface StreamApi {
-  createInput(name: string): Promise<LiveInput>;
+  createInput(name: string, options: { record: boolean }): Promise<LiveInput>;
   /** Null when the input does not exist. */
   input(uid: string): Promise<LiveInput | null>;
   /** Missing inputs are fine. */
   deleteInput(uid: string): Promise<void>;
   listInputs(): Promise<ListedInput[]>;
+  /** Turns recording on or off for later broadcasts. Null when the input does not exist. */
+  setRecording(uid: string, record: boolean): Promise<LiveInput | null>;
+  /** Deletes the input's recorded videos; returns how many. A video already gone counts. */
+  deleteRecordings(inputUid: string): Promise<number>;
   /** Simulcasts the input to an RTMP(S) destination. Returns the output's uid. */
   addOutput(inputUid: string, url: string, streamKey: string): Promise<string>;
   /** The input's live outputs; none when the input does not exist. */
@@ -74,7 +82,16 @@ type InputResource = {
   srt?: SrtEndpoint;
   rtmps?: RtmpsEndpoint;
   rtmpsPlayback?: RtmpsEndpoint;
+  playback?: { hls?: string };
+  recording?: { mode?: string };
 };
+
+/** A still of the live video: `<origin>/<inputUid>/thumbnails/thumbnail.jpg?height=<h>`. */
+export function posterUrl(playbackUrl: string, height: number): string {
+  const url = new URL(playbackUrl);
+  const uid = url.pathname.split('/')[1] ?? '';
+  return `${url.origin}/${uid}/thumbnails/thumbnail.jpg?height=${height}`;
+}
 
 function rtmpsUrl(endpoint: RtmpsEndpoint | undefined): string {
   if (!endpoint?.url || !endpoint.streamKey) throw new StreamError('stream_error');
@@ -98,11 +115,16 @@ export function realStream(
   env: Pick<Env, 'CF_ACCOUNT_ID' | 'STREAM_API_TOKEN'>,
   fetcher: typeof fetch = fetch,
 ): StreamApi {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T | null> {
+  async function call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    root = '/live_inputs',
+  ): Promise<T | null> {
     let response: Response;
     try {
       response = await fetcher(
-        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/stream/live_inputs${path}`,
+        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/stream${root}${path}`,
         {
           method,
           headers: {
@@ -132,13 +154,15 @@ export function realStream(
     publishUrl: srtUrl(input.srt),
     readUrl: rtmpsUrl(input.rtmpsPlayback),
     ingestUrl: rtmpsUrl(input.rtmps),
+    playbackUrl: input.playback?.hls ?? null,
+    recording: input.recording?.mode === 'automatic',
   });
 
   return {
-    async createInput(name) {
+    async createInput(name, { record }) {
       const input = await call<InputResource>('POST', '', {
         meta: { name },
-        recording: { mode: 'off' },
+        recording: { mode: record ? 'automatic' : 'off' },
       });
       if (!input?.uid) throw new StreamError('stream_error');
       return liveInput({ ...input, uid: input.uid });
@@ -159,6 +183,23 @@ export function realStream(
           name: input.meta?.name ?? null,
           createdAt: input.created ? Date.parse(input.created) : 0,
         }));
+    },
+    async setRecording(uid, record) {
+      const input = await call<InputResource>('PUT', `/${encodeURIComponent(uid)}`, {
+        recording: { mode: record ? 'automatic' : 'off' },
+      });
+      return input?.uid ? liveInput({ ...input, uid: input.uid }) : null;
+    },
+    async deleteRecordings(inputUid) {
+      const videos =
+        (await call<{ uid?: string }[]>('GET', `/${encodeURIComponent(inputUid)}/videos`)) ?? [];
+      let count = 0;
+      for (const video of videos) {
+        if (!video.uid) continue;
+        await call('DELETE', `/${encodeURIComponent(video.uid)}`, undefined, '');
+        count++;
+      }
+      return count;
     },
     async addOutput(inputUid, url, streamKey) {
       const output = await call<{ uid?: string }>(

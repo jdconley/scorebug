@@ -15,7 +15,7 @@ import { streamHealth } from '../stream-health.js';
 import { Channels } from './channels.js';
 import type { Env } from './env.js';
 import type { MediaAdapters, StreamContainer } from './media-adapters.js';
-import { StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
+import { posterUrl, StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
 import { cameraState, claimCamera, recordHeartbeat } from './team-camera.js';
 import { recordWorkerStatus, workerTeamState } from './team-scene.js';
 import { YouTubeError, type LiveStreamInfo } from './youtube.js';
@@ -245,6 +245,10 @@ export class TeamStream {
             channelThumbnail: row.broadcast.channelThumbnail,
           }
         : null,
+      posterUrl:
+        row.state === 'live' && row.inputs.view?.playbackUrl
+          ? posterUrl(row.inputs.view.playbackUrl, 360)
+          : null,
     };
   }
 
@@ -351,13 +355,24 @@ export class TeamStream {
     }));
   }
 
+  /** What the team page plays: the view input's HLS manifest and a still of it. */
+  viewPlayback(): { hlsUrl: string; posterUrl: string } | null {
+    const playbackUrl = this.load().inputs.view?.playbackUrl;
+    return playbackUrl ? { hlsUrl: playbackUrl, posterUrl: posterUrl(playbackUrl, 630) } : null;
+  }
+
   private async ensureInput(kind: InputKind): Promise<LiveInput> {
     const stream = this.deps.adapters.stream;
     const stored = this.load().inputs[kind];
     // Still there? Someone may have deleted it in the dashboard.
     const current = stored ? await stream.input(stored.uid) : null;
     if (stored && !current) console.warn('stream_input_missing', kind, stored.uid);
-    const input = current ?? (await stream.createInput(teamInputName(this.team, kind)));
+    let input =
+      current ??
+      (await stream.createInput(teamInputName(this.team, kind), { record: kind === 'view' }));
+    // Viewers play the view input's recording as they watch: it must record.
+    if (kind === 'view' && !input.recording)
+      input = (await stream.setRecording(input.uid, true)) ?? { ...input, recording: true };
     this.update((row) => {
       row.inputs[kind] = input;
     });
@@ -581,6 +596,8 @@ export class TeamStream {
       if (container?.running) await container.stop();
     });
     const view = row.inputs.view;
+    // The recording only exists to play while live; Stream finalizes it once the feed stops.
+    if (view) await step('recordings', () => this.deleteRecordings(view.uid));
     if (row.outputUid && view)
       await step('output', () => this.removeOutput(view.uid, row.outputUid!));
     if (row.broadcast) {
@@ -615,6 +632,11 @@ export class TeamStream {
   }
 
   // ---------------------------------------------------------------- outputs
+
+  private async deleteRecordings(inputUid: string): Promise<void> {
+    const count = await this.deps.adapters.stream.deleteRecordings(inputUid);
+    if (count > 0) console.log('stream_recordings_deleted', count);
+  }
 
   private async removeOutput(inputUid: string, outputUid: string): Promise<void> {
     try {
@@ -737,6 +759,10 @@ export class TeamStream {
           console.error('sweep_orphan_output', view.uid, output.uid);
           await this.removeOutput(view.uid, output.uid);
         }
+        // Recordings a failed end left behind.
+        await this.deleteRecordings(view.uid).catch((error: unknown) =>
+          console.error('sweep_recordings_failed', String(error)),
+        );
       }
     });
     const { inputs } = this.load();
