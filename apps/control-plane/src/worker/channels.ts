@@ -257,32 +257,32 @@ export class Channels {
   // ------------------------------------------------------------- live slots
 
   /**
-   * Claims (or renews) a live slot for the match. False when `cap` other matches already
-   * hold fresh slots: the service-wide live cap.
+   * Claims (or renews) a live slot for the team stream. False when `cap` other streams
+   * already hold fresh slots: the service-wide live cap.
    */
-  async claimSlot(gameId: string, teamId: string, cap: number): Promise<boolean> {
+  async claimSlot(streamId: string, teamId: string, cap: number): Promise<boolean> {
     const now = this.now();
     const fresh = now - SLOT_STALE_MS;
     const renewed = await this.db
-      .prepare('UPDATE live_slots SET renewed_at=? WHERE game_id=? AND renewed_at>?')
-      .bind(now, gameId, fresh)
+      .prepare('UPDATE live_slots SET renewed_at=? WHERE stream_id=? AND renewed_at>?')
+      .bind(now, streamId, fresh)
       .run();
     if (renewed.meta.changes > 0) return true;
     // One statement, so concurrent claims from different team objects cannot both pass.
     const claimed = await this.db
       .prepare(
-        `INSERT INTO live_slots(game_id,team_id,claimed_at,renewed_at)
-        SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM live_slots WHERE renewed_at>? AND game_id<>?)<?
-        ON CONFLICT(game_id) DO UPDATE SET team_id=excluded.team_id, claimed_at=excluded.claimed_at,
+        `INSERT INTO live_slots(stream_id,team_id,claimed_at,renewed_at)
+        SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM live_slots WHERE renewed_at>? AND stream_id<>?)<?
+        ON CONFLICT(stream_id) DO UPDATE SET team_id=excluded.team_id, claimed_at=excluded.claimed_at,
           renewed_at=excluded.renewed_at`,
       )
-      .bind(gameId, teamId, now, now, fresh, gameId, cap)
+      .bind(streamId, teamId, now, now, fresh, streamId, cap)
       .run();
     return claimed.meta.changes > 0;
   }
 
-  async releaseSlot(gameId: string): Promise<void> {
-    await this.db.prepare('DELETE FROM live_slots WHERE game_id=?').bind(gameId).run();
+  async releaseSlot(streamId: string): Promise<void> {
+    await this.db.prepare('DELETE FROM live_slots WHERE stream_id=?').bind(streamId).run();
   }
 
   async liveCount(): Promise<number> {

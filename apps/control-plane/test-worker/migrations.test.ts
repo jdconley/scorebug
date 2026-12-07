@@ -34,3 +34,12 @@ it('0005 keeps existing Google people, their teams and sessions', async () => {
   const fk = await env.DB.prepare('PRAGMA foreign_key_check').all();
   expect(fk.results).toEqual([]);
 });
+
+it('0006 keys live slots by stream', async () => {
+  const columns = await env.DB.prepare("SELECT name FROM pragma_table_info('live_slots')").all<{
+    name: string;
+  }>();
+  const names = columns.results.map((column) => column.name);
+  expect(names).toContain('stream_id');
+  expect(names).not.toContain('game_id');
+});

@@ -57,7 +57,8 @@ export class FakeYouTube implements YouTubeApi {
     this.access(token);
     this.calls.push('createStream');
     const id = `stream-${++this.next}`;
-    const info = { id, ingestUrl: `rtmps://a.rtmps.youtube.example/live2/key-${id}` };
+    const rtmpsUrl = 'rtmps://a.rtmps.youtube.example/live2';
+    const info = { id, ingestUrl: `${rtmpsUrl}/key-${id}`, rtmpsUrl, streamKey: `key-${id}` };
     this.streams.set(id, info);
     return { ...info };
   }
@@ -89,28 +90,44 @@ export class FakeYouTube implements YouTubeApi {
   }
 }
 
+type FakeOutput = { uid: string; url: string; streamKey: string };
+
 export class FakeStream implements StreamApi {
   readonly inputs = new Map<string, { name: string; connected: boolean; createdAt: number }>();
+  readonly outputs = new Map<string, FakeOutput[]>();
   readonly deleted: string[] = [];
+  readonly calls: string[] = [];
   failCreate = false;
+  failAddOutput = false;
   private next = 0;
+  private nextOutput = 0;
 
   add(name: string, createdAt = Date.now()): string {
     const uid = `input${++this.next}`;
     this.inputs.set(uid, { name, connected: false, createdAt });
     return uid;
   }
-  async createInput(name: string): Promise<LiveInput> {
-    if (this.failCreate) throw new StreamError('stream_unavailable');
-    const uid = this.add(name);
+  private liveInput(uid: string): LiveInput {
     return {
       uid,
       publishUrl: `srt://live.cloudflare.example:778?passphrase=pub-${uid}&streamid=${uid}-publish`,
       readUrl: `rtmps://live.cloudflare.example:443/live/play-${uid}`,
+      ingestUrl: `rtmps://live.cloudflare.example:443/live/ingest-${uid}`,
     };
   }
+  async createInput(name: string): Promise<LiveInput> {
+    this.calls.push('createInput');
+    if (this.failCreate) throw new StreamError('stream_unavailable');
+    return this.liveInput(this.add(name));
+  }
+  async input(uid: string): Promise<LiveInput | null> {
+    this.calls.push('input');
+    return this.inputs.has(uid) ? this.liveInput(uid) : null;
+  }
   async deleteInput(uid: string) {
+    this.calls.push('deleteInput');
     this.inputs.delete(uid);
+    this.outputs.delete(uid);
     this.deleted.push(uid);
   }
   async connected(uid: string) {
@@ -122,6 +139,19 @@ export class FakeStream implements StreamApi {
       name: input.name,
       createdAt: input.createdAt,
     }));
+  }
+  async addOutput(inputUid: string, url: string, streamKey: string): Promise<string> {
+    this.calls.push('addOutput');
+    if (this.failAddOutput) throw new StreamError('stream_unavailable');
+    if (!this.inputs.has(inputUid)) throw new StreamError('stream_error');
+    const uid = `output${++this.nextOutput}`;
+    this.outputs.set(inputUid, [...(this.outputs.get(inputUid) ?? []), { uid, url, streamKey }]);
+    return uid;
+  }
+  async deleteOutput(inputUid: string, outputUid: string) {
+    this.calls.push('deleteOutput');
+    const left = (this.outputs.get(inputUid) ?? []).filter((output) => output.uid !== outputUid);
+    this.outputs.set(inputUid, left);
   }
 }
 

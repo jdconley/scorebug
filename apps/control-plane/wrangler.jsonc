@@ -23,12 +23,12 @@
     "APPLE_APP_ID": "B222J9J7B8.live.scorebug.app",
     // A public value: Google shows it on every consent screen.
     "GOOGLE_CLIENT_ID": "131849544690-5snpsg1pqgf798tpd6igbdpq9sc09hcr.apps.googleusercontent.com",
-    // Owns the per-match Stream live inputs.
+    // Owns the per-team Stream live inputs and outputs.
     "CF_ACCOUNT_ID": "7663a29f39aae38f68c8bc109f605079",
-    // Service-wide live cap: concurrent live matches across every team, to bound the bill.
-    "LIVE_MATCH_CAP": "5",
-    // The match container holds score changes this long: Stream's measured intake delay, most of
-    // it the 2 s SRT latency (SRT_LATENCY_MS in src/worker/stream.ts).
+    // Service-wide live cap: concurrent team streams across every team, to bound the bill.
+    "LIVE_STREAM_CAP": "5",
+    // The team stream container holds score changes this long: Stream's measured intake delay,
+    // most of it the 2 s SRT latency (SRT_LATENCY_MS in src/worker/stream.ts).
     "SCORE_DELAY_MS": "3000",
     // 720p30 is the fallback if 1080p30 ever runs out of CPU.
     "VIDEO_PROFILE": "1080p30",
@@ -45,13 +45,14 @@
     "bindings": [{ "name": "TEAM", "class_name": "TeamObject" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TeamObject"] }],
-  // Each team object runs at most one match container at a time (one active match per
-  // team): the home-daemon worker image, pulling Stream's RTMPS playback and pushing RTMPS to YouTube.
+  // Each team object runs at most one team stream container at a time (one stream per
+  // team): the home-daemon worker image, pulling the camera's RTMPS playback and pushing the
+  // composed RTMPS to the team's view input.
   "containers": [
     {
       "class_name": "TeamObject",
       // The same shape the spike deployed: the team object passes `instance: 'standard-4'`
-      // to ctx.container.start(). LIVE_MATCH_CAP bounds how many run.
+      // to ctx.container.start(). LIVE_STREAM_CAP bounds how many run.
       "scheduling_policy": "durable_object",
       "images": {
         "base": { "dockerfile": "../home-daemon/Dockerfile", "build_context": "../.." },
