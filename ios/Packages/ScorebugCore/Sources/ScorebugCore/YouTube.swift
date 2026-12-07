@@ -32,7 +32,7 @@ public struct YouTubeConnection: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// The channel a team's matches stream to (`GET /v1/teams/:id` → `youtube`), or nil when none is set.
+/// The channel a team's stream goes to (`GET /v1/teams/:id` → `youtube`), or nil when none is set.
 public struct TeamYouTube: Codable, Equatable, Sendable {
     public var connectionId: String
     public var channelTitle: String
@@ -47,17 +47,25 @@ public struct TeamYouTube: Codable, Equatable, Sendable {
     }
 }
 
-/// A match's one YouTube broadcast. Nil before its first Go Live; the link never changes within a match.
-public struct MatchYouTube: Codable, Equatable, Sendable {
+/// The team stream's YouTube broadcast, while it has one: one per stream, so the link holds all day.
+public struct StreamYouTube: Codable, Equatable, Sendable {
     public var broadcastId: String
     public var watchUrl: String
     public var channelTitle: String
     public var channelThumbnail: String?
-    public var privacy: String
 
-    public init(broadcastId: String, watchUrl: String, channelTitle: String, channelThumbnail: String?, privacy: String) {
+    public init(broadcastId: String, watchUrl: String, channelTitle: String, channelThumbnail: String?) {
         self.broadcastId = broadcastId; self.watchUrl = watchUrl; self.channelTitle = channelTitle
-        self.channelThumbnail = channelThumbnail; self.privacy = privacy
+        self.channelThumbnail = channelThumbnail
+    }
+
+    private enum CodingKeys: String, CodingKey { case broadcastId, watchUrl, channelTitle, channelThumbnail }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(broadcastId, forKey: .broadcastId)
+        try container.encode(watchUrl, forKey: .watchUrl)
+        try container.encode(channelTitle, forKey: .channelTitle)
+        try container.encode(channelThumbnail, forKey: .channelThumbnail)
     }
 
     /// Only an https link on YouTube is shown or shared.

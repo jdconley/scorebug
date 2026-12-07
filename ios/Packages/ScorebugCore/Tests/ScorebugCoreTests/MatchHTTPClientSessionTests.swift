@@ -20,12 +20,11 @@ final class MatchHTTPClientSessionTests: XCTestCase {
         configuration.protocolClasses = [SessionInjectionProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let client = MatchHTTPClient(endpoint: try ScoringEndpoint("https://session-injection.invalid"), session: session).team("t1")
+        let client = MatchHTTPClient(endpoint: try ScoringEndpoint("https://session-injection.invalid"), session: session)
 
-        let response = try await client.active(token: "test-session-token")
+        let connections = try await client.youtubeConnections(token: "test-session-token")
 
-        XCTAssertNil(response.snapshot)
-        XCTAssertEqual(response.serverTime, "injected-session")
+        XCTAssertEqual(connections.map(\.id), ["injected-session"])
         XCTAssertFalse(session.configuration.waitsForConnectivity)
         XCTAssertEqual(session.configuration.timeoutIntervalForResource, 7)
     }
@@ -64,7 +63,7 @@ private final class SessionInjectionProtocol: URLProtocol {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"snapshot":null,"serverTime":"injected-session"}"#.utf8))
+        client?.urlProtocol(self, didLoad: Data(#"{"connections":[{"id":"injected-session","channelId":"c","channelTitle":"T","channelThumbnail":null,"status":"ready","createdAt":"t","updatedAt":"t"}]}"#.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

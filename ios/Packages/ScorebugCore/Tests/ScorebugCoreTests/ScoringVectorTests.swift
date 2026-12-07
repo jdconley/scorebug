@@ -208,4 +208,17 @@ final class ScoringVectorTests: XCTestCase {
             XCTAssertEqual(error as? ScoringError, ScoringError(code: "match_ended"))
         }
     }
+
+    func testStartMatchLeavesTheScoreUnchanged() throws {
+        let state = try ScoringEngine.apply(.awardPoint(side: .away), to: .initial, rules: standardRules)
+        XCTAssertEqual(try ScoringEngine.apply(.startMatch, to: state, rules: standardRules), state)
+        XCTAssertEqual(try ScoringEngine.apply(.startMatch, to: .initial, rules: standardRules), .initial)
+    }
+
+    func testStartMatchOnAnEndedMatchIsMatchEnded() throws {
+        let ended = try ScoringEngine.apply(.endMatch(reason: "rain"), to: .initial, rules: standardRules)
+        XCTAssertThrowsError(try ScoringEngine.apply(.startMatch, to: ended, rules: standardRules)) { error in
+            XCTAssertEqual(error as? ScoringError, ScoringError(code: "match_ended"))
+        }
+    }
 }

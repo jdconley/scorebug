@@ -96,8 +96,11 @@ public actor MatchCommandCoordinator {
         guard pending == nil else { throw MatchCoordinatorError.pendingCommand }
         if snapshot == nil || serverOffset == nil { _ = try await fetchSnapshot() }
         guard let snapshot, let serverOffset else { throw MatchCoordinatorError.invalidResponse }
-        guard credential.role == .score, snapshot.status == .active,
-              operation == .takeOver || snapshot.scorer.deviceId == credential.deviceId else {
+        // Taking the seat (a take-over, or starting an upcoming match) is open to any scoring
+        // device; everything else is the scorer's.
+        let takesSeat = operation == .takeOver || (operation == .startMatch && snapshot.status == .upcoming)
+        guard snapshot.status != .ended,
+              takesSeat || snapshot.scorer.deviceId == credential.deviceId else {
             throw MatchCoordinatorError.scoringNotAllowed
         }
         let command = MatchCommand(commandId: UUID().uuidString, gameId: credential.gameId,
@@ -203,7 +206,7 @@ public actor MatchCommandCoordinator {
     private func canRetry(_ record: PendingMatchCommand, serverDate: Date) -> Bool {
         guard let snapshot, let issuedAt = Self.parse(record.command.issuedAt) else { return false }
         let age = serverDate.timeIntervalSince(issuedAt)
-        return age >= -5 && age <= 10 && snapshot.status == .active
+        return age >= -5 && age <= 10 && snapshot.status != .ended
             && snapshot.revision == record.command.expectedRevision
             && snapshot.scorer.epoch == record.command.scorerEpoch
             && snapshot.scorer.deviceId == record.originalScorerDeviceId

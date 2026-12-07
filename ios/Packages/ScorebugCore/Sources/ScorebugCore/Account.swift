@@ -169,6 +169,37 @@ enum ServerDate {
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
+
+    /// The server's own form (`toISOString`): UTC with milliseconds.
+    static func format(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+}
+
+// Wire dates are ISO 8601 strings, with or without fractional seconds.
+extension KeyedDecodingContainer {
+    func decodeServerDate(forKey key: Key) throws -> Date {
+        let text = try decode(String.self, forKey: key)
+        guard let date = ServerDate.parse(text) else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Not an ISO 8601 date")
+        }
+        return date
+    }
+
+    /// Missing or null is nil; anything else must be a date.
+    func decodeServerDateIfPresent(forKey key: Key) throws -> Date? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        return try decodeServerDate(forKey: key)
+    }
+}
+
+extension KeyedEncodingContainer {
+    /// Nil is sent as null.
+    mutating func encodeServerDate(_ date: Date?, forKey key: Key) throws {
+        if let date { try encode(ServerDate.format(date), forKey: key) } else { try encodeNil(forKey: key) }
+    }
 }
 
 // MARK: Sign in

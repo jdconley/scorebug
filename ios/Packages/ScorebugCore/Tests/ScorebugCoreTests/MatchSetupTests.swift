@@ -59,18 +59,36 @@ final class MatchSetupTests: XCTestCase {
         draft.team1.setName(" Cascade 14 Black ")
         draft.team2.setName("Summit")
         draft.team2.color = "#F97316"
-        let creation = draft.creation(id: "m1", deviceId: "d1", recordOnly: false)
+        let creation = draft.creation(id: "m1", deviceId: "d1", start: true)
         XCTAssertEqual(creation.teams.home, MatchTeam(name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563eb"))
         XCTAssertEqual(creation.teams.away, MatchTeam(name: "Summit", shortName: "SUMMIT", color: "#f97316"))
         XCTAssertEqual(creation.rules, MatchRules(bestOf: 5, pointsToWin: 25, decidingPointsToWin: 15, winBy: 2, pointCap: nil))
-        let streamed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any]
-        XCTAssertEqual(Set(try XCTUnwrap(streamed).keys), ["id", "deviceId", "teams", "rules", "scorebugStyle"])
-        XCTAssertEqual(streamed?["scorebugStyle"] as? String, "setCard")
+        let now = try JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any]
+        XCTAssertEqual(Set(try XCTUnwrap(now).keys), ["id", "deviceId", "teams", "rules", "scorebugStyle", "start"])
+        XCTAssertEqual(now?["scorebugStyle"] as? String, "setCard")
+        XCTAssertEqual(now?["start"] as? Bool, true)
 
-        let recordOnly = draft.creation(id: "m1", deviceId: "d1", recordOnly: true)
-        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(recordOnly)) as? [String: Any]
-        XCTAssertEqual(Set(try XCTUnwrap(body).keys), ["id", "deviceId", "teams", "rules", "scorebugStyle", "recordOnly"])
-        XCTAssertEqual(body?["recordOnly"] as? Bool, true)
+        let at = Date(timeIntervalSince1970: 1_789_351_200) // 2026-09-14T02:00:00Z
+        let scheduled = draft.creation(id: "m1", deviceId: "d1", start: false, scheduledAt: at, tournament: "  Winter Classic ", court: "   ")
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scheduled)) as? [String: Any]
+        XCTAssertEqual(Set(try XCTUnwrap(body).keys), ["id", "deviceId", "teams", "rules", "scorebugStyle", "start", "scheduledAt", "tournament"])
+        XCTAssertEqual(body?["start"] as? Bool, false)
+        XCTAssertEqual(body?["scheduledAt"] as? String, "2026-09-14T02:00:00.000Z")
+        XCTAssertEqual(body?["tournament"] as? String, "Winter Classic", "details are trimmed; blank ones are left out")
+    }
+
+    func testEditReplacesEveryEditableField() throws {
+        var draft = NewMatchDraft(format: .bestOf3)
+        draft.team1.setName("Cascade")
+        draft.team2.setName("Summit")
+        let edit = draft.edit(scheduledAt: nil, tournament: " ", court: " Court 4 ")
+        XCTAssertEqual(edit.teams, MatchTeams(home: draft.team1.team, away: draft.team2.team))
+        XCTAssertEqual(edit.rules, MatchFormat.bestOf3.rules)
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit)) as? [String: Any]
+        XCTAssertEqual(Set(try XCTUnwrap(body).keys), ["teams", "rules", "scheduledAt", "tournament", "court"])
+        XCTAssertTrue(body?["scheduledAt"] is NSNull)
+        XCTAssertTrue(body?["tournament"] is NSNull)
+        XCTAssertEqual(body?["court"] as? String, "Court 4")
     }
 
     func testPaletteContrast() {

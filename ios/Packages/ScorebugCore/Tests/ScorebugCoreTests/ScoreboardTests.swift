@@ -11,7 +11,6 @@ func makeSnapshot(home: Int = 0, away: Int = 0, set: Int = 1, homeSets: Int = 0,
                   score: MatchScore(home: home, away: away, set: set, homeSets: homeSets, awaySets: awaySets),
                   completedSets: completed, status: status, endReason: nil, canUndo: canUndo,
                   scorer: MatchScorer(deviceId: scorer, epoch: 1),
-                  broadcast: MatchBroadcast(desired: .running, generation: 1),
                   pendingSetEnd: pending.map(PendingSetEnd.init(winner:)))
 }
 
@@ -123,16 +122,44 @@ final class ScoreboardTests: XCTestCase {
         var flow = SetPointFlow()
         let snapshot = makeSnapshot(home: 25, away: 20, set: 2, homeSets: 1, pending: .home, canUndo: true)
         flow.observe(snapshot)
-        let state = WatchRemote.State(snapshot: snapshot, layout: layout, flow: flow, isLive: true, canScore: true, busy: false, note: nil)
+        let state = WatchRemote.State(snapshot: snapshot, layout: layout, flow: flow, stream: nil, canScore: true, busy: false, note: nil)
         XCTAssertEqual(state.left.slot, .team2)
         XCTAssertEqual(state.left.shortName, "SUMMIT")
         XCTAssertEqual(state.right.points, 25)
         XCTAssertEqual(state.header, "SET 2 · 0–1")
         XCTAssertEqual(state.prompt?.title, "Cascade wins set 2?")
         XCTAssertTrue(state.canUndo)
+        XCTAssertFalse(state.isLive)
+        XCTAssertNil(state.streamHealth)
 
         let message = try WatchRemote.message(WatchRemote.Envelope(state: state, sentAt: 1))
         XCTAssertEqual(WatchRemote.decode(WatchRemote.Envelope.self, from: message)?.state, state)
+    }
+
+    func testWatchStateCarriesTheTeamStream() throws {
+        let snapshot = makeSnapshot(home: 3, away: 1)
+        let health = StreamHealth(status: .fair, rung: .p540, backlogMs: 600, updatedAt: nil)
+        var stream = TeamStreamView(id: "s1", state: .live, startedAt: nil, endsAt: nil, endingSoon: false,
+                                    onAirMatchId: "m1", nextMatchId: nil, showCameraBetweenMatches: false,
+                                    camera: nil, health: health, youtube: nil)
+        let live = WatchRemote.State(snapshot: snapshot, layout: CourtLayout(), flow: SetPointFlow(), stream: stream,
+                                     canScore: true, busy: false, note: nil)
+        XCTAssertTrue(live.isLive)
+        XCTAssertEqual(live.streamHealth, .fair)
+        stream.state = .starting
+        stream.health = nil
+        let starting = WatchRemote.State(snapshot: snapshot, layout: CourtLayout(), flow: SetPointFlow(), stream: stream,
+                                         canScore: true, busy: false, note: nil)
+        XCTAssertFalse(starting.isLive)
+        XCTAssertNil(starting.streamHealth)
+
+        // A phone that predates stream health still reaches the Watch.
+        var older = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(live)) as? [String: Any])
+        XCTAssertEqual(older["streamHealth"] as? String, "fair")
+        older.removeValue(forKey: "streamHealth")
+        let decoded = try JSONDecoder().decode(WatchRemote.State.self, from: JSONSerialization.data(withJSONObject: older))
+        XCTAssertNil(decoded.streamHealth)
+        XCTAssertTrue(decoded.isLive)
     }
 
     func testWatchIntentsRoundTrip() throws {

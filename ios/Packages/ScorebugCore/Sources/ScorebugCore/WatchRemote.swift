@@ -35,7 +35,10 @@ public enum WatchRemote {
         public var left: Team
         public var right: Team
         public var set: Int
+        /// The team stream is live.
         public var isLive: Bool
+        /// How viewers are getting the stream; nil while it is off, or from a phone that predates it.
+        public var streamHealth: StreamHealth.Status?
         public var canScore: Bool
         public var canUndo: Bool
         public var ended: Bool
@@ -44,10 +47,11 @@ public enum WatchRemote {
         public var busy: Bool
         public var note: String?
 
-        public init(matchId: String, left: Team, right: Team, set: Int, isLive: Bool, canScore: Bool, canUndo: Bool,
-                    ended: Bool, prompt: Prompt?, asksToSwap: Bool, busy: Bool, note: String?) {
+        public init(matchId: String, left: Team, right: Team, set: Int, isLive: Bool, streamHealth: StreamHealth.Status?,
+                    canScore: Bool, canUndo: Bool, ended: Bool, prompt: Prompt?, asksToSwap: Bool, busy: Bool, note: String?) {
             version = WatchRemote.version
             self.matchId = matchId; self.left = left; self.right = right; self.set = set; self.isLive = isLive
+            self.streamHealth = streamHealth
             self.canScore = canScore; self.canUndo = canUndo; self.ended = ended; self.prompt = prompt
             self.asksToSwap = asksToSwap; self.busy = busy; self.note = note
         }
@@ -119,8 +123,8 @@ public enum WatchRemote {
 }
 
 extension WatchRemote.State {
-    /// Builds the mirror from what the phone shows.
-    public init(snapshot: MatchSnapshot, layout: CourtLayout, flow: SetPointFlow, isLive: Bool, canScore: Bool,
+    /// Builds the mirror from what the phone shows; the team stream gives live and health.
+    public init(snapshot: MatchSnapshot, layout: CourtLayout, flow: SetPointFlow, stream: TeamStreamView?, canScore: Bool,
                 busy: Bool, note: String?) {
         func team(_ side: CourtSide) -> WatchRemote.Team {
             let slot = layout.team(on: side)
@@ -129,7 +133,7 @@ extension WatchRemote.State {
                                     points: snapshot.score.points(slot), sets: snapshot.score.sets(slot))
         }
         self.init(matchId: snapshot.id, left: team(.left), right: team(.right), set: snapshot.score.set,
-                  isLive: isLive, canScore: canScore, canUndo: snapshot.canUndo && canScore,
+                  isLive: stream?.isLive ?? false, streamHealth: stream?.health?.status, canScore: canScore, canUndo: snapshot.canUndo && canScore,
                   ended: snapshot.status == .ended,
                   prompt: flow.prompt.map { WatchRemote.Prompt(title: $0.title, scoreLine: $0.scoreLine, confirmLabel: $0.confirmLabel) },
                   asksToSwap: flow.asksToSwap, busy: busy, note: note)
