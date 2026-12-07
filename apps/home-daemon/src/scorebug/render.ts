@@ -28,7 +28,15 @@ export async function renderScorebugRgba(
   state: ScorebugOverlay,
   size: OverlaySize,
 ): Promise<Buffer> {
-  return demultiply((await rasterize(state, size)).pixels);
+  return renderSvgRgba(buildScorebugSvg(state, size), size);
+}
+
+/** Any full-frame SVG at exactly `size`, as straight-alpha RGBA. */
+export async function renderSvgRgba(svg: string, size: OverlaySize): Promise<Buffer> {
+  const image = await renderAsync(svg, options);
+  if (image.width !== size.width || image.height !== size.height)
+    throw new Error('svg_render_size');
+  return demultiply(image.pixels);
 }
 
 /** In place: premultiplied RGBA to straight RGBA. */

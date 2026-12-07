@@ -44,7 +44,7 @@ export function contrastText(color: string): string {
 /** Team colors arrive validated, but never let a value break out of an attribute. */
 const safeColor = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? color : '#6B7280');
 
-type TextOptions = {
+export type TextOptions = {
   size: number;
   weight: FontWeight;
   fill: string;
@@ -64,6 +64,9 @@ function text(x: number, centerY: number, content: string, options: TextOptions)
     `>${escapeXml(content)}</text>`
   );
 }
+
+/** Text vertically centred on cap height; exported for the Next card. */
+export const svgText = text;
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
@@ -109,7 +112,7 @@ function card(
 ): string {
   const shape = (attributes: string) => rect(x, y, width, height, `rx="${radius}" ${attributes}`);
   // Beyond 2.4 sigma the shadow is under 1/255 alpha; clipping there keeps every
-  // painted pixel inside the style's overlay box (see overlayRegions).
+  // painted pixel inside the style's overlay box (the style's overlay box).
   const shadow =
     `<filter id="${id}-shadow" filterUnits="userSpaceOnUse" x="${round(x - SHADOW_SIDE)}" ` +
     `y="${round(y - SHADOW_SIDE)}" width="${round(width + 2 * SHADOW_SIDE)}" ` +
@@ -348,95 +351,7 @@ function setCard(state: ScorebugOverlay, designWidth: number): string {
 }
 const y0 = (top: number) => top + 12;
 
-/**
- * The output-frame rectangle each style can paint (design units, soft shadow
- * included). The live feed sends only these three boxes, packed into one small
- * canvas, and FFmpeg blends each at its place: `overlay` blends every pixel of
- * its input, transparent or not, so blended area is the overlay's main cost.
- */
-function designRegion(style: ScorebugStyle, designWidth: number) {
-  if (style === 'bar')
-    return {
-      x0: BAR.x - SHADOW_SIDE,
-      y0: BAR.y - SHADOW_SIDE,
-      x1: BAR.x + BAR.width + SHADOW_SIDE,
-      y1: BAR.y + BAR.header + 2 * BAR.row + BAR.separator + SHADOW_BELOW,
-    };
-  if (style === 'setCard')
-    return {
-      x0: designWidth - SET_CARD.right - SET_CARD.width - SHADOW_SIDE,
-      y0: SET_CARD.top - SHADOW_SIDE,
-      x1: designWidth - SET_CARD.right + SHADOW_SIDE,
-      y1: SET_CARD.top + setCardHeight() + SHADOW_BELOW,
-    };
-  const { bottom, height, pill, gap, maxWidth } = LOWER_THIRD;
-  const half = Math.min(designWidth - 2 * 56, maxWidth) / 2 + SHADOW_SIDE;
-  const top = DESIGN_HEIGHT - bottom - pill - gap - height;
-  return {
-    x0: designWidth / 2 - half,
-    y0: top - SHADOW_SIDE,
-    x1: designWidth / 2 + half,
-    y1: Math.max(top + height + SHADOW_BELOW, DESIGN_HEIGHT - bottom) + 2,
-  };
-}
-
 export type PixelRect = { x: number; y: number; width: number; height: number };
-export type OverlayRegion = {
-  style: ScorebugStyle;
-  /** Where the box sits in the output frame. */
-  frame: PixelRect;
-  /** Where the same box sits in the packed feed canvas. */
-  canvas: { x: number; y: number };
-};
-export type OverlayRegions = { canvas: OverlaySize; regions: OverlayRegion[] };
-
-/** Even-aligned pixel boxes (bar and setCard side by side, lowerThird below). */
-export function overlayRegions(size: OverlaySize): OverlayRegions {
-  const scale = size.height / DESIGN_HEIGHT;
-  const designWidth = size.width / scale;
-  const down = (value: number, limit: number) =>
-    Math.max(0, Math.min(limit, 2 * Math.floor((value * scale) / 2)));
-  const up = (value: number, limit: number) =>
-    Math.max(0, Math.min(limit, 2 * Math.ceil((value * scale) / 2)));
-  const frame = (style: ScorebugStyle): PixelRect => {
-    const box = designRegion(style, designWidth);
-    const x = down(box.x0, size.width);
-    const y = down(box.y0, size.height);
-    return { x, y, width: up(box.x1, size.width) - x, height: up(box.y1, size.height) - y };
-  };
-  const bar = frame('bar');
-  const setCard = frame('setCard');
-  const lowerThird = frame('lowerThird');
-  const firstRow = Math.max(bar.height, setCard.height);
-  return {
-    canvas: {
-      width: Math.max(bar.width + setCard.width, lowerThird.width),
-      height: firstRow + lowerThird.height,
-    },
-    regions: [
-      { style: 'bar', frame: bar, canvas: { x: 0, y: 0 } },
-      { style: 'setCard', frame: setCard, canvas: { x: bar.width, y: 0 } },
-      { style: 'lowerThird', frame: lowerThird, canvas: { x: 0, y: firstRow } },
-    ],
-  };
-}
-
-/** Copy each region of a full-frame RGBA image into a fresh packed canvas. */
-export function packRegions(rgba: Buffer, size: OverlaySize, layout: OverlayRegions): Buffer {
-  const canvas = Buffer.alloc(layout.canvas.width * layout.canvas.height * 4);
-  for (const { frame, canvas: at } of layout.regions)
-    for (let row = 0; row < frame.height; row++) {
-      const source = ((frame.y + row) * size.width + frame.x) * 4;
-      rgba.copy(
-        canvas,
-        ((at.y + row) * layout.canvas.width + at.x) * 4,
-        source,
-        source + frame.width * 4,
-      );
-    }
-  return canvas;
-}
-
 /**
  * The full transparent-canvas SVG for one frame at the output size. `underlay`
  * (design-unit SVG markup) is only for review previews, never the live feed.
