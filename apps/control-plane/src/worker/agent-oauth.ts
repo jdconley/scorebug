@@ -118,3 +118,18 @@ export async function purgeAgentOAuth(env: Env) {
   else await env.OAUTH_KV.delete(PURGE_CURSOR);
   return result;
 }
+
+/** Disconnects every agent a person approved: revokes each grant, which ends its tokens too. */
+export async function revokeAgentGrants(env: Env, personId: string, pageSize = 100) {
+  const { helpers } = agentOAuth(env);
+  let cursor: string | undefined;
+  do {
+    // Revoking removes the grant from the listing, so page by cursor and not by offset.
+    const page = await helpers.listUserGrants(personId, {
+      limit: pageSize,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const grant of page.items) await helpers.revokeGrant(grant.id, personId);
+    cursor = page.cursor;
+  } while (cursor);
+}
