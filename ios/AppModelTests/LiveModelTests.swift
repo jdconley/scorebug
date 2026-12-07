@@ -85,6 +85,31 @@ import XCTest
         XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
     }
 
+    /// The app going to the background saves the video the way the shutter does (RootView).
+    func testGoingToTheBackgroundNamesTheVideoAfterTheMatchOnAir() async throws {
+        let (live, _, importer) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        await live.film.stop(namedBy: live.streaming)
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
+    }
+
+    func testGoingToTheBackgroundWithNothingOnAirNamesItAWarmup() async throws {
+        await server.setStream("t1") { $0.onAir = nil }
+        let (live, _, importer) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        await live.film.stop(namedBy: live.streaming)
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" warmup.mp4") == true, String(describing: name))
+        XCTAssertFalse(name?.hasSuffix(" Scorebug.mp4") == true)
+    }
+
     func testAnotherPhoneTakingTheCameraSaysSo() async throws {
         let (live, _, _) = await makeModel()
         await live.claimCamera(deviceName: "Bench iPhone", resume: false)

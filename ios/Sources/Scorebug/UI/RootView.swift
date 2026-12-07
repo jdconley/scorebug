@@ -70,9 +70,9 @@ private struct EngineMonitors: ViewModifier {
             film.canStop || film.state == .stopping
     }
 
-    /// Recording needs the app open; leaving it saves what was filmed.
+    /// Recording needs the app open; leaving it saves what was filmed, named like the shutter's.
     @MainActor private func stopIfBackgrounded(_ phase: ScenePhase) {
-        if phase == .background, film.canStop { Task { await film.stop() } }
+        if phase == .background, film.canStop { Task { await film.stop(namedBy: streaming) } }
     }
 
     @MainActor private func monitorRecording() async {

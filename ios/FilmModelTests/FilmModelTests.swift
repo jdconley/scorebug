@@ -191,7 +191,11 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         await eventually { await importer.imports.count == 1 }
         let name = await importer.imports.first?.fileName
         XCTAssertTrue(name?.hasSuffix(" Eagles warmup.mp4") == true, String(describing: name))
-        await eventually { film.savingIDs.isEmpty }
+        // Wait on the list itself: `savingIDs` empties before the list is read again.
+        await eventually {
+            film.recordings.contains { $0.id == firstID && RecordingRowState(entry: $0, saving: false) == .interrupted }
+                && film.recordings.filter { $0.status == .inPhotos }.count == 1
+        }
         let old = try XCTUnwrap(film.recordings.first { $0.id == firstID })
         XCTAssertEqual(RecordingRowState(entry: old, saving: false), .interrupted)
         XCTAssertEqual(film.recordings.filter { $0.status == .inPhotos }.count, 1)

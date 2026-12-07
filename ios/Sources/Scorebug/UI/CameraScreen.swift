@@ -96,7 +96,7 @@ struct CameraScreen: View {
             updateTeam()
             watch.follow(day)
             async let opened: Void = camera.open()
-            await live.claimCamera(deviceName: UIDevice.current.name, resume: app.routeWasRestored)
+            await live.claimCamera(deviceName: app.phoneName, resume: app.routeWasRestored)
             await opened
             await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
         }
@@ -188,7 +188,7 @@ struct CameraScreen: View {
     /// to <phone>" with Take over, beside (or under) REC while this phone still records.
     @ViewBuilder private var status: some View {
         if let phone = live.movedTo {
-            let notice = MovedNotice(phone: phone) { Task { await live.claimCamera(deviceName: UIDevice.current.name, resume: false) } }
+            let notice = MovedNotice(phone: phone) { Task { await live.claimCamera(deviceName: app.phoneName, resume: false) } }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { recordingStatus; notice }
                 VStack(spacing: 8) { recordingStatus; notice }

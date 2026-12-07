@@ -427,6 +427,36 @@ import XCTest
         XCTAssertFalse(day.canEndStream)
     }
 
+    func testCameraAsksBeforeTakingOverFromAnotherPhone() async throws {
+        let day = makeDay()
+        await day.refresh()
+        XCTAssertNil(day.cameraToTakeOver, "no camera, stream off")
+
+        let riley = TeamCamera(deviceId: "riley-phone", deviceName: "Riley's iPhone", epoch: 3, lastSeenAt: Date())
+        await server.setStream("t1") { $0.camera = riley }
+        await day.refresh()
+        XCTAssertNil(day.cameraToTakeOver, "the stream is off: nobody's video moves")
+
+        await server.setStream("t1") { $0.state = .starting }
+        await day.refresh()
+        XCTAssertEqual(day.cameraToTakeOver?.deviceName, "Riley's iPhone", "starting: ask")
+        await server.setStream("t1") { $0.state = .live }
+        await day.refresh()
+        XCTAssertEqual(day.cameraToTakeOver?.deviceName, "Riley's iPhone", "live: ask")
+
+        await server.setStream("t1") { $0.camera?.lastSeenAt = Date().addingTimeInterval(-120) }
+        await day.refresh()
+        XCTAssertNil(day.cameraToTakeOver, "not heard from lately: nobody is filming")
+
+        await server.setStream("t1") { $0.camera = TeamCamera(deviceId: "d1", deviceName: "JD's iPhone", epoch: 4, lastSeenAt: Date()) }
+        await day.refresh()
+        XCTAssertNil(day.cameraToTakeOver, "this phone already is the camera")
+
+        await server.setStream("t1") { $0.camera = nil }
+        await day.refresh()
+        XCTAssertNil(day.cameraToTakeOver)
+    }
+
     func testRefusalCopy() async {
         let day = makeDay(), mom = makeMemberDay()
         let cases: [(String, Bool, String)] = [

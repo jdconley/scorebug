@@ -427,6 +427,24 @@ final class ScreenTourTests: XCTestCase {
         shot(app, "stream-details")
         app.buttons["streamDetails.done"].tap()
 
+        // Riley's phone is the camera: Camera asks before taking over, and Cancel stays on Home
+        // with the camera where it was.
+        try healthy()
+        app.buttons["schedule.camera"].tap()
+        let takeOver = app.alerts.buttons["home.camera.takeOver"].firstMatch
+        XCTAssertTrue(takeOver.waitForExistence(timeout: 5), "another phone is the camera: ask first")
+        XCTAssertTrue(app.alerts["Riley's iPhone is the camera. Take over?"].exists)
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "camera-take-over")
+        let cancel = app.alerts.buttons["home.camera.cancel"].firstMatch
+        XCTAssertTrue(cancel.exists)
+        cancel.tap()
+        XCTAssertTrue(takeOver.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["schedule.camera"].isHittable, "Cancel stays on Home")
+        XCTAssertFalse(app.buttons["live.shutter"].exists)
+        let camera = (try request("GET", "/v1/teams/\(teamId)/schedule", token: coach)["stream"] as? [String: Any])?["camera"]
+        XCTAssertEqual((camera as? [String: Any])?["deviceName"] as? String, "Riley's iPhone", "Cancel leaves the camera alone")
+
         // Two matches at any time: Reorder drags them (only them; timed matches keep time order).
         let first = try createMatch(team: teamId, token: coach, home: cascade, away: ("Tahoma 14", "TAHOMA", "#0891b2"),
                                     start: false, court: "Court 1")
@@ -665,11 +683,20 @@ final class ScreenTourTests: XCTestCase {
             XCTAssertTrue(try waitFeeding(element, container), message)
         }
 
+        // Riley's phone has the camera: taking it asks first, then Take over opens the camera here.
+        _ = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
+                     body: ["deviceId": "riley-phone-\(stamp)", "deviceName": "Riley's iPhone"])
+        let riley = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Riley's iPhone")).firstMatch
+        try until(riley, "the Schedule shows Riley's phone as the camera")
+
         // The camera, past the first-time tutorial, before filming.
         let camera = app.buttons["schedule.camera"]
         XCTAssertTrue(camera.waitForExistence(timeout: 10))
-        XCUIDevice.shared.orientation = .landscapeLeft
         camera.tap()
+        let takeOver = app.alerts.buttons["home.camera.takeOver"].firstMatch
+        XCTAssertTrue(takeOver.waitForExistence(timeout: 5), "another phone is the camera: ask first")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        takeOver.tap()
         let tutorial = app.buttons["live.tutorial"]
         XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
         tutorial.tap()

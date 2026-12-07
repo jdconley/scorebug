@@ -30,6 +30,23 @@ public struct Person: Codable, Equatable, Sendable {
     }
 }
 
+/// What teammates see for this phone (the camera on the Schedule, "Streaming moved to …"):
+/// the person's first name and the model, like "JD's iPhone", or the model alone ("iPhone")
+/// until the person has a name. iOS 16 and later no longer give apps the phone's own name.
+public enum PhoneName {
+    /// The server keeps camera names up to 60 characters.
+    public static let maxLength = 60
+
+    public static func make(personName: String?, model: String) -> String {
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let device = model.isEmpty ? "iPhone" : String(model.prefix(maxLength))
+        let first = personName?.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        guard !first.isEmpty else { return device }
+        let owner = first.prefix(max(0, maxLength - device.count - 3))
+        return owner.isEmpty ? device : "\(owner)'s \(device)"
+    }
+}
+
 public enum IdentityProvider: String, Codable, Equatable, Sendable, CaseIterable { case apple, google }
 
 /// A sign-in linked to the person. Apple's email may be a private relay address, or missing.

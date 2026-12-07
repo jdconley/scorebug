@@ -53,7 +53,7 @@ import XCTest
     AppModel(store: store, preferences: AppPreferences(defaults: defaults), server: try! ScoringEndpoint("https://scorebug.live"),
              clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) },
              browser: browser ?? FakeSignInBrowser(server: server), attester: attester ?? FakeAttester(), apple: apple ?? FakeAppleSheet(),
-             deviceName: { "JD's iPhone" }, newID: newID ?? { UUID().uuidString.lowercased() })
+             deviceModel: { "iPhone" }, newID: newID ?? { UUID().uuidString.lowercased() })
 }
 
 @MainActor final class AppModelTests: XCTestCase {
@@ -100,7 +100,7 @@ import XCTest
         XCTAssertEqual(attester.challenges, ["challenge-1"], "the key is attested against the server's challenge")
         let device = await server.requests.first { $0.path == "/v1/auth/device" }
         XCTAssertNil(device?.token)
-        XCTAssertEqual(device?.body?["deviceName"] as? String, "JD's iPhone")
+        XCTAssertEqual(device?.body?["deviceName"] as? String, "iPhone", "no name yet: the model alone")
         XCTAssertFalse(app.canSignOut, "a device account has nothing to sign back in with")
 
         let again = await app.ensureAccount()
@@ -208,7 +208,7 @@ import XCTest
         let exchange = await server.requests.first { $0.path == "/v1/auth/session" }
         let verifier = try XCTUnwrap(exchange?.body?["verifier"] as? String)
         XCTAssertEqual(PKCE.challenge(for: verifier), challenge)
-        XCTAssertEqual(exchange?.body?["deviceName"] as? String, "JD's iPhone")
+        XCTAssertEqual(exchange?.body?["deviceName"] as? String, "iPhone")
         XCTAssertEqual(exchange?.token, device.token)
 
         let relaunched = makeApp()
@@ -254,6 +254,7 @@ import XCTest
         XCTAssertTrue(renamed)
         XCTAssertEqual(app.account?.person.name, "Sam")
         XCTAssertEqual(app.me?.person.name, "Sam")
+        XCTAssertEqual(app.phoneName, "Sam's iPhone", "teammates tell this phone apart by its person")
         let empty = await app.rename("   ")
         XCTAssertFalse(empty)
     }

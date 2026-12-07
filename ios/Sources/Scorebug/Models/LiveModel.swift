@@ -94,8 +94,7 @@ import ScorebugCore
 
     /// Saves the video, named after the last match on air during it.
     func stopRecording() async {
-        guard film.canStop else { return }
-        await film.stop(title: streaming.currentTitle)
+        await film.stop(namedBy: streaming)
     }
 
     /// Leaves the camera: saves the video and stops being the team's camera.

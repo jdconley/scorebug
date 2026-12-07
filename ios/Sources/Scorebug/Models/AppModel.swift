@@ -59,7 +59,8 @@ import ScorebugCore
     private let browser: SignInBrowser
     private let attester: DeviceAttester
     private let apple: AppleSignInSheet
-    private let deviceName: () -> String
+    /// The phone's model ("iPhone"): the device's own name isn't available to apps.
+    private let deviceModel: () -> String
     private let newID: () -> String
     /// The device account being made, so callers racing to need one share it.
     private var minting: Task<Bool, Never>?
@@ -67,7 +68,7 @@ import ScorebugCore
     init(store: SecureStore, preferences: AppPreferences, server: ScoringEndpoint,
          clientFactory: @escaping ClientFactory = { MatchHTTPClient(endpoint: $0) },
          browser: SignInBrowser, attester: DeviceAttester, apple: AppleSignInSheet,
-         deviceName: @escaping () -> String,
+         deviceModel: @escaping () -> String,
          newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.store = store
         self.preferences = preferences
@@ -76,7 +77,7 @@ import ScorebugCore
         self.browser = browser
         self.attester = attester
         self.apple = apple
-        self.deviceName = deviceName
+        self.deviceModel = deviceModel
         self.newID = newID
         if let saved = try? store.value(String.self, for: StoreKey.deviceId) { deviceId = saved }
         else { deviceId = newID(); try? store.setValue(deviceId, for: StoreKey.deviceId) }
@@ -119,6 +120,9 @@ import ScorebugCore
         return TeamAccess(endpoint: server.url.absoluteString, token: account.token, teamId: teamId, deviceId: deviceId)
     }
 
+    /// What teammates see for this phone, like "JD's iPhone": on its sessions and as the camera.
+    var phoneName: String { PhoneName.make(personName: me?.person.name ?? account?.person.name, model: deviceModel()) }
+
     /// On the scorer, camera or match-code screen.
     var inMatchDay: Bool {
         switch route {
@@ -151,7 +155,7 @@ import ScorebugCore
             let challenge = try await client.deviceChallenge()
             let key = try await attester.attest(challenge: challenge)
             let signedIn = try await client.createDeviceAccount(challenge: challenge, keyId: key.keyId,
-                                                                attestation: key.attestation, deviceName: deviceName())
+                                                                attestation: key.attestation, deviceName: phoneName)
             guard account == nil else { return true }
             try keep(signedIn)
             me = Me(person: signedIn.person, identities: [], teams: [])
@@ -180,7 +184,7 @@ import ScorebugCore
             return
         }
         await finishSignIn(provider: .apple) { client, token in
-            try await client.signInWithApple(credential, nonce: nonce.raw, deviceName: self.deviceName(), token: token)
+            try await client.signInWithApple(credential, nonce: nonce.raw, deviceName: self.phoneName, token: token)
         }
     }
 
@@ -204,7 +208,7 @@ import ScorebugCore
         switch SignInCallback(url: callback) {
         case .ok(let ticket)?:
             await finishSignIn(provider: .google) { client, token in
-                try await client.createSession(ticket: ticket, verifier: pkce.verifier, deviceName: self.deviceName(), token: token)
+                try await client.createSession(ticket: ticket, verifier: pkce.verifier, deviceName: self.phoneName, token: token)
             }
         case .cancelled?:
             return

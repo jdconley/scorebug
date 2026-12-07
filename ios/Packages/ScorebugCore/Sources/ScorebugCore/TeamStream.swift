@@ -126,6 +126,19 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
 
     public var isLive: Bool { state == .live }
 
+    /// How long after its last heartbeat (every 2 s) a camera phone still counts as filming.
+    public static let cameraFreshness: TimeInterval = 30
+
+    /// Another phone sending the stream's video, which taking the camera would move (so the app
+    /// asks first). Nil when the stream is off, when no phone has the camera or the one that has
+    /// it hasn't been heard from lately, and when it's `deviceId` itself. `now` is the server's
+    /// time of the read, like `lastSeenAt`.
+    public func cameraInUse(otherThan deviceId: String, at now: Date) -> TeamCamera? {
+        guard state == .starting || state == .live, let camera, camera.deviceId != deviceId,
+              let seen = camera.lastSeenAt, now.timeIntervalSince(seen) <= Self.cameraFreshness else { return nil }
+        return camera
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, state, startedAt, endsAt, endingSoon, onAirMatchId, nextMatchId, showCameraBetweenMatches, camera, health, youtube
     }

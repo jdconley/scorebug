@@ -26,6 +26,8 @@ import ScorebugCore
     @Published private(set) var board: ScoreboardModel?
     /// A refusal, a connection problem, or a nudge ("Eagles vs Hawks is still going. End it?").
     @Published var problem: String?
+    /// The server's clock at the last schedule read, to judge the camera's `lastSeenAt` by.
+    private var serverTime: Date?
     /// Every local action counts as a change at its start and end (busy flipping), so a poll
     /// that overlaps one never overwrites what it did.
     @Published private(set) var busy = false { didSet { if busy != oldValue { localChanges += 1 } } }
@@ -85,6 +87,14 @@ import ScorebugCore
     var role: TeamRole? { if case .team(_, _, let role) = source { role } else { nil } }
     var teamName: String? { if case .team(_, let name, _) = source { name } else { nil } }
     var isOwner: Bool { role == .owner }
+    /// Another phone is the camera while the stream runs: Camera asks before taking it over
+    /// ("JD's iPhone is the camera. Take over?"). Nil when this phone is the camera, when no
+    /// phone is (or none was heard from lately), and while the stream is off.
+    var cameraToTakeOver: TeamCamera? {
+        guard case .team(let access, _, _) = source else { return nil }
+        return stream?.cameraInUse(otherThan: access.deviceId, at: serverTime ?? Date())
+    }
+
     /// Owners end a stream that is starting or live.
     var canEndStream: Bool { isOwner && (stream?.state == .starting || stream?.state == .live) }
 
@@ -165,6 +175,7 @@ import ScorebugCore
     private func apply(_ schedule: ScheduleResponse) {
         matches = schedule.matches
         stream = schedule.stream
+        serverTime = schedule.serverTime
         defaultRules = schedule.defaultRules
         // An ended match's unsent command can't change it now: the server's score is final.
         outbox.clear(schedule.matches.filter { $0.status == .ended }.map(\.id))

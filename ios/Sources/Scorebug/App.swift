@@ -66,7 +66,7 @@ struct ScorebugApp: App {
         #endif
         _app = StateObject(wrappedValue: AppModel(store: KeychainStore(), preferences: preferences, server: server,
                                                   browser: WebAuthenticationBrowser(), attester: AppAttester(),
-                                                  apple: AppleSignInController(), deviceName: { UIDevice.current.name }))
+                                                  apple: AppleSignInController(), deviceModel: { UIDevice.current.model }))
         #if DEBUG
         if let configuration = try? RecoveryLoopbackConfiguration(environment: ProcessInfo.processInfo.environment),
            let bridge = try? RecoveryLoopbackBridge(configuration: configuration) {

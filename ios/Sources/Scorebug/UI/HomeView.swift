@@ -117,6 +117,8 @@ private struct ScheduleView: View {
     @StateObject private var day: MatchDayModel
     @State private var editor: EditorRequest?
     @State private var deleting: MatchSnapshot?
+    /// The phone that is the camera now, while Camera asks before taking over from it.
+    @State private var takingOver: String?
     @State private var editMode: EditMode = .inactive
 
     init(app: AppModel, film: FilmModel, home: HomeModel, team: TeamMembership, access: TeamAccess, actions: ScheduleActions) {
@@ -177,6 +179,15 @@ private struct ScheduleView: View {
                             titleVisibility: .visible, presenting: deleting) { match in
             Button("Delete match", role: .destructive) { Task { await day.delete(match.id) } }
         } message: { _ in Text("It comes off the schedule.") }
+        .alert(takingOver.map { "\($0) is the camera. Take over?" } ?? "",
+               isPresented: Binding(get: { takingOver != nil }, set: { if !$0 { takingOver = nil } })) {
+            Button("Take over") { app.begin(.camera(access)) }
+                .accessibilityIdentifier("home.camera.takeOver")
+            Button("Cancel", role: .cancel) {}
+                .accessibilityIdentifier("home.camera.cancel")
+        } message: {
+            Text("Viewers see this phone instead. That one keeps recording.")
+        }
     }
 
     // MARK: Matches
@@ -280,7 +291,7 @@ private struct ScheduleView: View {
                 .buttonStyle(BigButtonStyle(height: 56))
                 .accessibilityHint("Scores the match on air, else the next one")
                 .accessibilityIdentifier("schedule.score")
-            Button { app.begin(.camera(access)) } label: { Label("Camera", systemImage: "video.fill") }
+            Button(action: openCamera) { Label("Camera", systemImage: "video.fill") }
                 .buttonStyle(BigButtonStyle(kind: .surface, height: 56))
                 .accessibilityHint("Makes this phone the team's camera")
                 .accessibilityIdentifier("schedule.camera")
@@ -292,6 +303,11 @@ private struct ScheduleView: View {
             Theme.ground.ignoresSafeArea(edges: .bottom)
                 .overlay(alignment: .top) { Theme.line.frame(height: 1) }
         }
+    }
+
+    /// Opens the camera, asking first when another phone is sending the stream's video.
+    private func openCamera() {
+        if let camera = day.cameraToTakeOver { takingOver = camera.deviceName } else { app.begin(.camera(access)) }
     }
 
     private var recordingCount: String {
