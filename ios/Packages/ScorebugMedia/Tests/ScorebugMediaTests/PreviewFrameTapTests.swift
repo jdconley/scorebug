@@ -99,14 +99,25 @@ final class PreviewFrameTapTests: XCTestCase {
 
     func testSamplesWhileEncodingAreDropped() async throws {
         let clock = Clock(), frames = Frames()
-        let tap = makeTap(clock, frames: frames)
+        let tap = PreviewFrameTap(clock: { clock.now })
+        let gate = DispatchSemaphore(value: 0)
+        // Holds the encode queue busy: onFrame runs on it, after the encode.
+        tap.onFrame = { frames.add($0); gate.wait() }
         tap.fps = 2
         let sample = try videoSample()
-        // Every offer is far apart in time, but only the first finds the tap idle.
-        for _ in 0..<5 { clock.advance(.seconds(10)); tap.offer(sample) }
+        tap.offer(sample)
         await waitForFrames(frames, 1)
-        XCTAssertLessThan(frames.value.count, 5)
-        XCTAssertGreaterThanOrEqual(frames.value.count, 1)
+        // The queue is inside onFrame, so it is busy: every offer is dropped, however late.
+        for _ in 0..<5 { clock.advance(.seconds(10)); tap.offer(sample) }
+        gate.signal()
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(frames.value.count, 1)
+        // Idle again: the next one gets through.
+        clock.advance(.seconds(10))
+        tap.offer(sample)
+        await waitForFrames(frames, 2)
+        gate.signal()
+        XCTAssertEqual(frames.value.count, 2)
     }
 
     private func videoSample() throws -> CapturedMediaSample {

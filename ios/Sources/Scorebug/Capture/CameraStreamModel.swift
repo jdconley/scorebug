@@ -47,7 +47,7 @@ import ScorebugStreaming
     /// The server refused the last heartbeat (not a network failure): don't publish until it answers.
     private var controlRefused = false
     /// Frames a second the server last asked for; nil while no one is looking.
-    private var previewRate: Int?
+    private var previewRate: Int? { didSet { if previewRate == nil { pendingFrame = nil } } }
     /// The newest frame not yet sent, and whether one is on its way.
     private var pendingFrame: Data?
     private var uploadingFrame = false
@@ -247,7 +247,7 @@ import ScorebugStreaming
 
     private func uploadFrames() async {
         defer { uploadingFrame = false }
-        while let jpeg = pendingFrame, let claim {
+        while previewRate != nil, let jpeg = pendingFrame, let claim {
             pendingFrame = nil
             let sent = generation
             do {
@@ -302,6 +302,7 @@ import ScorebugStreaming
         // Frames are taken only for a camera that the server is answering and that someone is watching.
         let wanted = claim != nil && !controlRefused && state?.role == .camera ? previewRate : nil
         if current?.frames.fps != wanted { current?.frames.fps = wanted }
+        if wanted == nil { pendingFrame = nil }
         guard let url = publishURL, let context = current else {
             cancelReconnect()
             detachPublisher()

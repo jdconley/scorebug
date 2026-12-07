@@ -490,6 +490,44 @@ import XCTest
         XCTAssertNil(model.message, "frame errors are never shown")
     }
 
+    func testAFrameWaitingIsDroppedWhenTheServerStopsAsking() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        await server.holdFrameUploads(true)
+        let send = try XCTUnwrap(context.frames.onFrame)
+        send(Data([1]))
+        await framesUploaded(1)
+        send(Data([2]))
+        await settle()
+        await server.setPreview(nil)
+        await server.holdFrameUploads(false)
+        await eventually { context.frames.fps == nil }
+        await settle()
+        let count = await server.frames.count
+        XCTAssertEqual(count, 1, "nobody is looking: the waiting frame is not sent")
+    }
+
+    func testAFrameWaitingIsDroppedWhenTheUploadAnswers409() async throws {
+        let model = makeModel()
+        let context = captureContext()
+        await server.setPreview(2)
+        await goCamera(model, context)
+        await server.holdFrameUploads(true)
+        let send = try XCTUnwrap(context.frames.onFrame)
+        send(Data([1]))
+        await framesUploaded(1)
+        send(Data([2]))
+        await settle()
+        await server.takeOver(by: "Bench iPhone")
+        await server.holdFrameUploads(false)
+        await eventually { context.frames.fps == nil }
+        await settle()
+        let count = await server.frames.count
+        XCTAssertEqual(count, 1)
+    }
+
     func testFramesAreDroppedWhenNoOneIsLooking() async throws {
         let model = makeModel()
         let context = captureContext()

@@ -1,4 +1,5 @@
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreMedia
 import Foundation
 import ImageIO
@@ -15,7 +16,7 @@ public final class PreviewFrameTap: @unchecked Sendable {
     private let width: Int
     private let quality: Double
     private let clock: @Sendable () -> ContinuousClock.Instant
-    private let queue = DispatchQueue(label: "scorebug.preview-frames", qos: .utility)
+    private let queue = DispatchQueue(label: "scorebug.preview-frames", qos: .userInitiated)
     private let context = CIContext(options: [.useSoftwareRenderer: false])
     private let lock = NSLock()
     private var rate: Int?
@@ -53,8 +54,10 @@ public final class PreviewFrameTap: @unchecked Sendable {
         guard accepted else { return }
         queue.async { [self] in
             let jpeg = encode(pixels)
-            let deliver = lock.withLock { busy = false; return rate == nil ? nil : handler }
+            // Busy until the frame is handed over, so a slow receiver drops samples too.
+            let deliver = lock.withLock { rate == nil ? nil : handler }
             if let jpeg { deliver?(jpeg) }
+            lock.withLock { busy = false }
         }
     }
 
@@ -62,7 +65,9 @@ public final class PreviewFrameTap: @unchecked Sendable {
         let source = CIImage(cvPixelBuffer: pixels)
         let scale = CGFloat(width) / source.extent.width
         guard scale.isFinite, scale > 0 else { return nil }
-        let image = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let filter = CIFilter.lanczosScaleTransform()
+        filter.inputImage = source; filter.scale = Float(scale); filter.aspectRatio = 1
+        guard let image = filter.outputImage?.cropped(to: CGRect(x: 0, y: 0, width: width, height: Int((source.extent.height * scale).rounded()))) else { return nil }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         for q in [quality, Self.retryQuality] {
             let options = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: q]
