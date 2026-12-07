@@ -52,6 +52,7 @@ it('creates a match and lists it on the schedule without returning secrets', asy
   const text = await schedule.text();
   expect(JSON.parse(text)).toMatchObject({
     matches: [{ id: 'native-game', status: 'active' }],
+    stream: { state: 'off' },
     defaultRules: input.rules,
   });
   expect(text).not.toMatch(/passphrase|youtubeStreamKey|token/);

@@ -166,3 +166,47 @@ export async function signInAndJoin(h: Harness, email: string, code: string) {
   await h.json('/v1/team-invites/accept', { code }, { headers: h.auth(person.token) });
   return person;
 }
+
+/** Connect flow: /connect → Google → callback → claim the ticket. */
+export async function connectYouTube(
+  h: Harness,
+  token: string,
+  opts: { refreshToken?: string } = {},
+) {
+  const started = await h.json('/v1/youtube/connect', {}, { headers: h.auth(token) });
+  if (started.status !== 200) throw new Error(`connect: ${started.status}`);
+  const { url } = (await started.json()) as { url: string };
+  const state = new URL(url).searchParams.get('state')!;
+  const code = h.google.youtubeGrant(
+    opts.refreshToken === undefined ? {} : { refreshToken: opts.refreshToken },
+  );
+  const callback = await h.call(`/v1/auth/google/callback?${new URLSearchParams({ code, state })}`);
+  const redirect = new URL(callback.headers.get('location')!);
+  const ticket = redirect.searchParams.get('ticket');
+  const claimed = await h.json('/v1/youtube/connections', { ticket }, { headers: h.auth(token) });
+  return { url: new URL(url), redirect, claimed };
+}
+
+/** Sets (or clears) the team's YouTube channel as its owner. */
+export function setTeamChannel(
+  h: Harness,
+  token: string,
+  teamId: string,
+  connectionId: string | null,
+) {
+  return h.call(`/v1/teams/${teamId}/youtube`, {
+    method: 'PUT',
+    headers: { ...h.auth(token), 'content-type': 'application/json' },
+    body: JSON.stringify({ connectionId }),
+  });
+}
+
+/** An owner whose team streams to a connected channel (refresh token `refresh-owner`). */
+export async function liveReadyTeam(h: Harness) {
+  const owner = await ownerWithTeam(h);
+  const { claimed } = await connectYouTube(h, owner.token, { refreshToken: 'refresh-owner' });
+  const { connection } = (await claimed.json()) as { connection: { id: string } };
+  const set = await setTeamChannel(h, owner.token, owner.teamId, connection.id);
+  if (set.status !== 200) throw new Error(`team channel: ${set.status}`);
+  return { ...owner, connectionId: connection.id };
+}

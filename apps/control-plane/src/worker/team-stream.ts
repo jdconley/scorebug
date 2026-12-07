@@ -1,0 +1,627 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  StreamState,
+  StreamStatsReport,
+  TeamCamera,
+  TeamStreamView,
+  WorkerStatusReport,
+} from '@scorebug/protocol';
+import type { MatchChange, MatchStore } from '../matches-store.js';
+import type { SqlDb } from '../sql.js';
+import { Channels } from './channels.js';
+import type { Env } from './env.js';
+import type { MediaAdapters, StreamContainer } from './media-adapters.js';
+import { StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
+import { YouTubeError, type LiveStreamInfo } from './youtube.js';
+
+/**
+ * Not a secret. The container reaches the team object only at http://api.internal/, through
+ * an outbound intercept registered for this team's container, so it holds no credential. The
+ * container's config still requires a bearer value.
+ */
+export const WORKER_TOKEN = 'outbound-intercept-only-not-a-secret';
+
+/** Safety cap from stream start; owners get a warning before it and can extend it. */
+export const MAX_STREAM_MS = 14 * 60 * 60 * 1000;
+export const WARNING_MS = 30 * 60 * 1000;
+export const EXTEND_MS = 2 * 60 * 60 * 1000;
+export const ALARM_MS = 30 * 1000;
+/** The platform stops a container the team object stops renewing (every alarm) after this. */
+export const CONTAINER_TIMEOUT_MS = 5 * 60 * 1000;
+
+export type StartRefusal =
+  | 'stream_live'
+  | 'busy'
+  | 'container_unavailable'
+  | 'stream_unavailable'
+  | 'youtube_needs_reconnect'
+  | 'youtube_live_disabled'
+  | 'youtube_unavailable';
+export type StartResult = { ok: true } | { ok: false; error: StartRefusal };
+/** Why a stream ended: its owner ended it, it hit the cap, or its team was deleted. */
+export type EndReason = 'owner' | 'time_limit' | 'team_deleted';
+
+export class TeamStreamError extends Error {
+  constructor(readonly code: 'stream_off') {
+    super(code);
+  }
+}
+
+type StreamBroadcast = {
+  id: string;
+  watchUrl: string;
+  connectionId: string;
+  channelTitle: string;
+  channelThumbnail: string | null;
+};
+
+/** The team's one stream row. Times are epoch milliseconds. */
+type StreamRow = {
+  streamId: string | null;
+  state: StreamState;
+  startedAt: number | null;
+  endsAt: number | null;
+  /** The team's current match; kept while the stream is off, for rollover and naming. */
+  onAirMatchId: string | null;
+  showCamera: boolean;
+  teamName: string | null;
+  /** Persistent Stream inputs: created on first use, deleted only with the team. */
+  inputs: { camera: LiveInput | null; view: LiveInput | null };
+  broadcast: StreamBroadcast | null;
+  /** The Stream live output from the view input to the broadcast's YouTube stream. */
+  outputUid: string | null;
+  container: 'stopped' | 'running';
+  camera: TeamCamera | null;
+  stats: { report: StreamStatsReport; at: number } | null;
+  previousDropped: number | null;
+  workerStatus: { report: WorkerStatusReport; at: number } | null;
+};
+
+const OFF: Pick<
+  StreamRow,
+  | 'streamId'
+  | 'state'
+  | 'startedAt'
+  | 'endsAt'
+  | 'broadcast'
+  | 'outputUid'
+  | 'container'
+  | 'stats'
+  | 'previousDropped'
+  | 'workerStatus'
+> = {
+  streamId: null,
+  state: 'off',
+  startedAt: null,
+  endsAt: null,
+  broadcast: null,
+  outputUid: null,
+  container: 'stopped',
+  stats: null,
+  previousDropped: null,
+  workerStatus: null,
+};
+
+/** Operations that score; on an active match they take the air only when nothing is on air. */
+const SCORING = new Set(['award_point', 'undo', 'end_set', 'end_match']);
+
+export type TeamStreamDeps = {
+  sql: SqlDb;
+  store: MatchStore;
+  env: Env;
+  adapters: MediaAdapters;
+  container: StreamContainer | null;
+  team: () => string | null;
+  setAlarm: (at: number) => void;
+  now?: () => number;
+};
+
+/** `<tournament> · <Team>`, else `<Team> · <Mon D>` in the viewer's time zone. */
+export function broadcastTitle(
+  teamName: string,
+  tournament: string | null | undefined,
+  timeZone: string | null,
+  at: number,
+): string {
+  if (tournament) return `${tournament} · ${teamName}`;
+  const day = (zone: string) =>
+    new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: zone }).format(at);
+  let date: string;
+  try {
+    date = day(timeZone ?? 'UTC');
+  } catch {
+    date = day('UTC');
+  }
+  return `${teamName} · ${date}`;
+}
+
+/** Runs bodies one at a time, in order. */
+class Lock {
+  private tail: Promise<unknown> = Promise.resolve();
+  run<T>(body: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(body, body);
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+}
+
+const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
+
+/**
+ * A team's one stream, all day: two persistent Stream inputs (the camera phone's and the
+ * container's composed view), one container while the stream runs, and a YouTube broadcast
+ * fed by a Stream live output when the team has a channel. Lives in the TeamObject; its row
+ * shares the object's SQLite with the match store.
+ */
+export class TeamStream {
+  private readonly now: () => number;
+  /** Start, end, the alarm and teardown: one at a time, across their network calls. */
+  private readonly lock = new Lock();
+  private readonly inputsLock = new Lock();
+
+  constructor(private readonly deps: TeamStreamDeps) {
+    this.now = deps.now ?? Date.now;
+    deps.sql.exec(`
+      DROP TABLE IF EXISTS hosted_media;
+      CREATE TABLE IF NOT EXISTS team_stream(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+    `);
+  }
+
+  // -------------------------------------------------------------------- row
+
+  private load(): StreamRow {
+    const row = this.deps.sql.get<{ data: string }>('SELECT data FROM team_stream WHERE id=1');
+    if (row) return JSON.parse(row.data) as StreamRow;
+    return {
+      ...OFF,
+      onAirMatchId: null,
+      showCamera: false,
+      teamName: null,
+      inputs: { camera: null, view: null },
+      camera: null,
+    };
+  }
+  private save(row: StreamRow): void {
+    this.deps.sql.run(
+      `INSERT INTO team_stream(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+      JSON.stringify(row),
+    );
+  }
+  /** Read, change and write synchronously, so no other request's change is lost. */
+  private update(change: (row: StreamRow) => void): StreamRow {
+    const row = this.load();
+    change(row);
+    this.save(row);
+    return row;
+  }
+
+  private get channels(): Channels {
+    return new Channels(this.deps.env.DB, this.deps.env.SERVER_SECRET, this.now);
+  }
+  private get team(): string {
+    const team = this.deps.team();
+    if (!team) throw new Error('team_unknown');
+    return team;
+  }
+  private get cap(): number {
+    const cap = Number.parseInt(this.deps.env.LIVE_STREAM_CAP ?? '5', 10);
+    return Number.isSafeInteger(cap) && cap >= 0 ? cap : 5;
+  }
+
+  // ------------------------------------------------------------------- view
+
+  view(): TeamStreamView {
+    const row = this.load();
+    const running = row.state === 'starting' || row.state === 'live';
+    return {
+      id: row.streamId,
+      state: row.state,
+      startedAt: iso(row.startedAt),
+      endsAt: iso(row.endsAt),
+      endingSoon: running && row.endsAt !== null && row.endsAt - this.now() <= WARNING_MS,
+      onAirMatchId: row.onAirMatchId,
+      nextMatchId: this.deps.store.nextMatch(row.onAirMatchId)?.id ?? null,
+      showCameraBetweenMatches: row.showCamera,
+      camera: row.camera,
+      health: null,
+      youtube: row.broadcast
+        ? {
+            broadcastId: row.broadcast.id,
+            watchUrl: row.broadcast.watchUrl,
+            channelTitle: row.broadcast.channelTitle,
+            channelThumbnail: row.broadcast.channelThumbnail,
+          }
+        : null,
+    };
+  }
+
+  // ----------------------------------------------------------------- on air
+
+  /**
+   * The store's `onApplied`, inside the command's transaction. Starting a match (or scoring
+   * its first point) puts it on air; scoring an active match does only when nothing is on air;
+   * a match that ends leaves the air.
+   */
+  applyMatchChange({ match, operation, started, ended }: MatchChange): void {
+    const row = this.load();
+    let onAir = row.onAirMatchId;
+    if (
+      operation.type === 'start_match' ||
+      started ||
+      (onAir === null && SCORING.has(operation.type))
+    )
+      onAir = match.id;
+    if (ended && onAir === match.id) onAir = null;
+    if (onAir === row.onAirMatchId) return;
+    row.onAirMatchId = onAir;
+    this.save(row);
+  }
+
+  // ----------------------------------------------------------------- inputs
+
+  /** The team's camera and view inputs, created on first use and kept in the row. */
+  ensureInputs(): Promise<{ camera: LiveInput; view: LiveInput }> {
+    return this.inputsLock.run(async () => ({
+      camera: await this.ensureInput('camera'),
+      view: await this.ensureInput('view'),
+    }));
+  }
+
+  private async ensureInput(kind: InputKind): Promise<LiveInput> {
+    const stream = this.deps.adapters.stream;
+    const stored = this.load().inputs[kind];
+    // Still there? Someone may have deleted it in the dashboard.
+    const current = stored ? await stream.input(stored.uid) : null;
+    if (stored && !current) console.warn('stream_input_missing', kind, stored.uid);
+    const input = current ?? (await stream.createInput(teamInputName(this.team, kind)));
+    this.update((row) => {
+      row.inputs[kind] = input;
+    });
+    return input;
+  }
+
+  // ------------------------------------------------------------------ start
+
+  /**
+   * Any member starts the stream. Needs no camera and no YouTube; with a team channel it
+   * makes the stream's broadcast and the live output that feeds it. A refusal undoes
+   * everything it made.
+   */
+  start(timeZone: string | null): Promise<StartResult> {
+    return this.lock.run(() => this.startNow(timeZone));
+  }
+
+  private async startNow(timeZone: string | null): Promise<StartResult> {
+    if (this.load().state !== 'off') return { ok: false, error: 'stream_live' };
+    if (!this.deps.container) return { ok: false, error: 'container_unavailable' };
+    const undo: (() => Promise<void>)[] = [];
+    const unwind = async () => {
+      for (const step of undo.reverse())
+        await step().catch((cause: unknown) => console.error('stream_undo_failed', String(cause)));
+    };
+    const refuse = async (error: StartRefusal): Promise<StartResult> => {
+      await unwind();
+      console.warn('team_stream_refused', error);
+      return { ok: false, error };
+    };
+    try {
+      let inputs: { camera: LiveInput; view: LiveInput };
+      try {
+        inputs = await this.ensureInputs();
+      } catch (error) {
+        if (error instanceof StreamError) return await refuse('stream_unavailable');
+        throw error;
+      }
+      const now = this.now();
+      const streamId = randomUUID();
+      const teamName = await this.teamName();
+      const store = this.deps.store;
+      const onAir = this.load().onAirMatchId;
+      const match = (onAir ? store.get(onAir) : undefined) ?? store.nextMatch(onAir);
+      const title = broadcastTitle(teamName, match?.tournament, timeZone, now);
+      const youtube = await this.openBroadcast(title, now);
+      if ('refusal' in youtube) return await refuse(youtube.refusal);
+      let outputUid: string | null = null;
+      if (youtube.broadcast) {
+        const broadcast = youtube.broadcast;
+        undo.push(() => this.endBroadcast(broadcast));
+        try {
+          outputUid = await this.deps.adapters.stream.addOutput(
+            inputs.view.uid,
+            youtube.stream.rtmpsUrl,
+            youtube.stream.streamKey,
+          );
+        } catch (error) {
+          if (error instanceof StreamError) return await refuse('stream_unavailable');
+          throw error;
+        }
+        const output = outputUid;
+        undo.push(() => this.removeOutput(inputs.view.uid, output));
+      }
+      if (!(await this.channels.claimSlot(streamId, this.team, this.cap)))
+        return await refuse('busy');
+      undo.push(() => this.channels.releaseSlot(streamId));
+      this.update((row) => {
+        Object.assign(row, OFF, {
+          streamId,
+          state: 'starting',
+          startedAt: now,
+          endsAt: now + MAX_STREAM_MS,
+          teamName,
+          broadcast: youtube.broadcast,
+          outputUid,
+          container: 'running',
+        });
+      });
+      // Started: from here the alarm and end clean up, not the refusal path.
+      undo.length = 0;
+      this.deps.setAlarm(now + ALARM_MS);
+      await this.startContainer();
+      console.log('team_stream_started', streamId, youtube.broadcast ? 'youtube' : 'view_only');
+      return { ok: true };
+    } catch (error) {
+      await unwind();
+      throw error;
+    }
+  }
+
+  private async teamName(): Promise<string> {
+    const row = await this.deps.env.DB.prepare('SELECT name FROM teams WHERE id=?')
+      .bind(this.team)
+      .first<{ name: string }>();
+    return row?.name ?? this.load().teamName ?? 'Scorebug';
+  }
+
+  /**
+   * The stream's broadcast on the team channel, bound to the channel's YouTube stream. No
+   * broadcast when the team has no channel; a refusal when the channel cannot go live.
+   */
+  private async openBroadcast(
+    title: string,
+    now: number,
+  ): Promise<
+    | { refusal: StartRefusal }
+    | { broadcast: null }
+    | { broadcast: StreamBroadcast; stream: LiveStreamInfo }
+  > {
+    const channels = this.channels;
+    const team = await channels.teamChannel(this.team);
+    if (!team) return { broadcast: null };
+    const { connection } = team;
+    if (connection.status === 'needs_reconnect') return { refusal: 'youtube_needs_reconnect' };
+    if (!team.refreshToken) {
+      await channels.setStatus(connection.id, 'needs_reconnect');
+      return { refusal: 'youtube_needs_reconnect' };
+    }
+    const youtube = this.deps.adapters.youtube;
+    try {
+      const token = await youtube.accessToken(team.refreshToken);
+      let stream =
+        connection.stream_id && team.ingestUrl
+          ? await youtube.stream(token, connection.stream_id)
+          : null;
+      if (!stream) {
+        // Deleted in YouTube Studio, or connected before live streaming was enabled.
+        if (!(await youtube.liveEnabled(token))) {
+          await channels.setStatus(connection.id, 'live_disabled');
+          return { refusal: 'youtube_live_disabled' };
+        }
+        stream = await youtube.createStream(token);
+        await channels.setStream(connection.id, stream);
+      } else if (connection.status !== 'ready') {
+        await channels.setStatus(connection.id, 'ready');
+      }
+      const created = await youtube.createBroadcast(token, {
+        title,
+        scheduledStartTime: new Date(now).toISOString(),
+      });
+      const broadcast: StreamBroadcast = {
+        id: created.id,
+        watchUrl: created.watchUrl,
+        connectionId: connection.id,
+        channelTitle: connection.channel_title,
+        channelThumbnail: connection.channel_thumbnail,
+      };
+      try {
+        await youtube.bind(token, broadcast.id, stream.id);
+      } catch (error) {
+        await this.endBroadcast(broadcast);
+        throw error;
+      }
+      return { broadcast, stream };
+    } catch (error) {
+      if (!(error instanceof YouTubeError)) throw error;
+      console.warn('youtube_start_failed', error.code, error.reason ?? '');
+      if (error.code === 'invalid_grant') {
+        await channels.setStatus(connection.id, 'needs_reconnect');
+        return { refusal: 'youtube_needs_reconnect' };
+      }
+      if (error.code === 'live_streaming_not_enabled') {
+        await channels.setStatus(connection.id, 'live_disabled');
+        return { refusal: 'youtube_live_disabled' };
+      }
+      return { refusal: 'youtube_unavailable' };
+    }
+  }
+
+  private containerEnv(): Record<string, string> {
+    const env = this.deps.env;
+    return {
+      CONTROL_PLANE_URL: 'http://api.internal/',
+      HOME_TOKEN: WORKER_TOKEN,
+      VIDEO_PROFILE: env.VIDEO_PROFILE || '1080p30',
+      SCORE_DELAY_MS: env.SCORE_DELAY_MS || '3000',
+      LOG_LEVEL: 'info',
+    };
+  }
+
+  private async startContainer(): Promise<void> {
+    const container = this.deps.container;
+    if (!container || container.running) return;
+    try {
+      await container.start(this.containerEnv());
+    } catch (error) {
+      // The alarm tries again; the row says it should be running.
+      console.error('container_start_failed', String(error));
+    }
+  }
+
+  // ------------------------------------------------------------ owner controls
+
+  /** Owners only. Ends the stream; the persistent inputs stay. Off already: nothing to do. */
+  end(reason: EndReason): Promise<void> {
+    return this.lock.run(() => this.endNow(reason));
+  }
+
+  private async endNow(reason: EndReason): Promise<void> {
+    const row = this.load();
+    if (row.state === 'off') return;
+    this.update((next) => {
+      next.state = 'ending';
+    });
+    try {
+      const container = this.deps.container;
+      if (container?.running) await container.destroy();
+      if (row.outputUid && row.inputs.view)
+        await this.removeOutput(row.inputs.view.uid, row.outputUid);
+      if (row.broadcast) await this.endBroadcast(row.broadcast);
+      if (row.streamId) await this.channels.releaseSlot(row.streamId);
+    } finally {
+      this.update((next) => {
+        Object.assign(next, OFF);
+      });
+      console.log('team_stream_ended', row.streamId, reason);
+    }
+  }
+
+  /** Owners only: `endsAt` moves to two hours past the later of itself and now. */
+  extend(): void {
+    const state = this.load().state;
+    if (state !== 'starting' && state !== 'live') throw new TeamStreamError('stream_off');
+    const now = this.now();
+    this.update((row) => {
+      row.endsAt = Math.max(row.endsAt ?? now, now) + EXTEND_MS;
+    });
+  }
+
+  /** Owners only: "Show camera between matches". */
+  setShowCamera(on: boolean): void {
+    this.update((row) => {
+      row.showCamera = on;
+    });
+  }
+
+  // ---------------------------------------------------------------- outputs
+
+  private async removeOutput(inputUid: string, outputUid: string): Promise<void> {
+    try {
+      await this.deps.adapters.stream.deleteOutput(inputUid, outputUid);
+    } catch (error) {
+      // Its input stays; the output only matters while YouTube's broadcast exists.
+      console.error('stream_output_delete_failed', String(error));
+    }
+  }
+
+  private async endBroadcast(broadcast: StreamBroadcast): Promise<void> {
+    const channels = this.channels;
+    const connection = await channels.connection(broadcast.connectionId);
+    const refreshToken = connection ? await channels.refreshToken(connection) : null;
+    if (!connection || !refreshToken) {
+      console.error('youtube_end_skipped', broadcast.id);
+      return;
+    }
+    try {
+      const youtube = this.deps.adapters.youtube;
+      await youtube.endBroadcast(await youtube.accessToken(refreshToken), broadcast.id);
+    } catch (error) {
+      if (!(error instanceof YouTubeError)) throw error;
+      console.error('youtube_end_failed', error.code, broadcast.id);
+      if (error.code === 'invalid_grant')
+        await channels.setStatus(connection.id, 'needs_reconnect');
+    }
+  }
+
+  // ----------------------------------------------------------------- guards
+
+  /**
+   * Every 30 s while the stream is not off: end it at `endsAt`, renew the container (or
+   * restart it after a crash) and the live slot, and finish an end that was interrupted.
+   */
+  alarm(): Promise<void> {
+    return this.lock.run(() => this.alarmNow());
+  }
+
+  private async alarmNow(): Promise<void> {
+    const row = this.load();
+    const now = this.now();
+    if (row.state === 'off') return;
+    const capped = row.endsAt !== null && now >= row.endsAt;
+    if (row.state === 'ending' || capped) {
+      if (capped) console.error('team_stream_time_limit', row.streamId);
+      await this.endNow(capped ? 'time_limit' : 'owner');
+      return;
+    }
+    this.deps.setAlarm(now + ALARM_MS);
+    const container = this.deps.container;
+    if (container && !container.running) {
+      console.warn('container_restart', row.streamId);
+      await this.startContainer();
+    } else await container?.renew(CONTAINER_TIMEOUT_MS);
+    if (row.streamId && !(await this.channels.claimSlot(row.streamId, this.team, this.cap)))
+      console.error('team_stream_slot_lost', row.streamId);
+  }
+
+  /**
+   * These YouTube connections are going away (their owner deleted the account). The stream
+   * keeps running to its view input; its broadcast ends while the token still works and the
+   * live output goes.
+   */
+  releaseConnections(connectionIds: string[]): Promise<void> {
+    return this.lock.run(async () => {
+      const row = this.load();
+      if (!row.broadcast || !connectionIds.includes(row.broadcast.connectionId)) return;
+      if (row.outputUid && row.inputs.view)
+        await this.removeOutput(row.inputs.view.uid, row.outputUid);
+      await this.endBroadcast(row.broadcast);
+      this.update((next) => {
+        next.broadcast = null;
+        next.outputUid = null;
+      });
+      console.log('team_stream_channel_released', row.streamId);
+    });
+  }
+
+  /** The team is being deleted: end the stream and delete both persistent inputs. */
+  erase(): Promise<void> {
+    return this.lock.run(async () => {
+      await this.endNow('team_deleted');
+      const { inputs } = this.load();
+      for (const input of [inputs.camera, inputs.view]) {
+        if (!input) continue;
+        try {
+          await this.deps.adapters.stream.deleteInput(input.uid);
+        } catch (error) {
+          // The daily sweep deletes it: no team keeps it any more.
+          console.error('stream_delete_failed', String(error));
+        }
+      }
+      this.update((row) => {
+        row.inputs = { camera: null, view: null };
+      });
+    });
+  }
+
+  /** Daily sweep: run the guards, stop a container nothing wants, and name the inputs kept. */
+  async sweep(): Promise<{ inputs: string[] }> {
+    await this.alarm();
+    await this.lock.run(async () => {
+      const container = this.deps.container;
+      if (container?.running && this.load().state === 'off') {
+        console.error('sweep_orphan_container', this.deps.team() ?? 'unknown');
+        await container.destroy();
+      }
+    });
+    const { inputs } = this.load();
+    return { inputs: [inputs.camera, inputs.view].flatMap((input) => (input ? [input.uid] : [])) };
+  }
+}

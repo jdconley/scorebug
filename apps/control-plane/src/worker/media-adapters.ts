@@ -2,8 +2,8 @@ import type { Env } from './env.js';
 import { realStream, type StreamApi } from './stream.js';
 import { realYouTube, type YouTubeApi } from './youtube.js';
 
-/** The match container a team object runs, behind an interface so tests need no Docker. */
-export interface MatchContainer {
+/** The team stream's container, behind an interface so tests need no Docker. */
+export interface StreamContainer {
   readonly running: boolean;
   /** Registers the api.internal intercept and starts the worker with `env`. */
   start(env: Record<string, string>): Promise<void>;
@@ -15,8 +15,8 @@ export interface MatchContainer {
 export type MediaAdapters = {
   youtube: YouTubeApi;
   stream: StreamApi;
-  /** Null when the runtime has no container (Worker tests); then Go Live cannot start one. */
-  container?: (ctx: DurableObjectState, teamId: () => string | null) => MatchContainer | null;
+  /** Null when the runtime has no container; then a stream cannot start. */
+  container?: (ctx: DurableObjectState, teamId: () => string | null) => StreamContainer | null;
 };
 
 let override: ((env: Env) => MediaAdapters) | undefined;

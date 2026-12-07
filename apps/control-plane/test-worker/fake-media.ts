@@ -1,4 +1,4 @@
-import { setMediaAdaptersForTests, type MatchContainer } from '../src/worker/media-adapters.js';
+import { setMediaAdaptersForTests, type StreamContainer } from '../src/worker/media-adapters.js';
 import {
   StreamError,
   type ListedInput,
@@ -155,10 +155,11 @@ export class FakeStream implements StreamApi {
   }
 }
 
-export class FakeContainer implements MatchContainer {
+export class FakeContainer implements StreamContainer {
   running = false;
   readonly starts: Record<string, string>[] = [];
   destroys = 0;
+  renews = 0;
   async start(env: Record<string, string>) {
     this.starts.push({ ...env });
     this.running = true;
@@ -167,7 +168,9 @@ export class FakeContainer implements MatchContainer {
     this.destroys++;
     this.running = false;
   }
-  async renew() {}
+  async renew() {
+    this.renews++;
+  }
 }
 
 export type Fakes = { youtube: FakeYouTube; stream: FakeStream; container: FakeContainer };

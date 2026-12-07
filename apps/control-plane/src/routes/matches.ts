@@ -2,7 +2,12 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { SCOREBUG_STYLES, type MatchCredential } from '@scorebug/protocol';
+import {
+  SCOREBUG_STYLES,
+  type MatchCredential,
+  type ScheduleResponse,
+  type TeamStreamView,
+} from '@scorebug/protocol';
 import { inviteRoutes } from './invites.js';
 import { defaultShortName } from '../scoring.js';
 import { MatchStore, MatchStoreError } from '../matches-store.js';
@@ -125,7 +130,12 @@ export type MatchAccess = {
   };
 };
 
-export function matchesRoutes(store: MatchStore, access: MatchAccess) {
+/** `stream` is the team stream as it stands: schedule and match reads carry it. */
+export function matchesRoutes(
+  store: MatchStore,
+  access: MatchAccess,
+  stream: () => TeamStreamView,
+) {
   const app = new Hono<Env>();
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -142,8 +152,9 @@ export function matchesRoutes(store: MatchStore, access: MatchAccess) {
     c.set('credential', credential);
     await next();
   });
-  const schedule = () => ({
+  const schedule = (): ScheduleResponse => ({
     matches: store.schedule(Date.now()),
+    stream: stream(),
     defaultRules: store.defaultRules(),
     serverTime: new Date().toISOString(),
   });
@@ -182,7 +193,11 @@ export function matchesRoutes(store: MatchStore, access: MatchAccess) {
     });
   });
   app.get('/:id', scoped, (c) =>
-    c.json({ snapshot: store.get(c.req.param('id')), serverTime: new Date().toISOString() }),
+    c.json({
+      snapshot: store.get(c.req.param('id')),
+      stream: stream(),
+      serverTime: new Date().toISOString(),
+    }),
   );
   app.post('/:id/commands', scoped, zValidator('json', command), (c) => {
     const body = c.req.valid('json');
@@ -190,12 +205,14 @@ export function matchesRoutes(store: MatchStore, access: MatchAccess) {
     if (body.deviceId !== credential.deviceId || body.gameId !== credential.gameId)
       return c.json({ error: 'forbidden' }, 403);
     const outcome = store.execute(body);
-    return c.json(outcome, outcome.accepted ? 200 : 409);
+    return c.json({ ...outcome, stream: stream() }, outcome.accepted ? 200 : 409);
   });
   app.get('/:id/commands/:commandId', scoped, (c) => {
     const credential = c.get('credential');
     const outcome = store.receipt(credential.gameId, credential.deviceId, c.req.param('commandId'));
-    return outcome ? c.json(outcome) : c.json({ error: 'command_not_found' }, 404);
+    return outcome
+      ? c.json({ ...outcome, stream: stream() })
+      : c.json({ error: 'command_not_found' }, 404);
   });
   app.route('/:id/invites', inviteRoutes(store, access));
   app.onError((error, c) => {

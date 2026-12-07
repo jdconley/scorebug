@@ -27,7 +27,7 @@ export type ConnectionRow = {
   created_at: number;
   updated_at: number;
 };
-/** Everything the team object needs to go live on the team's channel. */
+/** Everything the team object needs to stream to the team's channel. */
 export type TeamChannel = {
   connection: ConnectionRow;
   refreshToken: string | null;

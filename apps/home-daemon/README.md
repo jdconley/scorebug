@@ -63,7 +63,7 @@ FFmpeg encodes video with x264 (`veryfast`, `zerolatency`) and audio as AAC at
 ## Configuration
 
 All settings are environment variables, validated at startup by `src/config.ts`.
-`apps/control-plane/src/worker/hosted-media.ts` sets them when it starts the
+`apps/control-plane/src/worker/team-stream.ts` sets them when it starts the
 container; the image sets `SCORE_DIR`.
 
 | Variable                | Container value                                 | Purpose                                                        |

@@ -4,7 +4,7 @@ import type { Env } from './env.js';
 type Props = { teamId: string | null };
 
 /**
- * http://api.internal/ for one team's match container (an outbound intercept). It forwards
+ * http://api.internal/ for one team's stream container (an outbound intercept). It forwards
  * the worker's `/v1/worker/*` calls to that team object only, over RPC.
  */
 export class WorkerApi extends WorkerEntrypoint<Env, Props> {

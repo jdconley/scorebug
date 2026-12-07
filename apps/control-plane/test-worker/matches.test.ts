@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
-import { harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
+import { count, harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 type Credential = { gameId: string; deviceId: string; role: string; token: string };
 let h: Harness;
@@ -49,10 +49,6 @@ it('member creates and scores a match', async () => {
   });
   const read = await h.call('/v1/matches/game-1', { headers: h.auth(body.credential.token) });
   expect(await read.json()).toMatchObject({ snapshot: { revision: 1 } });
-  const active = await h.call(`/v1/teams/${owner.teamId}/matches/active`, {
-    headers: h.auth(owner.token),
-  });
-  expect(await active.json()).toMatchObject({ snapshot: { id: 'game-1' } });
 });
 
 it('retrying a create with the same id is idempotent', async () => {
@@ -61,27 +57,86 @@ it('retrying a create with the same id is idempotent', async () => {
   expect((await createMatch(owner.token, owner.teamId)).status).toBe(201);
 });
 
-it('second concurrent create sees active match', async () => {
+it('the schedule lists upcoming and active matches with the team stream', async () => {
   const owner = await ownerWithTeam(h);
-  const [a, b] = await Promise.all([
-    createMatch(owner.token, owner.teamId, 'game-a', 'phone-a'),
-    createMatch(owner.token, owner.teamId, 'game-b', 'phone-b'),
-  ]);
-  const statuses = [a.status, b.status].sort();
-  expect(statuses).toEqual([201, 409]);
-  const loser = a.status === 409 ? a : b;
-  const winner = a.status === 201 ? a : b;
-  const winnerId = ((await winner.json()) as { snapshot: { id: string } }).snapshot.id;
-  expect(await loser.json()).toMatchObject({
-    error: 'match_in_flight',
-    snapshot: { id: winnerId },
+  const a = await createMatch(owner.token, owner.teamId, 'game-a', 'phone-a');
+  const b = await h.json(
+    `/v1/teams/${owner.teamId}/matches`,
+    { ...creation('game-b', 'phone-b'), start: false },
+    { headers: h.auth(owner.token) },
+  );
+  expect([a.status, b.status]).toEqual([201, 201]);
+  const response = await h.call(`/v1/teams/${owner.teamId}/schedule`, {
+    headers: h.auth(owner.token),
   });
-  // The loser's match id is free again for the team.
-  const loserId = winnerId === 'game-a' ? 'game-b' : 'game-a';
-  const index = await env.DB.prepare('SELECT team_id FROM match_index WHERE game_id=?')
-    .bind(loserId)
-    .first();
-  expect(index).toBeNull();
+  expect(response.status).toBe(200);
+  const schedule = (await response.json()) as Record<string, any>;
+  expect(schedule.matches.map((m: { id: string; status: string }) => [m.id, m.status])).toEqual([
+    ['game-a', 'active'],
+    ['game-b', 'upcoming'],
+  ]);
+  expect(schedule.defaultRules).toEqual(fixture.creation.rules);
+  expect(schedule.stream).toMatchObject({
+    state: 'off',
+    onAirMatchId: 'game-a',
+    nextMatchId: 'game-b',
+  });
+  expect(typeof schedule.serverTime).toBe('string');
+  const ordered = await h.json(
+    `/v1/teams/${owner.teamId}/schedule/order`,
+    { ids: ['game-b'] },
+    { headers: h.auth(owner.token) },
+  );
+  expect(ordered.status).toBe(200);
+  expect(((await ordered.json()) as { stream: { state: string } }).stream.state).toBe('off');
+  // The one-active-match route is gone.
+  const active = await h.call(`/v1/teams/${owner.teamId}/matches/active`, {
+    headers: h.auth(owner.token),
+  });
+  expect(active.status).toBe(404);
+});
+
+it('deleting an upcoming match frees its ID and its join codes', async () => {
+  const owner = await ownerWithTeam(h);
+  const created = await h.json(
+    `/v1/teams/${owner.teamId}/matches`,
+    { ...creation(), start: false },
+    { headers: h.auth(owner.token) },
+  );
+  expect(created.status).toBe(201);
+  const minted = await h.json(
+    `/v1/teams/${owner.teamId}/matches/game-1/invites`,
+    {},
+    { headers: h.auth(owner.token) },
+  );
+  expect(minted.status).toBe(201);
+  const edited = await h.call(`/v1/teams/${owner.teamId}/matches/game-1`, {
+    method: 'PATCH',
+    headers: { ...h.auth(owner.token), 'content-type': 'application/json' },
+    body: JSON.stringify({ court: 'Court 9' }),
+  });
+  expect(((await edited.json()) as { snapshot: { court: string } }).snapshot.court).toBe('Court 9');
+  const deleted = await h.call(`/v1/teams/${owner.teamId}/matches/game-1`, {
+    method: 'DELETE',
+    headers: h.auth(owner.token),
+  });
+  expect(deleted.status).toBe(204);
+  expect(await count('match_index')).toBe(0);
+  expect(await count('match_codes')).toBe(0);
+  // Another team may now use the ID.
+  const other = await ownerWithTeam(h, 'b@example.com', 'Hawks');
+  expect((await createMatch(other.token, other.teamId)).status).toBe(201);
+});
+
+it('a started match cannot be deleted and keeps its ID', async () => {
+  const owner = await ownerWithTeam(h);
+  await createMatch(owner.token, owner.teamId);
+  const refused = await h.call(`/v1/teams/${owner.teamId}/matches/game-1`, {
+    method: 'DELETE',
+    headers: h.auth(owner.token),
+  });
+  expect(refused.status).toBe(409);
+  expect(await count('match_index')).toBe(1);
 });
 
 it('match id taken by another team', async () => {
@@ -92,36 +147,37 @@ it('match id taken by another team', async () => {
   expect(taken.status).toBe(409);
   expect(await taken.json()).toEqual({ error: 'match_id_taken' });
   // Team B's object never saw it, and team A's match is untouched.
-  const bActive = await h.call(`/v1/teams/${b.teamId}/matches/active`, {
-    headers: h.auth(b.token),
-  });
-  expect(await bActive.json()).toMatchObject({ snapshot: null });
+  const bSchedule = await h.call(`/v1/teams/${b.teamId}/schedule`, { headers: h.auth(b.token) });
+  expect(await bSchedule.json()).toMatchObject({ matches: [] });
 });
 
-it('non-member cannot see a team active match', async () => {
+it('non-member cannot see a team schedule or stream', async () => {
   const owner = await ownerWithTeam(h);
   await createMatch(owner.token, owner.teamId);
   const other = await h.signIn('other@example.com');
-  const response = await h.call(`/v1/teams/${owner.teamId}/matches/active`, {
-    headers: h.auth(other.token),
-  });
-  expect(response.status).toBe(404);
-  expect(await response.json()).toEqual({ error: 'team_not_found' });
-  expect((await h.call(`/v1/teams/${owner.teamId}/matches/active`)).status).toBe(401);
+  for (const path of ['schedule', 'stream/start']) {
+    const response = await h.call(`/v1/teams/${owner.teamId}/${path}`, {
+      method: path === 'schedule' ? 'GET' : 'POST',
+      headers: h.auth(other.token),
+    });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'team_not_found' });
+  }
+  expect((await h.call(`/v1/teams/${owner.teamId}/schedule`)).status).toBe(401);
 });
 
 it('spoofed member header is overwritten', async () => {
   const owner = await ownerWithTeam(h);
   await createMatch(owner.token, owner.teamId);
   const other = await h.signIn('other@example.com');
-  const spoofed = await h.call(`/v1/teams/${owner.teamId}/matches/active`, {
+  const spoofed = await h.call(`/v1/teams/${owner.teamId}/schedule`, {
     headers: { ...h.auth(other.token), 'x-scorebug-member': owner.personId },
   });
   expect(spoofed.status).toBe(404);
   // Match-token routes drop the header: it can't mint credentials through join.
   const join = await h.json(
     '/v1/matches/game-1/join',
-    { deviceId: 'thief', role: 'score' },
+    { deviceId: 'thief' },
     { headers: { 'x-scorebug-member': owner.personId } },
   );
   expect(join.status).toBe(401);
@@ -183,31 +239,6 @@ it('revoked match code stops routing', async () => {
   expect(redeemed.status).toBe(404);
   expect(await redeemed.json()).toEqual({ error: 'invite_invalid' });
   expect((await h.json('/v1/invites/redeem', { code: 'bad', deviceId: 'x' })).status).toBe(404);
-});
-
-it('recording report is accepted', async () => {
-  const owner = await ownerWithTeam(h);
-  await createMatch(owner.token, owner.teamId);
-  const joined = await h.json(
-    `/v1/teams/${owner.teamId}/matches/game-1/join`,
-    { deviceId: 'camera-phone', role: 'capture' },
-    { headers: h.auth(owner.token) },
-  );
-  expect(joined.status).toBe(200);
-  const { credential } = (await joined.json()) as { credential: Credential };
-  expect(credential.role).toBe('capture');
-  const report = await h.json(
-    '/v1/matches/game-1/media/recordings',
-    {
-      recordingId: 'rec-1',
-      sequence: 0,
-      status: 'recording',
-      startedAt: new Date().toISOString(),
-    },
-    { headers: h.auth(credential.token) },
-  );
-  expect(report.status).toBe(200);
-  expect(await report.json()).toMatchObject({ recording: { recordingId: 'rec-1' } });
 });
 
 it('a refused create keeps the claim of a match that exists', async () => {

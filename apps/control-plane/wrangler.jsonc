@@ -60,7 +60,7 @@
     },
   ],
   // Local `wrangler dev` and the Worker tests run without Docker. Set this to true to run
-  // the match container locally.
+  // the team stream container locally.
   "dev": { "enable_containers": false },
   // Daily sweep: orphaned Stream inputs and containers.
   "triggers": { "crons": ["17 10 * * *"] },

@@ -6,7 +6,7 @@ import { authRoutes, callbackUrl, meRoutes } from './auth-routes.js';
 import { Directory } from './directory.js';
 import type { AppEnv, Env } from './env.js';
 import type { GoogleOAuth } from './google.js';
-import { matchForwardingRoutes } from './match-forwarding.js';
+import { matchForwardingRoutes, teamStreamRoutes } from './match-forwarding.js';
 import { mediaAdapters } from './media-adapters.js';
 import { siteRoutes } from './site.js';
 import { teamInviteRoutes, teamRoutes } from './team-routes.js';
@@ -63,6 +63,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   app.route('/admin', adminRoutes());
   app.route('/v1/me', meRoutes(deps.google, apple));
   app.route('/', matchForwardingRoutes());
+  app.route('/', teamStreamRoutes());
   app.route('/v1/teams', teamRoutes());
   app.route('/v1/team-invites', teamInviteRoutes());
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
