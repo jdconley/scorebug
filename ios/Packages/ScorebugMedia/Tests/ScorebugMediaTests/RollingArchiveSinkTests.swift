@@ -125,12 +125,56 @@ final class RollingArchiveSinkTests: XCTestCase {
         do {
             _ = try await rolled.value
             XCTFail("the roll must report the new file's failure")
-        } catch {
-            XCTAssertEqual(error as? ArchiveWriterError, .encodingFailed)
+        } catch RollingArchiveError.nextFailedToStart(let underlying) {
+            XCTAssertEqual(underlying as? ArchiveWriterError, .encodingFailed)
         }
         XCTAssertEqual(old.appended, ["a0", "v0", "v1", "a1"])
         XCTAssertEqual(new.cancelCount, 1)
         XCTAssertEqual(old.finishCount, 0)
+    }
+
+    /// The switch happened, then the old file failed to close: the roll says so, distinctly from a
+    /// start failure, and the new file keeps recording.
+    func testAnOldFileThatFailsToFinishLeavesTheNewFileRecording() async throws {
+        let old = FakeSink("old"), new = FakeSink("new")
+        old.finishError = ArchiveWriterError.encodingFailed
+        let sink = RollingArchiveSink(first: old)
+        try sink.start(at: .zero)
+        try append(sink, "a0", "v0")
+        let rolled = try await startRoll(sink, to: new)
+        try append(sink, "v1", "a1")
+        do {
+            _ = try await rolled.value
+            XCTFail("the roll must report the old file's failure")
+        } catch RollingArchiveError.previousFileFailed(let underlying) {
+            XCTAssertEqual(underlying as? ArchiveWriterError, .encodingFailed)
+        }
+        try append(sink, "v2", "a2")
+        XCTAssertEqual(new.appended, ["v1", "a1", "v2", "a2"])
+        XCTAssertEqual(new.cancelCount, 0)
+        let archive = try await sink.finish()
+        XCTAssertEqual(archive.directory.lastPathComponent, "new")
+    }
+
+    func testAnOldFileThatFailsDuringItsTrailingAudioLeavesTheNewFileRecording() async throws {
+        let old = FakeSink("old"), new = FakeSink("new")
+        let sink = RollingArchiveSink(first: old)
+        try sink.start(at: .zero)
+        try append(sink, "a0", "v0", "a1")
+        let rolled = try await startRoll(sink, to: new)
+        try append(sink, "v3")
+        old.appendError = ArchiveWriterError.encodingFailed
+        try append(sink, "a2")
+        do {
+            _ = try await rolled.value
+            XCTFail("the roll must report the old file's failure")
+        } catch RollingArchiveError.previousFileFailed(let underlying) {
+            XCTAssertEqual(underlying as? ArchiveWriterError, .encodingFailed)
+        }
+        try append(sink, "a3", "v4")
+        XCTAssertEqual(new.appended, ["v3", "a3", "v4"])
+        XCTAssertEqual(new.cancelCount, 0)
+        XCTAssertEqual(old.cancelCount, 1)
     }
 
     func testCancelCancelsThePendingNextAndTheCurrent() async throws {
@@ -264,6 +308,8 @@ private final class FakeSink: RecordingArchiveSink, @unchecked Sendable {
     private var _cancelCount = 0
     private var _refusals = 0
     private var _startError: Error?
+    private var _appendError: Error?
+    private var _finishError: Error?
 
     init(_ name: String) { self.name = name }
 
@@ -281,6 +327,15 @@ private final class FakeSink: RecordingArchiveSink, @unchecked Sendable {
         set { lock.withLock { _startError = newValue } }
     }
 
+    var appendError: Error? {
+        get { lock.withLock { _appendError } }
+        set { lock.withLock { _appendError = newValue } }
+    }
+    var finishError: Error? {
+        get { lock.withLock { _finishError } }
+        set { lock.withLock { _finishError = newValue } }
+    }
+
     func start(at timestamp: CMTime) throws {
         try lock.withLock {
             _startCount += 1
@@ -290,7 +345,8 @@ private final class FakeSink: RecordingArchiveSink, @unchecked Sendable {
     }
 
     func append(_ sample: CapturedMediaSample) throws -> Bool {
-        lock.withLock {
+        try lock.withLock {
+            if let _appendError { throw _appendError }
             if _refusals > 0 { _refusals -= 1; return false }
             _appended.append(label(sample))
             return true
@@ -298,7 +354,10 @@ private final class FakeSink: RecordingArchiveSink, @unchecked Sendable {
     }
 
     func finish() async throws -> RecoveredArchive {
-        lock.withLock { _finishCount += 1 }
+        try lock.withLock {
+            _finishCount += 1
+            if let _finishError { throw _finishError }
+        }
         return RecoveredArchive(directory: URL(fileURLWithPath: "/fake").appendingPathComponent(name),
                                 profile: ArchiveProfile(), segments: [])
     }

@@ -158,6 +158,45 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
     }
 
+    /// The switch happened, then the old file failed to close: filming goes on into the new file,
+    /// and the old one is left in Recordings to recover, under the match's name.
+    func testAnOldFileThatFailsToCloseIsLeftToRecoverAndFilmingGoesOn() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        let sinks = TestFlag()
+        var titled: [String: String] = [:]
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer), sourceFactory: { source },
+                             sinkFactory: { directory, profile in
+            let first = sinks.count == 0
+            sinks.set()
+            let sink = try testArchiveSink(directory, profile)
+            return first ? FinishFailingSink(wrapped: sink) : sink
+        })
+        film.onRecordingTitled = { titled[$0] = $1 }
+        await film.start()
+        let firstID = try XCTUnwrap(film.currentCapture?.id)
+        let rolled = TestFlag()
+        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks"); rolled.set() }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        XCTAssertEqual(film.state, .recording)
+        XCTAssertEqual(film.message, "Eagles vs Hawks didn't close properly. Recover it in Recordings.")
+        let folders = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { UUID(uuidString: $0) != nil }
+        XCTAssertEqual(folders.count, 2, "both files are kept")
+        XCTAssertEqual(titled[firstID], "Eagles vs Hawks")
+
+        await film.stop(title: "Eagles warmup")
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles warmup.mp4") == true, String(describing: name))
+        await eventually { film.savingIDs.isEmpty }
+        let old = try XCTUnwrap(film.recordings.first { $0.id == firstID })
+        XCTAssertEqual(RecordingRowState(entry: old, saving: false), .interrupted)
+        XCTAssertEqual(film.recordings.filter { $0.status == .inPhotos }.count, 1)
+    }
+
     func testRefusedPhotosAccessLeavesASaveButton() async throws {
         let (film, importer) = savingFilm()
         await importer.refuse()
@@ -480,6 +519,13 @@ final class TestFlag: @unchecked Sendable {
     var count: Int { lock.withLock { calls } }
     var value: Bool { count > 0 }
     func set() { lock.withLock { calls += 1 } }
+}
+private struct FinishFailingSink: RecordingArchiveSink {
+    let wrapped: any RecordingArchiveSink
+    func start(at timestamp: CMTime) throws { try wrapped.start(at: timestamp) }
+    func append(_ sample: CapturedMediaSample) throws -> Bool { try wrapped.append(sample) }
+    func finish() async throws -> RecoveredArchive { throw ArchiveWriterError.encodingFailed }
+    func cancel() { wrapped.cancel() }
 }
 private struct StartFailingSink: RecordingArchiveSink {
     let wrapped: any RecordingArchiveSink

@@ -153,9 +153,13 @@ import ScorebugStreaming
         heartbeating = true
         defer { heartbeating = false }
         let sent = generation
-        let beat = CameraHeartbeat(deviceId: claim.access.deviceId, epoch: claim.epoch, stats: statsIfDue())
+        let stats = statsIfDue()
+        let beat = CameraHeartbeat(deviceId: claim.access.deviceId, epoch: claim.epoch, stats: stats)
+        let sentAt = clock()
         do {
             let answer = try await client(claim.access).heartbeat(beat, token: claim.access.token)
+            // Stats count as delivered only once answered: a lost report goes out with the next beat.
+            if stats != nil { lastStatsReport = sentAt }
             guard sent == generation else { return }
             apply(answer)
         } catch {
@@ -294,11 +298,11 @@ import ScorebugStreaming
         }
     }
 
+    /// Due when none has been delivered in the last 5 s.
     private func statsIfDue() -> StreamStatsReport? {
         guard let publishing, localState == .publishing, let rung = quality,
               let stats = publishing.session.snapshot.transportStatistics,
               lastStatsReport.map({ clock() - $0 >= Self.statsInterval }) ?? true else { return nil }
-        lastStatsReport = clock()
         return StreamStatsReport(
             publishingAttemptId: publishing.attempt, rung: rung, thermal: thermalReader(),
             rttMs: stats.rttMilliseconds, sendRateMbps: stats.sendRateMbps,

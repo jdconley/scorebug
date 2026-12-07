@@ -192,22 +192,35 @@ struct CurrentCapture: Sendable {
         do { next = try await library.begin(profile: profile, sinkFactory: sinkFactory) }
         catch { message = Self.rolloverFailed; return }
         do { _ = try await rolling.roll(to: next.sink) }
-        catch {
+        catch RollingArchiveError.previousFileFailed {
+            // The switch happened: the next file is recording. The old one keeps what it got and
+            // is left in Recordings to recover.
+            adopt(next, closing: old, title: title)
+            try? await library.finish(id: old.id, failure: "This video didn't close properly. Recover what was recorded.")
+            message = "\(title) didn't close properly. Recover it in Recordings."
+            return
+        } catch {
+            // No switch (the next file didn't start, or the camera stopped first): the old file
+            // is still recording.
             next.sink.cancel()
             await library.discard(id: next.id)
             if state == .recording { message = Self.rolloverFailed }
             return
         }
-        pendingTitle = nil
-        draft = next
-        elapsedSeconds = 0
-        onRecordingTitled?(old.id, title)
+        adopt(next, closing: old, title: title)
         do { try await library.finish(id: old.id, failure: nil) }
         catch { message = "\(title) wasn't saved: \(error.localizedDescription)"; return }
         savingIDs.insert(old.id)
         Task { await self.moveToPhotos(id: old.id, title: title) }
     }
     private static let rolloverFailed = "Couldn't start a new video. Still recording."
+
+    private func adopt(_ next: RecordingDraft, closing old: RecordingDraft, title: String) {
+        pendingTitle = nil
+        draft = next
+        elapsedSeconds = 0
+        onRecordingTitled?(old.id, title)
+    }
 
     /// One shutdown joins startup, source quiescence, draining and durable status.
     /// A stop while permission/capture preparation is pending cancels that start.

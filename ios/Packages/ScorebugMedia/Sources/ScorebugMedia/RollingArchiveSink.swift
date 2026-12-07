@@ -13,13 +13,24 @@ import Foundation
 /// the switch that arrives once the old sink has closed is dropped: it belongs to neither file.
 ///
 /// The old sink finishes on a detached task, so `append` stays prompt; `roll` resolves with its
-/// archive. If the new sink fails to start, the roll throws that error and recording carries on
-/// in the old sink. If the old sink fails while it collects its trailing audio, the roll throws
-/// and the new sink is unaffected. Cancelling the waiter of `roll` does not cancel the roll.
+/// archive. If the new sink fails to start, the roll throws `RollingArchiveError.nextFailedToStart`
+/// and recording carries on in the old sink. If the old sink fails after the switch (while it
+/// collects its trailing audio, or as it finishes), the roll throws
+/// `RollingArchiveError.previousFileFailed` and the new sink, now recording, is unaffected.
+/// Cancelling the waiter of `roll` does not cancel the roll.
 ///
 /// Threading: `start`, `append` and `finish` come from the recording session's single worker;
 /// `roll` and `cancel` may come from any thread at any time. One lock guards the routing state;
 /// sink calls and continuation resumes happen outside it.
+/// Why a roll failed, and so which file is recording now.
+public enum RollingArchiveError: Error {
+    /// The next sink never started: recording carries on in the old one.
+    case nextFailedToStart(any Error)
+    /// The switch happened, then the old file failed to close: the next sink is recording, and the
+    /// old file holds what it got up to the failure.
+    case previousFileFailed(any Error)
+}
+
 public final class RollingArchiveSink: RecordingArchiveSink, @unchecked Sendable {
     /// How long past the switch the old sink waits for its trailing audio.
     static let audioGrace = CMTime(value: 1, timescale: 1)
@@ -60,7 +71,9 @@ public final class RollingArchiveSink: RecordingArchiveSink, @unchecked Sendable
     /// Closes the current file at the next video sample and continues into `next`, which must be
     /// unstarted. Returns the finished archive of the file it closed. Throws
     /// `RecordingSessionError.invalidState` while another roll is still in progress or after
-    /// `finish`/`cancel`, and `.cancelled` if `finish` or `cancel` comes before the switch.
+    /// `finish`/`cancel`, and `.cancelled` if `finish` or `cancel` comes before the switch: in
+    /// those cases, and `RollingArchiveError.nextFailedToStart`, the old sink is still recording.
+    /// Only `RollingArchiveError.previousFileFailed` means the switch happened.
     public func roll(to next: any RecordingArchiveSink) async throws -> RecoveredArchive {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RecoveredArchive, Error>) in
             let accepted = lock.withLock {
@@ -94,7 +107,7 @@ public final class RollingArchiveSink: RecordingArchiveSink, @unchecked Sendable
                         audioFloor = timestamp
                     } catch {
                         roll.next.cancel()
-                        failedRoll = (roll.continuation, error)
+                        failedRoll = (roll.continuation, RollingArchiveError.nextFailedToStart(error))
                     }
                 } else if let previous = closing, timestamp >= previous.switchedAt + Self.audioGrace {
                     closing = nil
@@ -130,7 +143,7 @@ public final class RollingArchiveSink: RecordingArchiveSink, @unchecked Sendable
                 }
                 if let failed {
                     failed.sink.cancel()
-                    failed.continuation.resume(throwing: error)
+                    failed.continuation.resume(throwing: RollingArchiveError.previousFileFailed(error))
                 }
                 return true
             }
@@ -173,7 +186,7 @@ public final class RollingArchiveSink: RecordingArchiveSink, @unchecked Sendable
     private func finishInBackground(_ old: Closing) {
         Task.detached {
             do { old.continuation.resume(returning: try await old.sink.finish()) }
-            catch { old.continuation.resume(throwing: error) }
+            catch { old.continuation.resume(throwing: RollingArchiveError.previousFileFailed(error)) }
         }
     }
 }

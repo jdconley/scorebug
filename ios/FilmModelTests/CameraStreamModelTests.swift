@@ -167,6 +167,27 @@ import XCTest
         XCTAssertEqual(again["publishingAttemptId"] as? String, attempt, "one attempt per SRT connection")
     }
 
+    /// Stats only count as sent once a heartbeat is answered: the server calls stats older than
+    /// 10 s stale, so a lost report must not push the next one 5 s further out.
+    func testAFailedHeartbeatsStatsGoOutWithTheNextOne() async throws {
+        let model = makeModel()
+        await goLive(model)
+        await tick(model)
+        await tick(model)
+        await server.failHeartbeats(1)
+        await model.poll()
+        var beats = await server.heartbeats
+        XCTAssertNotNil(beats.last?["stats"], "the failed heartbeat carried stats")
+        XCTAssertEqual(model.status, .live)
+        await model.poll()
+        beats = await server.heartbeats
+        XCTAssertEqual(beats.count, 2)
+        XCTAssertNotNil(beats.last?["stats"], "the next heartbeat carries them again")
+        await model.poll()
+        beats = await server.heartbeats
+        XCTAssertNil(beats.last?["stats"], "then at most every 5 s again")
+    }
+
     func testOnAirChangesAreReported() async throws {
         let model = makeModel()
         var changes: [String] = []
@@ -446,10 +467,13 @@ actor CameraTestServer {
     private var onAir: CameraState.OnAir?
     private var offline = false
     private var roleOverride: String?
+    private var failingHeartbeats = 0
 
     func setStreamRunning(_ value: Bool) { streamRunning = value }
     func setOffline(_ value: Bool) { offline = value }
     func setRoleOverride(_ role: String?) { roleOverride = role }
+    /// The next `count` heartbeats are received, then answered 503.
+    func failHeartbeats(_ count: Int) { failingHeartbeats = count }
     func setOnAir(_ matchId: String?, title: String = "") {
         onAir = matchId.map { CameraState.OnAir(matchId: $0, title: title) }
     }
@@ -471,6 +495,10 @@ actor CameraTestServer {
             phone = (camera!.deviceId, camera!.epoch)
         } else if path == "/v1/teams/t1/camera/heartbeat" {
             heartbeats.append(body)
+            if failingHeartbeats > 0 {
+                failingHeartbeats -= 1
+                return (Data("{\"error\":\"unavailable\"}".utf8), HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+            }
             phone = (body["deviceId"] as! String, body["epoch"] as! Int)
         } else {
             return (Data("{\"error\":\"not_found\"}".utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
