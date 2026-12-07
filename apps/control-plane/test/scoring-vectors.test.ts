@@ -30,7 +30,9 @@ type Step = { op: ScoringOperation; repeat?: number; error?: string; expect?: Ex
 type Vector = { name: string; rules: MatchRules; steps: Step[] };
 
 const directory = new URL('../../../packages/protocol/test-vectors/scoring/', import.meta.url);
-const authoring = process.env.WRITE_SCORING_VECTORS === '1';
+const authoring = process.env.WRITE_SCORING_VECTORS !== undefined;
+if (authoring && process.env.CI)
+  throw new Error('WRITE_SCORING_VECTORS must not be set in CI: it rewrites the vectors.');
 
 function snapshot(state: ScoringState, rules: MatchRules): Expectation {
   return {
@@ -104,7 +106,20 @@ const loaded = files.map((name) => {
 
 describe('shared scoring vectors', () => {
   it('has a complete vector set', () => {
-    expect(files.length).toBeGreaterThanOrEqual(7);
+    const expected = [
+      'caps.json',
+      'deciding-set.json',
+      'end-match.json',
+      'overrides.json',
+      'points.json',
+      'rules.json',
+      'undo.json',
+    ];
+    for (const name of expected) {
+      const file = loaded.find((candidate) => candidate.name === name);
+      expect(file, `${name} exists`).toBeDefined();
+      expect(file?.vectors.length, `${name} has vectors`).toBeGreaterThan(0);
+    }
     const all = loaded.flatMap((file) => file.vectors);
     expect(all.length).toBeGreaterThanOrEqual(40);
     expect(new Set(all.map((vector) => vector.name)).size).toBe(all.length);
