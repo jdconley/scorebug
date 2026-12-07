@@ -98,6 +98,12 @@ final class ScoringVectorTests: XCTestCase {
     func testVectorSetIsComplete() throws {
         let files = try loadFiles()
         XCTAssertGreaterThanOrEqual(files.count, 7)
+        let required = ["points", "caps", "deciding-set", "undo", "overrides", "end-match", "rules"].map { "\($0).json" }
+        for name in required {
+            let vectors = files.first { $0.name == name }?.vectors
+            XCTAssertNotNil(vectors, "missing \(name)")
+            XCTAssertFalse(vectors?.isEmpty ?? true, "\(name) has no vectors")
+        }
         let all = files.flatMap(\.vectors)
         XCTAssertGreaterThanOrEqual(all.count, 40)
         XCTAssertEqual(Set(all.map(\.name)).count, all.count, "vector names are unique")
@@ -110,6 +116,44 @@ final class ScoringVectorTests: XCTestCase {
                     XCTAssertEqual(step.repeatCount ?? 1, 1, "\(vector.name) step \(index)")
                 }
             }
+        }
+    }
+
+    /// `Expectation` ignores unknown keys when decoding, so a field the TypeScript runner adds
+    /// to `expect` later would otherwise go unchecked here.
+    func testEveryExpectationHasExactlyTheCheckedFields() throws {
+        let keys: Set = ["score", "completedSets", "status", "endReason", "historyDepth", "canUndo", "pendingSetEnd"]
+        var checked = 0
+        for file in try loadFiles() {
+            let data = try Data(contentsOf: Self.directory.appendingPathComponent(file.name))
+            let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any], file.name)
+            let vectors = try XCTUnwrap(root["vectors"] as? [[String: Any]], file.name)
+            for vector in vectors {
+                let name = vector["name"] as? String ?? "?"
+                for (index, step) in (vector["steps"] as? [[String: Any]] ?? []).enumerated() {
+                    guard let expect = step["expect"] else { continue }
+                    let object = try XCTUnwrap(expect as? [String: Any], "\(file.name) \(name) step \(index)")
+                    XCTAssertEqual(Set(object.keys), keys, "\(file.name) \(name) step \(index)")
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 0)
+    }
+
+    func testJSTrimmedStripsExactlyTheECMAScriptWhitespace() {
+        let stripped: [UInt32] = Array(0x09...0x0D) + [0x20, 0xA0, 0x1680] + Array(0x2000...0x200A)
+            + [0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF]
+        XCTAssertEqual(stripped.count, 25)
+        for value in stripped {
+            let space = String(Character(Unicode.Scalar(value)!))
+            XCTAssertEqual(ScoringEngine.jsTrimmed(space + "a" + space + "b" + space), "a" + space + "b",
+                           String(format: "U+%04X", value))
+            XCTAssertEqual(ScoringEngine.jsTrimmed(space + space), "", String(format: "U+%04X", value))
+        }
+        for value: UInt32 in [0x85, 0x180E, 0x200B] {
+            let kept = String(Character(Unicode.Scalar(value)!))
+            XCTAssertEqual(ScoringEngine.jsTrimmed(kept + "a" + kept), kept + "a" + kept, String(format: "U+%04X", value))
         }
     }
 
@@ -131,9 +175,8 @@ final class ScoringVectorTests: XCTestCase {
                 for (index, step) in vector.steps.enumerated() {
                     let context = "\(label) step \(index)"
                     if let expected = step.error {
-                        let before = state
+                        // ScoringState is a value type, so a rejected operation cannot change `state`.
                         XCTAssertEqual(errorCode(step.op, state: state, rules: rules), expected, context)
-                        XCTAssertEqual(state, before, context)
                         continue
                     }
                     do {
