@@ -92,85 +92,91 @@ One JSON file per topic under `packages/protocol/test-vectors/scoring/`:
 ### Task 1: Vectors and the TypeScript runner
 
 **Files:**
+
 - Create: `packages/protocol/test-vectors/scoring/{points,caps,deciding-set,undo,overrides,end-match,rules}.json`
 - Create: `apps/control-plane/test/scoring-vectors.test.ts`
 
 **Interfaces:**
+
 - Produces: the vector files above, in the format above.
 
 - [ ] **Step 1:** Write `scoring-vectors.test.ts`. It reads every `*.json` in the directory and,
-  for each vector, `it(name)` replays its steps against `applyScoringOperation`,
-  `initialScoringState` and `pendingSetEnd`, asserting each `error` (code, state unchanged) and
-  each `expect`. Also assert the directory holds at least 7 files and 40 vectors, and that every
-  step without `error` has an `expect`, so an empty or truncated vector set fails.
+      for each vector, `it(name)` replays its steps against `applyScoringOperation`,
+      `initialScoringState` and `pendingSetEnd`, asserting each `error` (code, state unchanged) and
+      each `expect`. Also assert the directory holds at least 7 files and 40 vectors, and that every
+      step without `error` has an `expect`, so an empty or truncated vector set fails.
 - [ ] **Step 2:** With `WRITE_SCORING_VECTORS=1`, the same test rewrites each file's `expect` and
-  `error` fields from `scoring.ts` instead of asserting (authoring mode). Author the cases (ops
-  only), run it in authoring mode, run `pnpm prettier --write packages/protocol/test-vectors`,
-  then hand-check every expectation against the rules (25/15, win by 2, cap, best of 3/5) before
-  committing. A wrong expectation found by hand is a test bug, not a rule change.
+      `error` fields from `scoring.ts` instead of asserting (authoring mode). Author the cases (ops
+      only), run it in authoring mode, run `pnpm prettier --write packages/protocol/test-vectors`,
+      then hand-check every expectation against the rules (25/15, win by 2, cap, best of 3/5) before
+      committing. A wrong expectation found by hand is a test bug, not a rule change.
 - [ ] **Step 3:** Cases to cover, at minimum:
-  - points: fresh state; each side; 25-23 pending home; 25-24 not; 26-24 pending; 30-28 deep
-    deuce; `set_not_won` at 24-22; `tied_set` at 25-25; best of 5 sets 1–4 to 25; custom target
-    and win-by (21, win by 1).
-  - caps: cap 27 accepts 27-26; no cap needs 2; tie at cap still `tied_set`; pending at cap.
-  - deciding-set: best of 3 set 3 to 15 (15-13 pending, 15-14 not, 16-14 pending); best of 5
-    set 5 to 15; deciding target with cap; `match_already_won` after 2-0 and 3-x; `pendingSetEnd`
-    null once won.
-  - undo: `nothing_to_undo` fresh; undo points to 0, never negative; undo across a set boundary
-    restores the prior score and `completedSets`; undo after the deciding `end_set`; repeated undo
-    to empty history.
-  - overrides: early end with winner + reason at 10-8; override naming the trailing side;
-    winner without reason and reason without winner → `invalid_override`; whitespace reason
-    (including `" ﻿"`) → `invalid_override`; trimmed reason stored; override on a tie →
-    `tied_set`; override ending the match.
-  - end-match: reason trimmed; blank and `" ﻿"` → `invalid_end_reason`; every op after
-    end → `match_ended`; `end_match` after the winning set; `end_match` mid-set.
-  - rules: each invalid rule (bestOf 4, pointsToWin 0 and 100, winBy 0 and 11, non-integer
-    points, cap below the targets, cap 200) → `invalid_rules`; boundaries accepted (1, 99, 10,
-    cap equal to the larger target, 199).
+    - points: fresh state; each side; 25-23 pending home; 25-24 not; 26-24 pending; 30-28 deep
+      deuce; `set_not_won` at 24-22; `tied_set` at 25-25; best of 5 sets 1–4 to 25; custom target
+      and win-by (21, win by 1).
+    - caps: cap 27 accepts 27-26; no cap needs 2; tie at cap still `tied_set`; pending at cap.
+    - deciding-set: best of 3 set 3 to 15 (15-13 pending, 15-14 not, 16-14 pending); best of 5
+      set 5 to 15; deciding target with cap; `match_already_won` after 2-0 and 3-x; `pendingSetEnd`
+      null once won.
+    - undo: `nothing_to_undo` fresh; undo points to 0, never negative; undo across a set boundary
+      restores the prior score and `completedSets`; undo after the deciding `end_set`; repeated undo
+      to empty history.
+    - overrides: early end with winner + reason at 10-8; override naming the trailing side;
+      winner without reason and reason without winner → `invalid_override`; whitespace reason
+      (including `" ﻿"`) → `invalid_override`; trimmed reason stored; override on a tie →
+      `tied_set`; override ending the match.
+    - end-match: reason trimmed; blank and `" ﻿"` → `invalid_end_reason`; every op after
+      end → `match_ended`; `end_match` after the winning set; `end_match` mid-set.
+    - rules: each invalid rule (bestOf 4, pointsToWin 0 and 100, winBy 0 and 11, non-integer
+      points, cap below the targets, cap 200) → `invalid_rules`; boundaries accepted (1, 99, 10,
+      cap equal to the larger target, 199).
 - [ ] **Step 4:** `pnpm --filter @scorebug/control-plane test` passes; `pnpm format:check` passes.
 - [ ] **Step 5:** Commit.
 
 ### Task 2: Swift scoring engine and the Swift runner
 
 **Files:**
+
 - Create: `ios/Packages/ScorebugCore/Sources/ScorebugCore/ScoringEngine.swift`
 - Create: `ios/Packages/ScorebugCore/Tests/ScorebugCoreTests/ScoringVectorTests.swift`
 - Modify: `.github/workflows/native.yml` (add `packages/protocol/test-vectors/**` to both
   `paths` lists)
 
 **Interfaces:**
+
 - Consumes: Task 1's vectors; existing `MatchScore`, `MatchSetResult`, `MatchRules`, `MatchSide`,
   `MatchStatus`, `PendingSetEnd`, `MatchOperation`.
 - Produces:
-  ```swift
-  public struct ScoringFrame: Codable, Equatable, Sendable { score: MatchScore; completedSets: [MatchSetResult] }
-  public struct ScoringState: Codable, Equatable, Sendable {
-      score, completedSets, history: [ScoringFrame], status: MatchStatus, endReason: String?
-      public static let initial: ScoringState
-      public var canUndo: Bool   // active && !history.isEmpty
-  }
-  public struct ScoringError: Error, Equatable, Sendable { public let code: String }
-  public enum ScoringEngine {
-      static func validate(_ rules: MatchRules) throws
-      static func setWinner(_ score: MatchScore, rules: MatchRules) -> MatchSide?
-      static func pendingSetEnd(_ state: ScoringState, rules: MatchRules) -> PendingSetEnd?
-      static func apply(_ operation: MatchOperation, to state: ScoringState, rules: MatchRules) throws -> ScoringState
-  }
-  ```
-  `apply` with `.takeOver` throws `match_ended` on an ended match and otherwise returns the state
-  unchanged (take-over touches the scorer, not the score, as on the server).
+
+    ```swift
+    public struct ScoringFrame: Codable, Equatable, Sendable { score: MatchScore; completedSets: [MatchSetResult] }
+    public struct ScoringState: Codable, Equatable, Sendable {
+        score, completedSets, history: [ScoringFrame], status: MatchStatus, endReason: String?
+        public static let initial: ScoringState
+        public var canUndo: Bool   // active && !history.isEmpty
+    }
+    public struct ScoringError: Error, Equatable, Sendable { public let code: String }
+    public enum ScoringEngine {
+        static func validate(_ rules: MatchRules) throws
+        static func setWinner(_ score: MatchScore, rules: MatchRules) -> MatchSide?
+        static func pendingSetEnd(_ state: ScoringState, rules: MatchRules) -> PendingSetEnd?
+        static func apply(_ operation: MatchOperation, to state: ScoringState, rules: MatchRules) throws -> ScoringState
+    }
+    ```
+
+    `apply` with `.takeOver` throws `match_ended` on an ended match and otherwise returns the state
+    unchanged (take-over touches the scorer, not the score, as on the server).
 
 - [ ] **Step 1:** Write `ScoringVectorTests.swift`: locate the vectors from `#filePath` (five
-  directories up is the repo root, then `packages/protocol/test-vectors/scoring`), decode every
-  file, replay every vector with the same assertions as Task 1, report failures with the vector
-  name and step index, and assert at least 7 files and 40 vectors.
+      directories up is the repo root, then `packages/protocol/test-vectors/scoring`), decode every
+      file, replay every vector with the same assertions as Task 1, report failures with the vector
+      name and step index, and assert at least 7 files and 40 vectors.
 - [ ] **Step 2:** Run `swift test --package-path ios/Packages/ScorebugCore --scratch-path ios/.build/core --filter ScoringVectorTests`; expect a compile failure (no engine).
 - [ ] **Step 3:** Implement `ScoringEngine.swift`, a line-for-line port of `scoring.ts`: the same
-  check order (ended → rules → end_match → undo → match won → point / end_set), the same error
-  codes, and a `jsTrimmed` helper that strips exactly the ECMAScript WhiteSpace and
-  LineTerminator set (U+0009–000D, U+0020, U+00A0, U+1680, U+2000–200A, U+2028, U+2029, U+202F,
-  U+205F, U+3000, U+FEFF).
+      check order (ended → rules → end_match → undo → match won → point / end_set), the same error
+      codes, and a `jsTrimmed` helper that strips exactly the ECMAScript WhiteSpace and
+      LineTerminator set (U+0009–000D, U+0020, U+00A0, U+1680, U+2000–200A, U+2028, U+2029, U+202F,
+      U+205F, U+3000, U+FEFF).
 - [ ] **Step 4:** The whole ScorebugCore suite passes.
 - [ ] **Step 5:** Commit, then open the phase A PR (see Shipping).
 
