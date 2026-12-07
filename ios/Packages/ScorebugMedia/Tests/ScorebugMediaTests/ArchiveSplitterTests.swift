@@ -67,7 +67,7 @@ final class ArchiveSplitterTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(before.segments.count, 6, "about six 2 s segments")
 
         let sequence = try XCTUnwrap(ArchiveSplitter.splitSequence(before, endedSecondsBeforeEnd: 5))
-        let (head, tail) = try ArchiveSplitter.split(directory: original.directory, at: sequence,
+        let (head, tail) = try split(directory: original.directory, at: sequence,
                                                      tail: root.appendingPathComponent("tail"))
 
         // Whole segments: the match file keeps those before the cut, the tail takes the rest.
@@ -114,7 +114,7 @@ final class ArchiveSplitterTests: XCTestCase {
         let root = try temporaryRoot()
         let original = try await recording(seconds: 6, in: root.appendingPathComponent("match"))
         for sequence in [0, 1, original.segments.count] {
-            XCTAssertThrowsError(try ArchiveSplitter.split(directory: original.directory, at: sequence,
+            XCTAssertThrowsError(try split(directory: original.directory, at: sequence,
                                                            tail: root.appendingPathComponent("tail-\(sequence)")))
             XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("tail-\(sequence)").path))
         }
@@ -127,7 +127,7 @@ final class ArchiveSplitterTests: XCTestCase {
         let root = try temporaryRoot()
         let original = try await recording(seconds: 6, in: root.appendingPathComponent("match"))
         let tail = root.appendingPathComponent("tail")
-        XCTAssertThrowsError(try ArchiveSplitter.split(directory: original.directory, at: 2, tail: tail,
+        XCTAssertThrowsError(try split(directory: original.directory, at: 2, tail: tail,
                                                        reserveBytes: 1024, availableBytes: { 2048 })) {
             XCTAssertEqual($0 as? ArchiveStoreError, .insufficientCapacity)
         }
@@ -144,14 +144,54 @@ final class ArchiveSplitterTests: XCTestCase {
         let original = try await recording(seconds: 8, in: root.appendingPathComponent("match"))
         try FileManager.default.removeItem(at: original.directory.appendingPathComponent(ArchiveSegmentStore.mirrorFileName))
         let sequence = try XCTUnwrap(ArchiveSplitter.splitSequence(original, endedSecondsBeforeEnd: 3.5))
-        let (head, tail) = try ArchiveSplitter.split(directory: original.directory, at: sequence,
+        let (head, tail) = try split(directory: original.directory, at: sequence,
                                                      tail: root.appendingPathComponent("tail"))
         XCTAssertNil(try ArchiveSegmentStore.index(directory: head.directory).mirror)
         XCTAssertNotNil(try ArchiveSegmentStore.index(directory: tail.directory).mirror, "the tail's mirror is written fresh")
         XCTAssertEqual(try ArchiveSegmentStore.recover(directory: head.directory).segments.count, sequence)
     }
 
+    /// A crash after the dropped bundles were renamed, before they were deleted (one of them half
+    /// deleted): the match file is exactly its kept segments, plays from its pieces, and the next
+    /// trim clears the leftovers.
+    func testACrashMidTrimLeavesExactlyTheKeptSegments() async throws {
+        let root = try temporaryRoot()
+        let original = try await recording(seconds: 12, in: root.appendingPathComponent("match"))
+        let sequence = 4
+        _ = try ArchiveSplitter.writeTail(of: original.directory, from: sequence, to: root.appendingPathComponent("tail"))
+        struct Crash: Error {}
+        XCTAssertThrowsError(try ArchiveSplitter.trim(original.directory, before: sequence, afterRenaming: { throw Crash() }))
+        let dropped = try FileManager.default.contentsOfDirectory(atPath: original.directory.path).filter { $0.hasPrefix(".drop-") }
+        XCTAssertEqual(dropped.count, original.segments.count - sequence)
+        // Deleting a bundle isn't atomic: half of one is gone.
+        try FileManager.default.removeItem(at: original.directory.appendingPathComponent(dropped[0]).appendingPathComponent("payload.bin"))
+
+        let kept = Array(original.segments.prefix(sequence))
+        let indexed = try ArchiveSegmentStore.index(directory: original.directory)
+        XCTAssertEqual(indexed.segments, kept)
+        XCTAssertNil(indexed.mirror, "the mirror still holds the dropped bytes, so it isn't offered")
+        XCTAssertEqual(try ArchiveSegmentStore.recover(directory: original.directory).segments, kept)
+        let assembled = root.appendingPathComponent("head.mp4")
+        try indexed.assemble(to: assembled)
+        let count = try await MediaSampleCount.read(assembled)
+        XCTAssertEqual(count.videoFrames, 180, "segments 1...3 of 2 s")
+
+        let trimmed = try ArchiveSplitter.trim(original.directory, before: sequence)
+        XCTAssertEqual(trimmed.segments, kept)
+        let mirror = try XCTUnwrap(trimmed.mirror, "the mirror is cut to the kept bytes again")
+        XCTAssertEqual(try Data(contentsOf: mirror), try Data(contentsOf: assembled))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: original.directory.path).filter { $0.hasPrefix(".drop-") }, [])
+    }
+
     // MARK: Helpers
+
+    /// What the library does: the whole tail first, then the trim.
+    private func split(directory: URL, at sequence: Int, tail: URL, reserveBytes: Int64 = ArchiveSplitter.defaultReserveBytes,
+                       availableBytes: (@Sendable () -> Int64?)? = nil) throws -> (head: RecoveredArchive, tail: RecoveredArchive) {
+        let written = try ArchiveSplitter.writeTail(of: directory, from: sequence, to: tail, reserveBytes: reserveBytes,
+                                                    availableBytes: availableBytes)
+        return (try ArchiveSplitter.trim(directory, before: sequence), written)
+    }
 
     private func temporaryRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("splitter-\(UUID().uuidString)")

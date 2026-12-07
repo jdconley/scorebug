@@ -16,8 +16,8 @@ public enum ArchiveSplitterError: Error, Equatable, Sendable {
 /// exactly those bytes. Both pass `ArchiveSegmentStore.recover` and `index`, so each is saved like
 /// any other recording.
 ///
-/// The tail is written in full before the recording loses anything, so a crash part way leaves
-/// both whole: at worst the later segments are in both. Each fMP4 fragment carries its own decode
+/// The tail is written in full (`writeTail`) before the recording loses anything (`trim`), so a
+/// crash part way leaves both whole: at worst the later segments are in both. Each fMP4 fragment carries its own decode
 /// time, so the tail needs no rewriting: it plays from its first fragment.
 public enum ArchiveSplitter {
     /// Room kept free for the recording that runs while the tail's mirror is written.
@@ -46,16 +46,6 @@ public enum ArchiveSplitter {
             if best.map({ distance < $0.distance }) ?? true { best = (sequence, distance) }
         }
         return best?.sequence
-    }
-
-    /// Moves segments `sequence...` of the recording at `directory` into a new archive at `tail`
-    /// (which must not exist), then trims them from the recording. See `writeTail` and `trim`.
-    public static func split(directory: URL, at sequence: Int, tail: URL,
-                             reserveBytes: Int64 = defaultReserveBytes,
-                             availableBytes: (@Sendable () -> Int64?)? = nil) throws -> (head: RecoveredArchive, tail: RecoveredArchive) {
-        let written = try writeTail(of: directory, from: sequence, to: tail, reserveBytes: reserveBytes,
-                                    availableBytes: availableBytes)
-        return (try trim(directory, before: sequence), written)
     }
 
     /// Writes the recording's initialization segment and its segments `sequence...` as a new archive
@@ -107,23 +97,42 @@ public enum ArchiveSplitter {
     }
 
     /// Drops segments `sequence...` from the recording at `directory`: call it only once they are
-    /// safe in a tail. A whole mirror is truncated to the segments that remain; a mirror that wasn't
-    /// whole is removed (saving assembles from the pieces). The last segments go first, so the
-    /// archive stays contiguous at every step.
+    /// safe in a tail. Each dropped bundle is first renamed out of the `.segment` names (one atomic
+    /// rename each, last first), so the recording is never seen with half a bundle: after a crash its
+    /// segments are the kept ones, perhaps with some of the tail's still on, always contiguous. The
+    /// `.drop-*` leftovers are removed on the next trim or `sweepDropped`. Then the mirror is
+    /// truncated to the kept segments (one too short to hold them is removed: saving assembles from
+    /// the pieces).
     public static func trim(_ directory: URL, before sequence: Int) throws -> RecoveredArchive {
+        try trim(directory, before: sequence, afterRenaming: nil)
+    }
+
+    /// `afterRenaming` stands in for a crash once the dropped bundles are renamed (tests).
+    static func trim(_ directory: URL, before sequence: Int,
+                     afterRenaming: (() throws -> Void)?) throws -> RecoveredArchive {
+        try sweepDropped(directory)
         let source = try ArchiveSegmentStore.index(directory: directory)
         guard sequence >= 2, sequence <= source.segments.count else { throw ArchiveSplitterError.invalidCut }
         let kept = Array(source.segments.prefix(sequence))
+        for segment in source.segments[sequence...].reversed() {
+            let bundle = directory.appendingPathComponent(Disk.bundleName(segment.sequence))
+            guard rename(bundle.path, directory.appendingPathComponent(dropName(segment.sequence)).path) == 0 else {
+                throw Disk.posix("drop segment")
+            }
+        }
+        try Disk.syncDirectory(directory)
+        try afterRenaming?()
+        // The mirror only ever grows by whole committed pieces, in order, so it is always a prefix of
+        // the recording's bytes: one at least as long as the kept segments starts with exactly them.
+        // That holds after a trim interrupted past its truncation too.
         let mirror = directory.appendingPathComponent(ArchiveSegmentStore.mirrorFileName)
-        if source.mirror != nil {
-            try Disk.truncate(mirror, to: kept.reduce(Int64(0)) { $0 + Int64($1.byteCount) })
+        let keptBytes = kept.reduce(Int64(0)) { $0 + Int64($1.byteCount) }
+        var info = stat()
+        if lstat(mirror.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, Int64(info.st_size) >= keptBytes {
+            try Disk.truncate(mirror, to: keptBytes)
         } else if unlink(mirror.path) != 0, errno != ENOENT {
             throw Disk.posix("remove mirror")
         }
-        for segment in source.segments[sequence...].reversed() {
-            try FileManager.default.removeItem(at: directory.appendingPathComponent(Disk.bundleName(segment.sequence)))
-        }
-        try Disk.syncDirectory(directory)
         // The manifest is only a cache: a stale one listing more segments than remain is ignored.
         let temporary = directory.appendingPathComponent(".manifest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -132,8 +141,20 @@ public enum ArchiveSplitter {
             throw Disk.posix("replace manifest")
         }
         try Disk.syncDirectory(directory)
+        try sweepDropped(directory)
         return try ArchiveSegmentStore.index(directory: directory)
     }
+
+    /// Removes what an interrupted trim left: bundles already renamed out of the recording.
+    public static func sweepDropped(_ directory: URL) throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        for name in names where name.hasPrefix(dropPrefix) {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    static let dropPrefix = ".drop-"
+    static func dropName(_ sequence: Int) -> String { String(format: "\(dropPrefix)%06d", sequence) }
 }
 
 extension Disk {
