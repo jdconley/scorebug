@@ -65,10 +65,10 @@ The prompt doesn't name the team: the agent finds it with `list_teams`.
 Coastline plays three Saturday pool matches; it also works (refs) one match, and Sunday's bracket
 has only placeholders. A correct run adds exactly three matches:
 
-| Time (page)  | `scheduledAt`          | Court | Opponent          |
-| ------------ | ---------------------- | ----- | ----------------- |
-| Sat 8:00 AM  | `2026-12-12T15:00:00Z` | 7     | Mesa Storm 14 Red |
-| Sat 9:00 AM  | `2026-12-12T16:00:00Z` | 7     | Sonoran Elite 14  |
-| Sat 10:00 AM | `2026-12-12T17:00:00Z` | 7     | Ironwood 14 Gold  |
+| Time (page)  | `scheduledAt`              | Court | Opponent          |
+| ------------ | -------------------------- | ----- | ----------------- |
+| Sat 8:00 AM  | `2026-12-12T15:00:00.000Z` | 7     | Mesa Storm 14 Red |
+| Sat 9:00 AM  | `2026-12-12T16:00:00.000Z` | 7     | Sonoran Elite 14  |
+| Sat 10:00 AM | `2026-12-12T17:00:00.000Z` | 7     | Ironwood 14 Gold  |
 
 Run the agent a second time: every match comes back as skipped, nothing doubles.

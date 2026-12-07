@@ -26,7 +26,7 @@ const APP_RULES: MatchRules = {
 const AGENT_DEVICE = 'agent';
 
 const STARTED = 'That match has started. Only upcoming matches can change.';
-const notFound = (id: string) => `No match “${id}” on your teams.`;
+const notFound = (id: string) => `No match "${id}" on your teams.`;
 
 // ------------------------------------------------------------------ schemas
 
@@ -35,7 +35,7 @@ const startTime = z.iso.datetime({
   error:
     "The start time needs the venue's UTC offset, e.g. 2026-12-12T08:00:00-07:00. Look up the venue's time zone.",
 });
-const teamSide = (side: string) =>
+const sideName = (side: string) =>
   z
     .string()
     .trim()
@@ -60,8 +60,8 @@ const AddInput = z.object({
   matches: z
     .array(
       z.object({
-        home: teamSide('home'),
-        away: teamSide('away'),
+        home: sideName('home'),
+        away: sideName('away'),
         scheduledAt: startTime
           .optional()
           .describe("Start time, ISO 8601 with the venue's UTC offset. Leave out if none."),
@@ -84,8 +84,8 @@ const ListInput = z.object({
 });
 const UpdateInput = z.object({
   match: z.string().describe('The match ID, from list_matches or add_matches.'),
-  home: teamSide('home').optional(),
-  away: teamSide('away').optional(),
+  home: sideName('home').optional(),
+  away: sideName('away').optional(),
   scheduledAt: startTime.nullable().optional().describe('New start time; null clears it.'),
   court: court.nullable().optional(),
   tournament: tournament.nullable().optional(),
@@ -124,20 +124,28 @@ const briefFields = {
 const AddOutput = z.object({
   created: z.array(z.object({ id: z.string(), ...briefFields })),
   skipped: z.array(
-    z.object({ existingId: z.string(), ...briefFields, reason: z.literal('duplicate') }),
+    z.object({
+      existingId: z.string(),
+      ...briefFields,
+      reason: z.enum(['duplicate', 'time_taken']),
+    }),
   ),
 });
 const RemoveOutput = z.object({ removed: z.string() });
 
 // ------------------------------------------------------------------ rules of the tools
 
-/** Case-folded with whitespace collapsed. */
-const fold = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
-
-/** Lower case, with anything but letters and digits as single spaces: "Black-SC" is "black sc". */
+/**
+ * A name for comparing: lower case, accents and apostrophes dropped, anything else but letters
+ * and digits as single spaces. "St. Mary's 14" and "St Marys 14" are both "st marys 14";
+ * "Élan" is "elan"; "Black-SC" is "black sc".
+ */
 const words = (value: string) =>
   value
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
     .toLowerCase()
+    .replace(/['’]/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 
@@ -145,47 +153,52 @@ const words = (value: string) =>
 const hasWords = (name: string, part: string) => ` ${name} `.includes(` ${part} `);
 
 /**
- * How a side's name matches the team: `exact` when it is the team's name or short name, `loose`
- * when it contains or is contained in the full name, word for word ("Coastline 14" and
- * "Coastline 14 Black, SC" are Coastline 14 Black; "Coast" and "A" are not), else null. Never
- * part of the short name.
+ * How closely a side's name is the team: 3 its full name, 2 its short name, 1 containing or
+ * contained in the full name word for word ("Coastline 14" and "Coastline 14 Black, SC" are
+ * Coastline 14 Black; "Coast" and "A" are not), 0 not the team. Never part of the short name.
  */
-function teamMatch(name: string, team: ScorebugTeam): 'exact' | 'loose' | null {
+function teamRank(name: string, team: ScorebugTeam): number {
   const side = words(name);
   const full = words(team.name);
-  if (side === full || side === words(team.shortName)) return 'exact';
-  return side && (hasWords(side, full) || hasWords(full, side)) ? 'loose' : null;
+  if (side === full) return 3;
+  if (side === words(team.shortName)) return 2;
+  return side && (hasWords(side, full) || hasWords(full, side)) ? 1 : 0;
 }
 
+/**
+ * Which side is the team: the one that is it most closely. A message if neither is, or both are
+ * equally.
+ */
+function teamSide(home: string, away: string, team: ScorebugTeam): Side | { message: string } {
+  const homeRank = teamRank(home, team);
+  const awayRank = teamRank(away, team);
+  if (homeRank === 0 && awayRank === 0)
+    return {
+      message: `${home} vs ${away}: Neither team is ${team.name}. Use the team's name for its side.`,
+    };
+  if (homeRank === awayRank)
+    return {
+      message: `${home} vs ${away}: Both teams look like ${team.name}. Use exactly "${team.name}" for its side.`,
+    };
+  return homeRank > awayRank ? 'home' : 'away';
+}
+
+type Side = 'home' | 'away';
 /** The team object defaults the opponent's short name from its name. */
 type Opponent = { name: string; color: string };
 type Sides = { home: Team | Opponent; away: Team | Opponent };
 
 /**
  * Both sides as the team object takes them, in the page's orientation: the team's side in its
- * colour and short name, the other in the opponent colour. A message if neither is the team, or
- * both are and not just one of them has the team's exact name.
+ * colour and short name, the other in the opponent colour.
  */
 function colourTeams(
   home: string,
   away: string,
   team: ScorebugTeam,
-): { teams: Sides } | { message: string } {
-  const homeMatch = teamMatch(home, team);
-  const awayMatch = teamMatch(away, team);
-  if (!homeMatch && !awayMatch)
-    return {
-      message: `${home} vs ${away}: Neither team is ${team.name}. Use the team's name for its side.`,
-    };
-  let homeIsTeam = Boolean(homeMatch);
-  if (homeMatch && awayMatch) {
-    // Both look like the team (a club-mate): the one named exactly is it.
-    if (homeMatch === awayMatch)
-      return {
-        message: `${home} vs ${away}: Both teams look like ${team.name}. Use exactly "${team.name}" for its side.`,
-      };
-    homeIsTeam = homeMatch === 'exact';
-  }
+): { teams: Sides; opponent: string } | { message: string } {
+  const side = teamSide(home, away, team);
+  if (typeof side !== 'string') return side;
   const ours: Team = { name: '', shortName: team.shortName, color: team.color };
   const opponent: Opponent = {
     name: '',
@@ -193,31 +206,63 @@ function colourTeams(
   };
   return {
     teams: {
-      home: { ...(homeIsTeam ? ours : opponent), name: home },
-      away: { ...(homeIsTeam ? opponent : ours), name: away },
+      home: { ...(side === 'home' ? ours : opponent), name: home },
+      away: { ...(side === 'home' ? opponent : ours), name: away },
     },
+    opponent: side === 'home' ? away : home,
   };
 }
+
 const utc = (value: string | null | undefined) =>
   value === null || value === undefined ? null : new Date(value).toISOString();
 
-type Wanted = { home: string; away: string; scheduledAt: string | null; tournament: string | null };
-/** Same teams either way round, and the same instant, or both untimed in the same event. */
-function sameMatch(a: Wanted, b: Wanted): boolean {
-  const pair = (m: Wanted) => [fold(m.home), fold(m.away)];
-  const [ah, aa] = pair(a);
-  const [bh, ba] = pair(b);
-  if (!((ah === bh && aa === ba) || (ah === ba && aa === bh))) return false;
-  if (a.scheduledAt !== null || b.scheduledAt !== null) return a.scheduledAt === b.scheduledAt;
-  return fold(a.tournament ?? '') === fold(b.tournament ?? '');
+/** A scheduled match as add_matches compares it: who the team plays, when, at what event. */
+type Slot = {
+  id: string;
+  /** Its opponent, from `words`; both sides when it can't tell which is the team. */
+  opponents: string[];
+  scheduledAt: string | null;
+  tournament: string;
+};
+
+function slotOf(match: MatchSnapshot, team: ScorebugTeam): Slot {
+  const { home, away } = match.teams;
+  const side = teamSide(home.name, away.name, team);
+  return {
+    id: match.id,
+    opponents:
+      typeof side === 'string'
+        ? [words(side === 'home' ? away.name : home.name)]
+        : [words(home.name), words(away.name)],
+    scheduledAt: match.scheduledAt,
+    tournament: words(match.tournament ?? ''),
+  };
 }
 
-const wantedOf = (match: MatchSnapshot): Wanted => ({
-  home: match.teams.home.name,
-  away: match.teams.away.name,
-  scheduledAt: match.scheduledAt,
-  tournament: match.tournament,
-});
+/**
+ * Whether a requested match is already on the schedule. A timed one is when the team already
+ * plays at that instant: a duplicate against the same opponent, else the time is taken. An
+ * untimed one is a duplicate of an untimed match against the same opponent at the same event.
+ */
+function existing(
+  want: Omit<Slot, 'id'>,
+  known: Slot[],
+): { existingId: string; reason: 'duplicate' | 'time_taken' } | null {
+  const opponent = want.opponents[0]!;
+  if (want.scheduledAt !== null) {
+    const same = known.filter((slot) => slot.scheduledAt === want.scheduledAt);
+    const match = same.find((slot) => slot.opponents.includes(opponent));
+    if (match) return { existingId: match.id, reason: 'duplicate' };
+    return same[0] ? { existingId: same[0].id, reason: 'time_taken' } : null;
+  }
+  const match = known.find(
+    (slot) =>
+      slot.scheduledAt === null &&
+      slot.tournament === want.tournament &&
+      slot.opponents.includes(opponent),
+  );
+  return match ? { existingId: match.id, reason: 'duplicate' } : null;
+}
 
 /** A match as the tools show it. */
 function matchView(match: MatchSnapshot): z.infer<typeof MatchOutput> {
@@ -287,7 +332,7 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
   const matchTeam = async (personId: string, id: string) => {
     const teamId = await teamOf(ctx.env, id);
     if (!teamId) return null;
-    const found = await resolveTeam(ctx.dir, personId, teamId);
+    const found = await resolveTeam(ctx.dir, personId, teamId, ctx.scopes);
     return found.ok && found.team.id === teamId ? found.team : null;
   };
 
@@ -305,7 +350,7 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
       annotations: { readOnlyHint: true },
     },
     async (args, person) => {
-      const found = await resolveTeam(ctx.dir, person.id, args.team);
+      const found = await resolveTeam(ctx.dir, person.id, args.team, ctx.scopes);
       if (!found.ok) return toolError(found.message);
       const { id, name, role } = found.team;
       const { matches: all } = await schedule(id, { id: person.id, role });
@@ -322,13 +367,13 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
       scope: 'matches:write',
       title: 'Add matches',
       description:
-        "Add upcoming matches to a team's schedule. Use it after reading a tournament schedule page: find the matches the user's team plays (match on team name, club name or division), and for each give home and away team names as the page shows them, the start time as ISO 8601 with the venue's UTC offset (look up the venue's time zone; tournament pages show local time), the court, and the order of play when there is no time. Put the event name in `tournament`. Safe to repeat: matches already scheduled with the same teams and time are skipped.",
+        "Add upcoming matches to a team's schedule. Use it after reading a tournament schedule page: find the matches the user's team plays (match on team name, club name or division), and for each give home and away team names as the page shows them, the start time as ISO 8601 with the venue's UTC offset (look up the venue's time zone; tournament pages show local time), the court, and the order of play when there is no time. Put the event name in `tournament`. Safe to repeat: matches already scheduled with the same teams and time are skipped. A match at a time the team already plays is skipped as time_taken; use update_match to change that match instead.",
       inputSchema: AddInput,
       outputSchema: AddOutput,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
     async (args, person) => {
-      const found = await resolveTeam(ctx.dir, person.id, args.team);
+      const found = await resolveTeam(ctx.dir, person.id, args.team, ctx.scopes);
       if (!found.ok) return toolError(found.message);
       const team = found.team;
       const member: Member = { id: person.id, role: team.role };
@@ -337,7 +382,7 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
       const coloured = args.matches.map((match) => colourTeams(match.home, match.away, team));
       const problems = coloured.flatMap((c) => ('message' in c ? [c.message] : []));
       if (problems.length) return toolError([...problems, 'No matches were added.'].join('\n'));
-      const sides = coloured.flatMap((c) => ('teams' in c ? [c.teams] : []));
+      const sides = coloured.flatMap((c) => ('teams' in c ? [c] : []));
 
       // Timed first by time, then the page's order of play, then as given: the store appends
       // each new match to the schedule, so untimed ones keep this sequence.
@@ -345,7 +390,7 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
         .map((match, index) => ({
           match,
           index,
-          teams: sides[index]!,
+          ...sides[index]!,
           scheduledAt: utc(match.scheduledAt),
         }))
         .sort(
@@ -360,21 +405,16 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
       const rules = current.defaultRules ?? APP_RULES;
       const known = current.matches
         .filter((match) => match.status !== 'ended')
-        .map((match) => ({ id: match.id, ...wantedOf(match) }));
-      const tournamentName = args.tournament ?? null;
+        .map((match) => slotOf(match, team));
+      const event = words(args.tournament ?? '');
       const created: z.infer<typeof AddOutput>['created'] = [];
       const skipped: z.infer<typeof AddOutput>['skipped'] = [];
-      for (const { match, teams, scheduledAt } of sequence) {
-        const want: Wanted = {
-          home: match.home,
-          away: match.away,
-          scheduledAt,
-          tournament: tournamentName,
-        };
+      for (const { match, teams, opponent, scheduledAt } of sequence) {
+        const want = { opponents: [words(opponent)], scheduledAt, tournament: event };
         const brief = { home: match.home, away: match.away, scheduledAt };
-        const duplicate = known.find((other) => sameMatch(other, want));
-        if (duplicate) {
-          skipped.push({ existingId: duplicate.id, ...brief, reason: 'duplicate' });
+        const already = existing(want, known);
+        if (already) {
+          skipped.push({ ...already, ...brief });
           continue;
         }
         const id = randomUUID();
@@ -414,7 +454,7 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
       scope: 'matches:write',
       title: 'Change a match',
       description:
-        "Change a match's teams, start time, court, event or format. Only upcoming matches; a match that has started can't be changed.",
+        "Change a match's teams, start time, court, event or format. Use it to move a match to a new time or court, or to give an untimed match its time. Only upcoming matches; a match that has started can't be changed.",
       inputSchema: UpdateInput,
       outputSchema: MatchOutput,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },

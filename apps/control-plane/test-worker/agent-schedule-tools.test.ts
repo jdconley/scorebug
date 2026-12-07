@@ -343,6 +343,134 @@ describe('add_matches and list_matches', () => {
     expect((other.structuredContent as Added).created).toHaveLength(1);
   });
 
+  it('ranks the team’s full name over its short name over a loose match', async () => {
+    const h = harness();
+    const owner = await h.signIn(SAM);
+    const created = await h.json(
+      '/v1/teams',
+      { name: TEAM, shortName: 'COAST', color: '#1e3a8a' },
+      { headers: h.auth(owner.token) },
+    );
+    const { team } = (await created.json()) as { team: { id: string } };
+    const { client } = await connectAgent(h, SAM);
+    const result = await call(client, 'add_matches', {
+      team: TEAM,
+      matches: [
+        // A "Coast" club: the full name beats the short name.
+        { home: TEAM, away: 'Coast', scheduledAt: '2026-12-12T08:00:00-07:00' },
+        // The short name beats a club-mate's loose match.
+        { home: 'coast', away: 'Coastline 14 Red', scheduledAt: '2026-12-12T09:00:00-07:00' },
+      ],
+    });
+    expect(result.isError, text(result)).toBeFalsy();
+    const matches = await schedule(h, owner.token, team.id);
+    expect(matches.map((m) => [m.teams.home.color, m.teams.away.color])).toEqual([
+      ['#1e3a8a', '#f97316'],
+      ['#1e3a8a', '#f97316'],
+    ]);
+  });
+
+  it('ignores accents and apostrophes in names', async () => {
+    const h = harness();
+    const owner = await h.signIn(SAM);
+    for (const name of ["St. Mary's 14", 'Élan 14'])
+      await h.json('/v1/teams', { name, color: '#1e3a8a' }, { headers: h.auth(owner.token) });
+    const { client } = await connectAgent(h, SAM);
+    for (const [team, side] of [
+      ["St. Mary's 14", 'St Marys 14'],
+      ['Élan 14', 'Elan 14'],
+    ] as const) {
+      const result = await call(client, 'add_matches', {
+        team,
+        matches: [{ home: 'Rays', away: side, scheduledAt: '2026-12-12T08:00:00-07:00' }],
+      });
+      expect(result.isError, text(result)).toBeFalsy();
+      const { matches } = await listed(client, { team });
+      expect(matches.map((m) => m.away)).toEqual([side]);
+    }
+  });
+
+  it('skips a re-run that spells the team differently', async () => {
+    const h = harness();
+    const { client } = await connected(h);
+    const at = '2026-12-12T08:00:00-07:00';
+    const first = (
+      await call(client, 'add_matches', {
+        team: TEAM,
+        matches: [{ home: TEAM, away: 'Mesa Storm 14 Red', scheduledAt: at }],
+      })
+    ).structuredContent as Added;
+    const again = await call(client, 'add_matches', {
+      team: TEAM,
+      matches: [{ home: 'Coastline 14 Black (SC)', away: 'Mesa Storm 14 Red', scheduledAt: at }],
+    });
+    expect(again.structuredContent).toEqual({
+      created: [],
+      skipped: [
+        {
+          existingId: first.created[0]!.id,
+          home: 'Coastline 14 Black (SC)',
+          away: 'Mesa Storm 14 Red',
+          scheduledAt: '2026-12-12T15:00:00.000Z',
+          reason: 'duplicate',
+        },
+      ],
+    });
+  });
+
+  it('skips a match at a time the team already plays as time_taken', async () => {
+    const h = harness();
+    const { client } = await connected(h);
+    const first = (
+      await call(client, 'add_matches', {
+        team: TEAM,
+        matches: [
+          { home: TEAM, away: 'Mesa Storm 14 Red', scheduledAt: '2026-12-12T08:00:00-07:00' },
+        ],
+      })
+    ).structuredContent as Added;
+    const again = (
+      await call(client, 'add_matches', {
+        team: TEAM,
+        matches: [
+          // The page moved Mesa's slot to another opponent.
+          { home: TEAM, away: 'Sonoran Elite 14', scheduledAt: '2026-12-12T15:00:00Z' },
+          // Two new matches at one time: the second can't happen.
+          { home: TEAM, away: 'Ironwood 14 Gold', scheduledAt: '2026-12-12T10:00:00-07:00' },
+          { home: 'Tucson Heat 14', away: TEAM, scheduledAt: '2026-12-12T10:00:00-07:00' },
+        ],
+      })
+    ).structuredContent as Added;
+    expect(again.created.map((m) => m.away)).toEqual(['Ironwood 14 Gold']);
+    expect(again.skipped.map((m) => [m.existingId, m.reason])).toEqual([
+      [first.created[0]!.id, 'time_taken'],
+      [again.created[0]!.id, 'time_taken'],
+    ]);
+  });
+
+  it('skips an untimed match whose opponent and event are spelled differently', async () => {
+    const h = harness();
+    const { client } = await connected(h);
+    const first = (
+      await call(client, 'add_matches', {
+        team: TEAM,
+        tournament: 'Pool B',
+        matches: [{ home: TEAM, away: "St. Mary's 14" }],
+      })
+    ).structuredContent as Added;
+    const again = (
+      await call(client, 'add_matches', {
+        team: TEAM,
+        tournament: 'pool-b',
+        matches: [{ home: 'St Marys 14', away: 'Coastline 14 Black, SC' }],
+      })
+    ).structuredContent as Added;
+    expect(again.created).toEqual([]);
+    expect(again.skipped.map((m) => [m.existingId, m.reason])).toEqual([
+      [first.created[0]!.id, 'duplicate'],
+    ]);
+  });
+
   it('skips an untimed match with no event when the same one has no event either', async () => {
     const h = harness();
     const { client } = await connected(h);
@@ -437,7 +565,7 @@ describe('add_matches and list_matches', () => {
       });
       expect(result.isError).toBe(true);
       expect(text(result)).toBe(
-        `No team named or with ID “${other.teamId}” on your account. Call list_teams.`,
+        `No team named or with ID "${other.teamId}" on your account. Call list_teams.`,
       );
     }
     expect(await count('match_index')).toBe(0);
@@ -649,7 +777,7 @@ describe('update_match and remove_match', () => {
         messages.add(text(result).replace(match, '<id>'));
       }
     expect(messages.size).toBe(1);
-    expect([...messages][0]).toContain('No match');
+    expect([...messages]).toEqual(['No match "<id>" on your teams.']);
     expect(await count('match_index')).toBe(1);
   });
 });
@@ -726,6 +854,14 @@ describe('scopes', () => {
         content: [{ type: 'text', text: String(error) }],
       }));
     expect(refused.isError).toBe(true);
+    // With no list_teams to call, an unknown team sends the agent to the user.
+    const unknown = await call(client, 'add_matches', {
+      team: 'Coastline',
+      matches: [{ home: 'Coastline', away: 'Mesa Elite 14' }],
+    });
+    expect(text(unknown)).toBe(
+      'No team named or with ID "Coastline" on your account. Ask the user for the team\'s exact name in Scorebug.',
+    );
   });
 
   it('describes the tools for the agent', async () => {
@@ -734,7 +870,10 @@ describe('scopes', () => {
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
     expect(byName.add_matches!.description).toBe(
-      "Add upcoming matches to a team's schedule. Use it after reading a tournament schedule page: find the matches the user's team plays (match on team name, club name or division), and for each give home and away team names as the page shows them, the start time as ISO 8601 with the venue's UTC offset (look up the venue's time zone; tournament pages show local time), the court, and the order of play when there is no time. Put the event name in `tournament`. Safe to repeat: matches already scheduled with the same teams and time are skipped.",
+      "Add upcoming matches to a team's schedule. Use it after reading a tournament schedule page: find the matches the user's team plays (match on team name, club name or division), and for each give home and away team names as the page shows them, the start time as ISO 8601 with the venue's UTC offset (look up the venue's time zone; tournament pages show local time), the court, and the order of play when there is no time. Put the event name in `tournament`. Safe to repeat: matches already scheduled with the same teams and time are skipped. A match at a time the team already plays is skipped as time_taken; use update_match to change that match instead.",
+    );
+    expect(byName.update_match!.description).toContain(
+      'Use it to move a match to a new time or court, or to give an untimed match its time.',
     );
     expect(byName.add_matches!.annotations).toMatchObject({
       readOnlyHint: false,

@@ -56,10 +56,9 @@ function instructions(scopes: readonly string[]): string {
   const offset = "Times need the venue's UTC offset.";
   const read = scopes.includes('matches:read');
   if (!scopes.includes('matches:write')) return `${about} Call list_teams to find the user's team.`;
-  const steps = read
-    ? "read the page yourself, call list_teams to find the user's team, then add_matches with that team's matches."
-    : "read the page yourself, then call add_matches with the user's team name and that team's matches.";
-  return `${about} To add matches from a tournament link: ${steps} ${offset}`;
+  if (read)
+    return `${about} To add matches from a tournament link: read the page yourself, call list_teams to find the user's team, then add_matches with that team's matches. ${offset} Before adding, call list_matches; use update_match for a match whose time or court changed rather than adding it again.`;
+  return `${about} To add matches from a tournament link: read the page yourself, ask the user for their team's exact name in Scorebug, then call add_matches with it and that team's matches. ${offset} Use update_match for a match whose time or court changed rather than adding it again.`;
 }
 
 // ------------------------------------------------------------------ teams

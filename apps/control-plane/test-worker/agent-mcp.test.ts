@@ -10,7 +10,10 @@ import { harness, invite, ownerWithTeam, type Harness } from './helpers.js';
 
 const SAM = 'sam@example.com';
 const INSTRUCTIONS =
-  "Scorebug keeps a volleyball team's match schedule. To add matches from a tournament link: read the page yourself, call list_teams to find the user's team, then add_matches with that team's matches. Times need the venue's UTC offset.";
+  "Scorebug keeps a volleyball team's match schedule. To add matches from a tournament link: read the page yourself, call list_teams to find the user's team, then add_matches with that team's matches. Times need the venue's UTC offset. Before adding, call list_matches; use update_match for a match whose time or court changed rather than adding it again.";
+const WRITE_ONLY_INSTRUCTIONS =
+  "Scorebug keeps a volleyball team's match schedule. To add matches from a tournament link: read the page yourself, ask the user for their team's exact name in Scorebug, then call add_matches with it and that team's matches. Times need the venue's UTC offset. Use update_match for a match whose time or court changed rather than adding it again.";
+const BOTH = ['matches:read', 'matches:write'];
 
 type Teams = { teams: { id: string; name: string; shortName: string; role: string }[] };
 
@@ -105,8 +108,7 @@ describe('the MCP endpoint', () => {
     const { client } = await connectAgent(h, SAM, { scope: 'matches:write' });
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).not.toContain('list_teams');
-    expect(client.getInstructions()).not.toContain('list_teams');
-    expect(client.getInstructions()).toContain('add_matches');
+    expect(client.getInstructions()).toBe(WRITE_ONLY_INSTRUCTIONS);
   });
 
   it('lists list_teams for a read-only token', async () => {
@@ -199,11 +201,11 @@ describe('resolveTeam', () => {
     const h = harness();
     const { sam, wildcats, riptide } = await samOnTwoTeams(h);
     const dir = new Directory(env.DB);
-    expect(await resolveTeam(dir, sam.personId, wildcats.id)).toMatchObject({
+    expect(await resolveTeam(dir, sam.personId, wildcats.id, BOTH)).toMatchObject({
       ok: true,
       team: { id: wildcats.id, name: 'Wildcats', role: 'owner' },
     });
-    expect(await resolveTeam(dir, sam.personId, '  riptide ')).toMatchObject({
+    expect(await resolveTeam(dir, sam.personId, '  riptide ', BOTH)).toMatchObject({
       ok: true,
       team: { id: riptide.id, role: 'member' },
     });
@@ -214,11 +216,17 @@ describe('resolveTeam', () => {
     const { sam } = await samOnTwoTeams(h);
     const other = await ownerWithTeam(h, 'other@example.com', 'Sharks');
     const dir = new Directory(env.DB);
-    for (const team of [other.teamId, 'Sharks'])
-      expect(await resolveTeam(dir, sam.personId, team)).toEqual({
+    for (const team of [other.teamId, 'Sharks']) {
+      expect(await resolveTeam(dir, sam.personId, team, BOTH)).toEqual({
         ok: false,
-        message: `No team named or with ID “${team}” on your account. Call list_teams.`,
+        message: `No team named or with ID "${team}" on your account. Call list_teams.`,
       });
+      // Without matches:read there is no list_teams to point at.
+      expect(await resolveTeam(dir, sam.personId, team, ['matches:write'])).toEqual({
+        ok: false,
+        message: `No team named or with ID "${team}" on your account. Ask the user for the team's exact name in Scorebug.`,
+      });
+    }
   });
 
   it('asks for an ID when two teams share the name', async () => {
@@ -227,10 +235,10 @@ describe('resolveTeam', () => {
     h.clock.now += 1000;
     const again = await h.json('/v1/teams', { name: 'WILDCATS' }, { headers: h.auth(sam.token) });
     const { team: second } = (await again.json()) as { team: { id: string } };
-    const result = await resolveTeam(new Directory(env.DB), sam.personId, 'wildcats');
+    const result = await resolveTeam(new Directory(env.DB), sam.personId, 'wildcats', BOTH);
     expect(result).toEqual({
       ok: false,
-      message: `More than one of your teams is named “wildcats” (IDs ${wildcats.id}, ${second.id}). Give the team ID.`,
+      message: `More than one of your teams is named "wildcats" (IDs ${wildcats.id}, ${second.id}). Give the team ID.`,
     });
   });
 });

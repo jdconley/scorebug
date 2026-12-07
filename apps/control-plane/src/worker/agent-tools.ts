@@ -91,6 +91,8 @@ export async function resolveTeam(
   dir: Directory,
   personId: string,
   team: string,
+  /** The token's scopes: without matches:read the agent can't call list_teams. */
+  scopes: readonly string[],
 ): Promise<{ ok: true; team: Team & { role: TeamRole } } | { ok: false; message: string }> {
   const wanted = team.trim();
   const teams = await dir.teamsFor(personId);
@@ -101,10 +103,14 @@ export async function resolveTeam(
   if (named.length > 1)
     return {
       ok: false,
-      message: `More than one of your teams is named “${wanted}” (IDs ${named.map((t) => t.id).join(', ')}). Give the team ID.`,
+      message: `More than one of your teams is named "${wanted}" (IDs ${named.map((t) => t.id).join(', ')}). Give the team ID.`,
     };
   return {
     ok: false,
-    message: `No team named or with ID “${wanted}” on your account. Call list_teams.`,
+    message: `No team named or with ID "${wanted}" on your account. ${
+      scopes.includes('matches:read')
+        ? 'Call list_teams.'
+        : "Ask the user for the team's exact name in Scorebug."
+    }`,
   };
 }

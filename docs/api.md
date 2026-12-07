@@ -553,23 +553,28 @@ Deleting the account revokes every agent grant.
 
 ### Tools
 
-| Tool           | Scope           | Input                                                                                                  | Result                                                                        |
-| -------------- | --------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `list_teams`   | `matches:read`  |                                                                                                        | `{ teams: [{ id, name, shortName, role }] }`                                  |
-| `list_matches` | `matches:read`  | `team` (ID or exact name), `include_ended?`                                                            | `{ team, matches: [{ id, status, home, away, scheduledAt, … }] }`             |
-| `add_matches`  | `matches:write` | `team`, `tournament?`, `matches: [{ home, away, scheduledAt?, court?, order?, format? }]` (at most 50) | `{ created: [{ id, … }], skipped: [{ existingId, …, reason: 'duplicate' }] }` |
-| `update_match` | `matches:write` | `match` (ID), `home?`, `away?`, `scheduledAt?`, `court?`, `tournament?`, `format?`                     | the match                                                                     |
-| `remove_match` | `matches:write` | `match` (ID)                                                                                           | `{ removed: id }`                                                             |
+| Tool           | Scope           | Input                                                                                                  | Result                                                                                        |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `list_teams`   | `matches:read`  |                                                                                                        | `{ teams: [{ id, name, shortName, role }] }`                                                  |
+| `list_matches` | `matches:read`  | `team` (ID or exact name), `include_ended?`                                                            | `{ team, matches: [{ id, status, home, away, scheduledAt, … }] }`                             |
+| `add_matches`  | `matches:write` | `team`, `tournament?`, `matches: [{ home, away, scheduledAt?, court?, order?, format? }]` (at most 50) | `{ created: [{ id, … }], skipped: [{ existingId, …, reason: 'duplicate' \| 'time_taken' }] }` |
+| `update_match` | `matches:write` | `match` (ID), `home?`, `away?`, `scheduledAt?`, `court?`, `tournament?`, `format?`                     | the match                                                                                     |
+| `remove_match` | `matches:write` | `match` (ID)                                                                                           | `{ removed: id }`                                                                             |
 
 - `scheduledAt` is ISO 8601 with the venue's UTC offset, for example
   `2026-12-12T08:00:00-07:00`. A time without an offset is refused. Times come back in UTC.
 - `format` is `{ bestOf: 3 | 5, pointsToWin?, decidingPointsToWin? }` over the team's latest
   rules.
-- One side of each match must be the team, named as `list_teams` shows it. That side gets the
-  team's colour and short name, and the other side gets the app's opponent colour.
-- `add_matches` checks the whole call before adding anything. It skips a match when an upcoming
-  or active one has the same two teams (either way round) at the same time, or both are untimed
-  in the same tournament. Repeating a call is safe.
+- One side of each match must be the team. Names compare without case, accents, apostrophes or
+  punctuation. The team's full name beats its short name, which beats a name that contains the
+  full name or is contained in it, word for word. A match where neither side is the team, or
+  both are equally, is refused. The team's side gets the team's colour and short name, and the
+  other side gets the app's opponent colour.
+- `add_matches` checks the whole call before adding anything. A timed match is skipped when the
+  team already has an upcoming or active match at that instant (or an earlier one in the call):
+  `duplicate` against the same opponent, else `time_taken`. An untimed match is skipped as a
+  `duplicate` of an untimed one against the same opponent in the same tournament. Repeating a
+  call is safe.
 - `update_match` and `remove_match` work only on upcoming matches. A match on another team reads
   as not found.
 
