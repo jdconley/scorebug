@@ -15,6 +15,64 @@ final class ArchiveSegmentStoreTests: XCTestCase {
         try ArchiveSegmentStore(directory: directory, profile: ArchiveProfile(), availableBytes: { Int64.max })
     }
 
+    private func makeStore(availableBytes: @escaping @Sendable () -> Int64? = { Int64.max },
+                           mirrorFailureInjection: (@Sendable () throws -> Void)? = nil) throws -> ArchiveSegmentStore {
+        try ArchiveSegmentStore(directory: temporaryRoot().appendingPathComponent("part"), profile: ArchiveProfile(),
+                                availableBytes: availableBytes, mirrorFailureInjection: mirrorFailureInjection)
+    }
+
+    func testMirrorHoldsEveryCommittedPieceInOrder() throws {
+        let store = try makeStore()
+        try store.append(data: Data("init".utf8), kind: .initialization)
+        try store.append(data: Data("one".utf8), kind: .media, startTime: 0, duration: 2)
+        try store.append(data: Data("two".utf8), kind: .media, startTime: 2, duration: 2)
+        let archive = try ArchiveSegmentStore.index(directory: store.directory)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(archive.mirror)), Data("initonetwo".utf8))
+        XCTAssertEqual(ArchiveSegmentStore.mirrorFileName, "recording.mp4")
+    }
+
+    func testMirrorFailureNeverStopsTheArchive() throws {
+        let store = try makeStore(mirrorFailureInjection: { throw ArchiveStoreError.insufficientCapacity })
+        try store.append(data: Data("init".utf8), kind: .initialization)
+        try store.append(data: Data("one".utf8), kind: .media, startTime: 0, duration: 2)
+        XCTAssertEqual(store.segments.count, 2)
+        XCTAssertNil(try ArchiveSegmentStore.index(directory: store.directory).mirror)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.directory.appendingPathComponent("recording.mp4").path))
+    }
+
+    /// The mirror doubles what a recording writes. When space runs low it is dropped (freeing its
+    /// bytes) so the archive, which is what stops on a full disk, keeps recording.
+    func testLowSpaceDropsTheMirrorAndTheArchiveKeepsGoing() throws {
+        let free = LockedInt64(Int64.max)
+        let store = try makeStore(availableBytes: { free.value })
+        try store.append(data: Data("init".utf8), kind: .initialization)
+        try store.append(data: Data("one".utf8), kind: .media, startTime: 0, duration: 2)
+        XCTAssertNotNil(try ArchiveSegmentStore.index(directory: store.directory).mirror)
+        // Enough for the archive's own write past the reserve, not for a second copy too.
+        let piece = Data(repeating: 7, count: 64 * 1024)
+        free.value = 64 * 1024 * 1024 + 1024 * 1024 + Int64(piece.count) + 4096
+        try store.append(data: piece, kind: .media, startTime: 2, duration: 2)
+        XCTAssertEqual(store.segments.count, 3)
+        XCTAssertEqual(store.failureCount, 0)
+        XCTAssertNil(try ArchiveSegmentStore.index(directory: store.directory).mirror)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.directory.appendingPathComponent("recording.mp4").path))
+        free.value = Int64.max
+        try store.append(data: Data("three".utf8), kind: .media, startTime: 4, duration: 2)
+        XCTAssertNil(try ArchiveSegmentStore.index(directory: store.directory).mirror, "a dropped mirror never comes back")
+    }
+
+    func testMirrorOfADifferentSizeIsNotOffered() throws {
+        let store = try makeStore()
+        try store.append(data: Data("init".utf8), kind: .initialization)
+        try store.append(data: Data("one".utf8), kind: .media, startTime: 0, duration: 2)
+        let mirror = store.directory.appendingPathComponent("recording.mp4")
+        try FileHandle(forWritingTo: mirror).truncate(atOffset: 3)
+        XCTAssertNil(try ArchiveSegmentStore.index(directory: store.directory).mirror)
+        try FileManager.default.removeItem(at: mirror)
+        try FileManager.default.createSymbolicLink(at: mirror, withDestinationURL: store.directory.appendingPathComponent("000000.segment/payload.bin"))
+        XCTAssertNil(try ArchiveSegmentStore.index(directory: store.directory).mirror)
+    }
+
     private func residentBytes() throws -> UInt64 {
         var info = mach_task_basic_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
@@ -317,5 +375,15 @@ final class ArchiveSegmentStoreTests: XCTestCase {
                                                             metadata: metadata, manifest: manifest)
         XCTAssertEqual(pending, 3_000_000 + Int64(metadata.count) + Int64(manifest.count) + 1024 * 1024)
         XCTAssertGreaterThan(pending, 3_000_000 + 2 * 1024 * 1024)
+    }
+}
+
+private final class LockedInt64: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int64
+    init(_ value: Int64) { stored = value }
+    var value: Int64 {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }

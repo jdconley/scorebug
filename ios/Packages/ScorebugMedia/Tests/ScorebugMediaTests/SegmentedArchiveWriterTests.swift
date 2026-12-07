@@ -384,6 +384,19 @@ import XCTest
         XCTAssertEqual(archive.duration, 4, accuracy: 0.1)
     }
 
+    /// The recorder's mirror is byte-for-byte the recording that assembling the pieces would make,
+    /// so it can go to Photos as is.
+    func testMirrorIsTheAssembledRecording() async throws {
+        let archive = try await finishedRecording(seconds: 4)
+        let mirror = try XCTUnwrap(try ArchiveSegmentStore.index(directory: archive.directory).mirror)
+        let assembled = archive.directory.deletingLastPathComponent().appendingPathComponent("assembled-\(UUID().uuidString).mp4")
+        try archive.assemble(to: assembled)
+        XCTAssertEqual(try Data(contentsOf: mirror), try Data(contentsOf: assembled))
+        let asset = AVURLAsset(url: mirror)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 4, accuracy: 0.2)
+    }
+
     /// Plays from the fragments with no export: the whole length is known, and a seek lands on the
     /// right frame.
     func testPlaybackReadsTheFragmentsDirectly() async throws {
@@ -403,7 +416,8 @@ import XCTest
         while player.currentTime().seconds < 4.3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertGreaterThanOrEqual(player.currentTime().seconds, 4.3, "playback must advance")
         player.pause()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: archive.directory.path).filter { $0.hasSuffix(".mp4") }, [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: archive.directory.path).filter { $0.hasSuffix(".mp4") }, [ArchiveSegmentStore.mirrorFileName],
+                       "playback adds no file beside the recorder's own mirror")
     }
 
     func testExportReadsBackEverySampleWithoutDecoding() async throws {

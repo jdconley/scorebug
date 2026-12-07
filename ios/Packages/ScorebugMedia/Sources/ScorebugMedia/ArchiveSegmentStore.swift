@@ -35,13 +35,21 @@ private struct ArchiveHeader: Codable {
 
 /// A new, exclusive recording part. A committed segment directory is authoritative;
 /// manifest.json is only a cache, so a crash while replacing it cannot hide media.
+///
+/// Every committed piece is also appended to `recording.mp4` (the mirror), a playable fragmented
+/// MP4 that can be moved into Photos the moment recording stops. The mirror is best effort: any
+/// trouble writing it (including low space) deletes it for the rest of the part, and the
+/// segments remain the source to assemble from.
 public final class ArchiveSegmentStore: @unchecked Sendable {
     public let directory: URL
     public let profile: ArchiveProfile
     public static let maximumSegmentBytes = 64 * 1024 * 1024
+    public static let mirrorFileName = "recording.mp4"
     private let reserveBytes: Int64
     private let availableBytes: @Sendable () -> Int64?
     private let failureInjection: (@Sendable (ArchiveStoreFailurePoint) throws -> Void)?
+    private let mirrorFailureInjection: (@Sendable () throws -> Void)?
+    private var mirrorBroken = false
     private let lock = NSLock()
     private var committed: [ArchiveSegment] = []
     private var stopped = false
@@ -52,7 +60,8 @@ public final class ArchiveSegmentStore: @unchecked Sendable {
 
     public init(directory: URL, profile: ArchiveProfile, reserveBytes: Int64 = 64 * 1024 * 1024,
                 availableBytes: (@Sendable () -> Int64?)? = nil,
-                failureInjection: (@Sendable (ArchiveStoreFailurePoint) throws -> Void)? = nil) throws {
+                failureInjection: (@Sendable (ArchiveStoreFailurePoint) throws -> Void)? = nil,
+                mirrorFailureInjection: (@Sendable () throws -> Void)? = nil) throws {
         try profile.validate()
         guard reserveBytes >= 0 else { throw ArchiveStoreError.invalidProfile }
         self.directory = directory
@@ -63,6 +72,7 @@ public final class ArchiveSegmentStore: @unchecked Sendable {
             return (attributes?[.systemFreeSize] as? NSNumber)?.int64Value
         }
         self.failureInjection = failureInjection
+        self.mirrorFailureInjection = mirrorFailureInjection
         try Disk.requireDirectory(directory.deletingLastPathComponent())
         try Disk.makeDirectory(directory)
         // Keep a failed new part for diagnosis. Never reuse or erase its directory.
@@ -109,6 +119,7 @@ public final class ArchiveSegmentStore: @unchecked Sendable {
                 try failureInjection?(.afterRename)
                 try failureInjection?(.beforeManifest)
                 try replaceManifest(with: manifest)
+                appendMirror(data, keepingFree: reserveBytes + pendingBytes)
                 return segment
             } catch {
                 stopped = true
@@ -117,6 +128,29 @@ public final class ArchiveSegmentStore: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: staging)
                 throw error
             }
+        }
+    }
+
+    /// Never throws: the mirror is a convenience and the archive above is already committed.
+    /// It is dropped when writing it would leave less than `keepingFree` bytes, roughly what the
+    /// archive needs for its next piece, so the copy never runs the recording out of space.
+    private func appendMirror(_ data: Data, keepingFree: Int64) {
+        guard !mirrorBroken else { return }
+        let mirror = directory.appendingPathComponent(Self.mirrorFileName)
+        do {
+            try mirrorFailureInjection?()
+            guard let free = availableBytes(), free >= keepingFree, free - keepingFree >= Int64(data.count) else {
+                throw ArchiveStoreError.insufficientCapacity
+            }
+            let descriptor = open(mirror.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+            guard descriptor >= 0 else { throw Disk.posix("open mirror") }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+        } catch {
+            mirrorBroken = true
+            unlink(mirror.path)
         }
     }
 
@@ -164,7 +198,18 @@ public final class ArchiveSegmentStore: @unchecked Sendable {
         guard bundles.enumerated().allSatisfy({ $1.lastPathComponent == Disk.bundleName($0) }) else {
             throw ArchiveStoreError.corruptArchive("Noncontiguous segments")
         }
-        return RecoveredArchive(directory: directory, profile: profile, segments: segments)
+        return RecoveredArchive(directory: directory, profile: profile, segments: segments,
+                                mirror: mirror(directory, byteCount: segments.reduce(0) { $0 + Int64($1.byteCount) }))
+    }
+
+    /// The mirror, only when it is a regular file holding exactly the committed bytes. A shorter
+    /// one (a crash mid-write, a piece committed without its mirror write) is not offered.
+    private static func mirror(_ directory: URL, byteCount: Int64) -> URL? {
+        let url = directory.appendingPathComponent(mirrorFileName)
+        var info = stat()
+        guard byteCount > 0, lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              Int64(info.st_size) == byteCount else { return nil }
+        return url
     }
 
     /// Six hours of two-second segments is about 3 MB.
@@ -207,6 +252,16 @@ public struct RecoveredArchive: Sendable {
     public let directory: URL
     public let profile: ArchiveProfile
     public let segments: [ArchiveSegment]
+    /// `recording.mp4` when it holds every committed byte, so it can be used as the finished
+    /// video without assembling. Only `index` reports it.
+    public let mirror: URL?
+
+    public init(directory: URL, profile: ArchiveProfile, segments: [ArchiveSegment], mirror: URL? = nil) {
+        self.directory = directory
+        self.profile = profile
+        self.segments = segments
+        self.mirror = mirror
+    }
 
     /// Seconds of media, from the earliest fragment's start to the latest one's end.
     public var duration: Double {
