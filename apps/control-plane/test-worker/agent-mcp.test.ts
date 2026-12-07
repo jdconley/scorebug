@@ -83,7 +83,7 @@ describe('the MCP endpoint', () => {
       method: 'DELETE',
       headers: h.auth(coach.token),
     });
-    expect(removed.status).toBeLessThan(300);
+    expect(removed.status).toBe(204);
     const { teams } = (await listTeams(client)).structuredContent as Teams;
     expect(teams.map((team) => team.name)).toEqual(['Wildcats']);
   });
@@ -98,21 +98,33 @@ describe('the MCP endpoint', () => {
     expect(teams).toHaveLength(2);
   });
 
+  it('gives a write-only token no read tools and no list_teams in the instructions', async () => {
+    const h = harness();
+    await samOnTwoTeams(h);
+    const { client } = await connectAgent(h, SAM, { scope: 'matches:write' });
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).not.toContain('list_teams');
+    expect(client.getInstructions()).not.toContain('list_teams');
+    expect(client.getInstructions()).toContain('add_matches');
+  });
+
   it('lists list_teams for a read-only token', async () => {
     const h = harness();
     await samOnTwoTeams(h);
     const { client } = await connectAgent(h, SAM, { scope: 'matches:read' });
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toContain('list_teams');
+    expect(client.getInstructions()).not.toContain('add_matches');
     expect((await listTeams(client)).isError).toBeFalsy();
   });
 
   it('answers with a plain error once the account is gone', async () => {
     const h = harness();
-    const { sam } = await samOnTwoTeams(h);
+    const { sam, wildcats } = await samOnTwoTeams(h);
     const { client } = await connectAgent(h, SAM);
-    const deleted = await h.call('/v1/me', { method: 'DELETE', headers: h.auth(sam.token) });
-    expect(deleted.status).toBe(204);
+    // Straight from D1, so the grant outlives the person (account deletion revokes it).
+    const dir = new Directory(env.DB);
+    await dir.deletePerson((await dir.person(sam.personId))!, [wildcats.id]);
     const result = await listTeams(client);
     expect(result.isError).toBe(true);
     expect(result.content).toEqual([
@@ -149,8 +161,8 @@ describe('a tool that fails', () => {
     dir.teamsFor = async () => {
       throw new Error('D1_ERROR: no such table: memberships');
     };
-    const person = { id: 'person-1', email: null, name: null, picture: null };
-    const server = createAgentServer({ env, dir, scopes: ['matches:read'], person });
+    const { personId } = await harness().signIn(SAM);
+    const server = createAgentServer({ env, dir, scopes: ['matches:read'], personId });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const client = new Client({ name: 'test', version: '1.0.0' });
@@ -160,6 +172,24 @@ describe('a tool that fails', () => {
       isError: true,
       content: [{ type: 'text', text: 'Scorebug could not do that just now. Try again.' }],
     });
+  });
+});
+
+describe('the person lookup', () => {
+  it('happens once per tool call, not for ping or tools/list', async () => {
+    const { personId } = await harness().signIn(SAM);
+    const dir = new Directory(env.DB);
+    const person = vi.spyOn(dir, 'person');
+    const server = createAgentServer({ env, dir, scopes: ['matches:read'], personId });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    await client.connect(clientSide);
+    await client.ping();
+    await client.listTools();
+    expect(person).not.toHaveBeenCalled();
+    await client.callTool({ name: 'list_teams', arguments: {} });
+    expect(person).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -12,7 +12,8 @@ import { limited } from './http.js';
 // metadata documents, as MCP clients expect) and the one resource it protects, /mcp.
 // Tokens, grants and clients live in OAUTH_KV.
 
-/** What an agent may ask for. Both are needed for any /mcp access. */
+/** What an agent may ask for. Separate grants: matches:read gives the read tools, matches:write
+ * the write tools; /mcp advertises both but the MCP server decides per tool. */
 export const AGENT_SCOPES = ['matches:read', 'matches:write'] as const;
 
 /** What a grant carries to /mcp: the person who approved the agent. */

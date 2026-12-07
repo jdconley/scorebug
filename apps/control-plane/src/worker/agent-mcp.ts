@@ -14,19 +14,17 @@ import type { Env } from './env.js';
 // The MCP server behind /mcp: a fresh one per request (both the 2026 and 2025 protocol eras,
 // stateless), with the tools the token's scopes allow, acting as the person who approved it.
 
-const INSTRUCTIONS =
-  "Scorebug keeps a volleyball team's match schedule. To add matches from a tournament link: read the page yourself, call list_teams to find the user's team, then add_matches with that team's matches. Times need the venue's UTC offset.";
 const ACCOUNT_GONE = 'This Scorebug account no longer exists. Reconnect Scorebug.';
 const TOOL_FAILED = 'Scorebug could not do that just now. Try again.';
 
 type AgentScope = (typeof AGENT_SCOPES)[number];
 
-/** What a request's tools act with. `person` is null once the account is deleted. */
+/** What a request's tools act with: the person who approved the agent, and what they granted. */
 export type AgentContext = {
   env: Env;
   dir: Directory;
   scopes: readonly string[];
-  person: Person | null;
+  personId: string;
 };
 
 /** Adds a group of tools to a request's server. */
@@ -40,11 +38,13 @@ export function agentMcp(deps: { now: () => number }): McpFetch {
   return (request, env, ctx) => {
     const dir = new Directory(env.DB, deps.now);
     const handler = createMcpHandler(
-      async ({ authInfo }) => {
-        const personId = authInfo?.extra?.personId;
-        const person = typeof personId === 'string' ? await dir.person(personId) : null;
-        return createAgentServer({ env, dir, scopes: authInfo?.scopes ?? [], person });
-      },
+      ({ authInfo }) =>
+        createAgentServer({
+          env,
+          dir,
+          scopes: authInfo?.scopes ?? [],
+          personId: String(authInfo?.extra?.personId),
+        }),
       {
         legacy: 'stateless',
         responseMode: 'json',
@@ -66,10 +66,22 @@ export function agentMcp(deps: { now: () => number }): McpFetch {
 export function createAgentServer(ctx: AgentContext): McpServer {
   const server = new McpServer(
     { name: 'scorebug', title: 'Scorebug', version: '1.0.0' },
-    { instructions: INSTRUCTIONS },
+    { instructions: instructions(ctx.scopes) },
   );
   for (const register of REGISTRARS) register(server, ctx);
   return server;
+}
+
+/** How to use the tools this token has. */
+function instructions(scopes: readonly string[]): string {
+  const about = "Scorebug keeps a volleyball team's match schedule.";
+  const offset = "Times need the venue's UTC offset.";
+  const read = scopes.includes('matches:read');
+  if (!scopes.includes('matches:write')) return `${about} Call list_teams to find the user's team.`;
+  const steps = read
+    ? "read the page yourself, call list_teams to find the user's team, then add_matches with that team's matches."
+    : "read the page yourself, then call add_matches with the user's team name and that team's matches.";
+  return `${about} To add matches from a tournament link: ${steps} ${offset}`;
 }
 
 // ------------------------------------------------------------------ tools
@@ -87,17 +99,14 @@ export const toolError = (message: string): CallToolResult => ({
   content: [{ type: 'text', text: message }],
 });
 
-/** Whether the token allows `scope`. Changing matches implies seeing them. */
-const allows = (granted: readonly string[], scope: AgentScope) =>
-  granted.includes(scope) || (scope === 'matches:read' && granted.includes('matches:write'));
-
 type ToolArgs<In> = In extends StandardSchemaWithJSON
   ? StandardSchemaWithJSON.InferOutput<In>
   : Record<string, never>;
 
 /**
- * Registers a tool if the token allows its scope. `run` gets the validated arguments and the
- * person; when the account is gone, or `run` throws, the agent gets a plain error instead.
+ * Registers a tool if the token carries its scope (read and write are separate grants). `run`
+ * gets the validated arguments and the person, looked up per call; when the account is gone, or
+ * anything throws, the agent gets a plain error instead.
  */
 export function agentTool<
   Out extends StandardSchemaWithJSON,
@@ -116,13 +125,14 @@ export function agentTool<
   },
   run: (args: ToolArgs<In>, person: Person) => Promise<CallToolResult>,
 ): void {
-  if (!allows(ctx.scopes, tool.scope)) return;
+  if (!ctx.scopes.includes(tool.scope)) return;
   const { name, scope: _scope, ...config } = tool;
   // The SDK passes (args, extra) to a tool with an input schema and (extra) to one without.
   const callback = async (...params: unknown[]): Promise<CallToolResult> => {
-    if (!ctx.person) return toolError(ACCOUNT_GONE);
     try {
-      return await run((tool.inputSchema ? params[0] : {}) as ToolArgs<In>, ctx.person);
+      const person = await ctx.dir.person(ctx.personId);
+      if (!person) return toolError(ACCOUNT_GONE);
+      return await run((tool.inputSchema ? params[0] : {}) as ToolArgs<In>, person);
     } catch (error) {
       console.error('agent_tool_failed', name, String(error));
       return toolError(TOOL_FAILED);
@@ -165,7 +175,8 @@ export function registerTeamTools(server: McpServer, ctx: AgentContext): void {
   );
 }
 
-/** The person's team that `team` names: its ID, or its exact name ignoring case and spaces. */
+/** The person's team that `team` names: its ID, or its exact name ignoring case and surrounding
+ * spaces. */
 export async function resolveTeam(
   dir: Directory,
   personId: string,
