@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { createExecutionContext, env } from 'cloudflare:test';
 import { appleAttestation, type DeviceAttestation } from '../src/worker/app-attest.js';
 import { appleSignIn } from '../src/worker/apple.js';
 import { createWorkerApp } from '../src/worker/app.js';
@@ -59,6 +59,7 @@ export function harness() {
     return app.fetch(
       new Request(new URL(path, ORIGIN), { ...init, headers, redirect: 'manual' }),
       env,
+      createExecutionContext(),
     );
   };
   const json = (path: string, body: unknown, init: RequestInit = {}) =>

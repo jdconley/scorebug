@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { adminCallback, adminRoutes } from './admin-page.js';
+import { agentOAuthRoutes, type McpFetch } from './agent-oauth.js';
 import { appleAttestation, type DeviceAttestation } from './app-attest.js';
 import { appleSignIn, type AppleSignIn } from './apple.js';
 import { authRoutes, callbackUrl, meRoutes } from './auth-routes.js';
@@ -46,6 +47,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
     }
     await next();
   });
+  app.route('/', agentOAuthRoutes(mcpPlaceholder));
   app.route(
     '/v1/auth',
     authRoutes(
@@ -73,3 +75,6 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   });
   return app;
 }
+
+/** Answers any authenticated /mcp request until the MCP server lands. */
+const mcpPlaceholder: McpFetch = async () => Response.json({ ok: true });

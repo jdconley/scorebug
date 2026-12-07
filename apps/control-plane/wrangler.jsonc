@@ -9,7 +9,10 @@
   "name": "scorebug",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-01",
-  "compatibility_flags": ["nodejs_compat"],
+  // global_fetch_strictly_public: the agent API's OAuth server fetches client metadata documents
+  // (CIMD) from URLs that clients choose. The flag sends every fetch() over the public internet,
+  // never straight to an origin in this zone (SSRF protection); without it CIMD stays off.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Fonts and icons for the public pages. Requests that match a file are served without running
   // the Worker; everything else falls through to it.
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/media/*.mp4"] },
@@ -32,6 +35,8 @@
     "SCORE_DELAY_MS": "3000",
     // 720p30 is the fallback if 1080p30 ever runs out of CPU.
     "VIDEO_PROFILE": "1080p30",
+    // The Sign in with Apple Services ID for scorebug.live's web sign-in. Empty hides Apple there.
+    "APPLE_WEB_SERVICES_ID": "",
   },
   "d1_databases": [
     {
@@ -41,6 +46,9 @@
       "migrations_dir": "migrations",
     },
   ],
+  // The agent API's OAuth server (/oauth/*, /mcp): registered clients, grants and tokens.
+  // Tokens are stored only by hash; props are encrypted with a key the token wraps.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "f562033395924afd935ba14bf73b3c45" }],
   "durable_objects": {
     "bindings": [{ "name": "TEAM", "class_name": "TeamObject" }],
   },
@@ -62,7 +70,7 @@
   // Local `wrangler dev` and the Worker tests run without Docker. Set this to true to run
   // the team stream container locally.
   "dev": { "enable_containers": false },
-  // Daily sweep: orphaned Stream inputs and containers.
+  // Daily sweep: orphaned Stream inputs and containers, and expired agent OAuth grants and tokens.
   "triggers": { "crons": ["17 10 * * *"] },
   "ratelimits": [
     // /v1/auth/*: 20 requests a minute per client IP.
