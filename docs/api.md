@@ -103,7 +103,16 @@ nothing for an account that is not an admin, and lists every team.
 {
     "person": { "id": "…", "email": "…", "name": "…", "picture": "…" },
     "identities": [{ "provider": "google", "email": "…" }],
-    "teams": [{ "id": "…", "name": "…", "shortName": "…", "color": "#2563EB", "role": "owner" }],
+    "teams": [
+        {
+            "id": "…",
+            "name": "…",
+            "shortName": "…",
+            "color": "#2563EB",
+            "slug": "eagles-k3f9x",
+            "role": "owner"
+        }
+    ],
     "serverTime": "…"
 }
 ```
@@ -131,17 +140,20 @@ nothing for an account that is not an admin, and lists every team.
 All team routes need a session token. Non-members get `404 team_not_found`;
 members calling an owner route get `403 owner_required`.
 
-| Method | Path                                  | Who            | Body                                | Response                                        |
-| ------ | ------------------------------------- | -------------- | ----------------------------------- | ----------------------------------------------- |
-| POST   | `/v1/teams`                           | anyone         | `{ name, shortName?, color? }`      | `201 { team, role: "owner" }`                   |
-| GET    | `/v1/teams/:teamId`                   | member         |                                     | `{ team, role, members, youtube, invites? }`    |
-| PATCH  | `/v1/teams/:teamId`                   | owner          | any of `name`, `shortName`, `color` | `{ team }`                                      |
-| PUT    | `/v1/teams/:teamId/youtube`           | owner          | `{ connectionId: uuid \| null }`    | `{ youtube }`; `404 connection_not_found`       |
-| DELETE | `/v1/teams/:teamId/members/:personId` | self, or owner |                                     | `204`; `404 member_not_found`; `409 last_owner` |
+| Method | Path                                  | Who            | Body                                        | Response                                        |
+| ------ | ------------------------------------- | -------------- | ------------------------------------------- | ----------------------------------------------- |
+| POST   | `/v1/teams`                           | anyone         | `{ name, shortName?, color? }`              | `201 { team, role: "owner" }`                   |
+| GET    | `/v1/teams/:teamId`                   | member         |                                             | `{ team, role, members, youtube, invites? }`    |
+| PATCH  | `/v1/teams/:teamId`                   | owner          | any of `name`, `shortName`, `color`, `slug` | `{ team }`; `409 slug_taken`                    |
+| PUT    | `/v1/teams/:teamId/youtube`           | owner          | `{ connectionId: uuid \| null }`            | `{ youtube }`; `404 connection_not_found`       |
+| DELETE | `/v1/teams/:teamId/members/:personId` | self, or owner |                                             | `204`; `404 member_not_found`; `409 last_owner` |
 
-- `team` is `{ id, name, shortName, color, createdAt }`. `name` is 1–80 characters,
+- `team` is `{ id, name, shortName, color, slug, createdAt }`. `name` is 1–80 characters,
   `shortName` (the scorebug label) at most 8 characters and defaults from the name,
-  `color` is `#RRGGBB` and defaults to `#2563EB`.
+  `color` is `#RRGGBB` and defaults to `#2563EB`. `slug` is 3–40 lowercase ASCII letters and
+  digits in hyphen-separated words, never a reserved site path; new teams get `<name>-<5 chars>`.
+  When an owner changes `slug`, the old slug 301-redirects to the new one until another team
+  takes it or the team is deleted.
 - `members` is `[{ personId, name, email, role }]`. `invites` is included for owners
   only.
 - `youtube` is the team's channel or `null`:
@@ -442,7 +454,8 @@ matches"; a member gets `403 owner_required`.
         "watchUrl": "https://youtube.com/watch?v=…",
         "channelTitle": "…",
         "channelThumbnail": null
-    }
+    },
+    "posterUrl": "https://customer-….cloudflarestream.com/…/thumbnails/thumbnail.jpg?height=360"
 }
 ```
 
@@ -460,16 +473,21 @@ matches"; a member gets `403 owner_required`.
   backlog is 1.5 s or more, or it is dropping video; `fair` at 540p or a 0.5 s backlog.
 - `youtube` is the stream's broadcast, or `null` without one. The link does not change for
   the life of the stream.
+- `posterUrl` is the `view` input's live thumbnail URL while the stream is live, else `null`.
+  Temporary recordings on the `view` input are deleted automatically shortly after the stream ends
+  (with the daily sweep as a backstop).
 
 ## Camera phone
 
 One phone at a time is the team's camera: the latest to claim it. Any member's phone can claim it
 (the take-over). These routes need a session token and both answer `CameraState`.
 
-| Method | Path                                 | Body                          |
-| ------ | ------------------------------------ | ----------------------------- |
-| POST   | `/v1/teams/:teamId/camera`           | `{ deviceId, deviceName }`    |
-| POST   | `/v1/teams/:teamId/camera/heartbeat` | `{ deviceId, epoch, stats? }` |
+| Method | Path                                 | Body / Query                               |
+| ------ | ------------------------------------ | ------------------------------------------ |
+| POST   | `/v1/teams/:teamId/camera`           | `{ deviceId, deviceName }`                 |
+| POST   | `/v1/teams/:teamId/camera/heartbeat` | `{ deviceId, epoch, stats? }`              |
+| PUT    | `/v1/teams/:teamId/camera/frame`     | `?deviceId=…&epoch=…`, raw JPEG (`≤60 KB`) |
+| GET    | `/v1/teams/:teamId/camera/frame`     | `?fps=1\|2`, optional `If-None-Match`      |
 
 - **Claim.** Makes this phone the camera with the next `epoch` and forgets the old camera's stats.
   `deviceName` is 1–60 characters. The old camera hears `role: "moved"` on its next heartbeat.
@@ -495,6 +513,15 @@ One phone at a time is the team's camera: the latest to claim it. Any member's p
     `critical`. Packet counts are cumulative for one `publishingAttemptId`. A heartbeat from a
     phone that is not the current camera changes nothing.
 
+- **Preview frames.** Held in memory only (one frame per team, never persisted, expires after
+  10 s). A team member polls `GET .../camera/frame?fps=1|2`, which opens a 10 s demand window at
+  the highest requested rate and answers `200 image/jpeg` with `ETag` and `X-Frame-Age-Ms`, `304`
+  when `If-None-Match` matches, or `204` when there is no fresh frame. Only while demand is active
+  does `CameraState.preview` become `{ fps: 1 | 2 }`, telling the camera phone to upload JPEGs via
+  `PUT .../camera/frame?deviceId=…&epoch=…` (raw bytes, at most 60 000 bytes, JPEG magic `FF D8`).
+  `PUT` answers `200 { preview }`, `409 not_camera` if another phone took over, or
+  `400 invalid_frame`.
+
 `CameraState`:
 
 ```json
@@ -507,6 +534,7 @@ One phone at a time is the team's camera: the latest to claim it. Any member's p
     "next": { "matchId": "…", "title": "Eagles vs Bears", "scheduledAt": null },
     "teamName": "Eagles",
     "stream": {},
+    "preview": { "fps": 2 },
     "serverTime": "…"
 }
 ```
@@ -517,6 +545,26 @@ One phone at a time is the team's camera: the latest to claim it. Any member's p
   phone publishes whenever it has one. It asks for 2 s of SRT latency.
 - `onAir` and `next` are what the phone names its recordings and live screen after.
 - `stream` is the [team stream](#team-stream).
+- `preview` is `{ fps: 1 | 2 }` while a scorer phone or Apple Watch is looking, else `null`.
+
+## Team watch page
+
+Every team has a permanent, unlisted watch page at `https://scorebug.live/<slug>`. These routes
+require no auth and always return `Cache-Control: no-store` and `X-Robots-Tag: noindex, nofollow`.
+
+| Method | Path            | Response                                                           |
+| ------ | --------------- | ------------------------------------------------------------------ |
+| GET    | `/:slug`        | Server-rendered watch page (`frame-ancestors 'none'`)              |
+| GET    | `/:slug/now`    | JSON polled by the page (`{ live, player, status, stage, below }`) |
+| GET    | `/:slug/player` | Bare player stage HTML (embedded in the iOS app's web view)        |
+
+- Mixed-case slugs and previous slugs from a rename 301-redirect to the team's current lowercase
+  slug (old-slug redirects carry `Cache-Control: no-store`). Unknown slugs return `404` (`noindex`).
+- `/:slug/now` returns `{ live, player, status, stage, below }`, where `player` is
+  `{ youtube, hls, poster }` while live (else `null`), `stage` is the off-air HTML when not live,
+  and `below` is the updated schedule/results HTML. The page swaps between the player and off-air
+  card in place without reloading, preferring YouTube when connected and falling back to Stream HLS
+  (native on Safari, `hls.js` elsewhere).
 
 ## Agent API (MCP)
 
@@ -577,6 +625,26 @@ Deleting the account revokes every agent grant.
   call is safe.
 - `update_match` and `remove_match` work only on upcoming matches. A match on another team reads
   as not found.
+
+## Watch frames
+
+The phone relays the team camera's preview to the Apple Watch over WatchConnectivity. This is the
+phone-to-Watch link, not an HTTP route. Part of `WatchRemote` in ScorebugCore.
+
+- The Watch sends the intent `WatchRemote.Intent.watchCamera` (`{"type": "watchCamera"}`) at least
+  every 5 s while it shows a frame. The phone replies to each `watchCamera` intent with the normal
+  state envelope, and sends frames as separate WatchConnectivity messages with no reply and no
+  `type` field.
+- Frame messages have the shape `["frame": Data, "frameAt": Double]`, sent at up to ~1 fps (only
+  new frames are sent) for 10 s after the latest request, then the phone stops polling. `frame` is
+  a JPEG of at most 60 000 bytes (about 480×270); `frameAt` is when it was captured, in seconds
+  since 1970.
+- Decode them with `WatchRemote.decodeFrame(_:)`, which gives `(jpeg, capturedAt)`, or nil for a
+  malformed or oversized frame. The phone builds them with `WatchRemote.frameMessage(jpeg:capturedAt:)`.
+- Frames only go out while the Watch is reachable and the phone has a team open. A match joined with a
+  code has no camera access, so it sends none.
+- When the camera goes stale or turns off, frames simply stop arriving with no "gone" signal — the
+  Watch keeps its last frame and lets its age tick up.
 
 ## Worker endpoints
 

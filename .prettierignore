@@ -7,3 +7,4 @@ ios
 vendor/HaishinKit
 packages/protocol/fixtures/*.json
 .superpowers
+apps/control-plane/public/vendor/

@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
 import { mediaAdapters } from '../src/worker/media-adapters.js';
 import { teamInputName } from '../src/worker/stream.js';
@@ -28,6 +28,7 @@ beforeEach(() => {
 });
 
 const HOUR = 60 * 60 * 1000;
+const WORKER_AUTH = 'Bearer outbound-intercept-only-not-a-secret';
 const team = (teamId: string) => env.TEAM.getByName(teamId);
 const body = async (response: Response) => (await response.json()) as Json;
 
@@ -352,7 +353,7 @@ it('the alarm restarts a crashed container while live', async () => {
   expect(fakes.container.starts).toHaveLength(2);
   // Off: the alarm leaves the container alone and stops rescheduling.
   await endStream(owner);
-  await runDurableObjectAlarm(team(owner.teamId));
+  await fireCleanup(owner.teamId);
   expect(await runDurableObjectAlarm(team(owner.teamId))).toBe(false);
   expect(fakes.container.starts).toHaveLength(2);
 });
@@ -490,4 +491,192 @@ it('the daily sweep keeps the team’s inputs and deletes leftovers', async () =
   expect(inputNamed(owner.teamId, 'camera')).toBeDefined();
   expect(inputNamed(owner.teamId, 'view')).toBeDefined();
   expect(fakes.container.running).toBe(true);
+});
+
+// ------------------------------------------------------------- viewing and recordings
+
+it('the view input records and the camera input does not', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  expect(fakes.stream.created).toEqual([
+    { name: teamInputName(owner.teamId, 'camera'), record: false },
+    { name: teamInputName(owner.teamId, 'view'), record: true },
+  ]);
+  expect(fakes.stream.recordingSets).toEqual([]);
+});
+
+it('a view input that does not record is switched on at the next start', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  const camera = inputNamed(owner.teamId, 'camera')!;
+  fakes.stream.inputs.get(view)!.recording = false;
+  await startStream(owner);
+  expect(fakes.stream.recordingSets).toEqual([{ uid: view, record: true }]);
+  expect(fakes.stream.inputs.get(view)!.recording).toBe(true);
+  expect(fakes.stream.inputs.get(camera)!.recording).toBe(false);
+});
+
+/** The stored recordings cleanup: when it is due and how many tries it has had. */
+async function cleanup(teamId: string, change?: (due: Json) => void): Promise<Json | null> {
+  return runInDurableObject(team(teamId), async (_instance: TeamObject, state) => {
+    const row = state.storage.sql
+      .exec<{ data: string }>('SELECT data FROM team_stream WHERE id=1')
+      .one();
+    const data = JSON.parse(row.data) as Json;
+    if (change && data.recordings) {
+      change(data.recordings);
+      state.storage.sql.exec('UPDATE team_stream SET data=? WHERE id=1', JSON.stringify(data));
+    }
+    return data.recordings ?? null;
+  });
+}
+const fireCleanup = async (teamId: string) => {
+  await cleanup(teamId, (due) => (due.dueAt = 0));
+  return runDurableObjectAlarm(team(teamId));
+};
+
+it('ending schedules the recordings cleanup two minutes out instead of deleting at once', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['v1']);
+  const before = Date.now();
+  await endStream(owner);
+  expect(fakes.stream.calls).not.toContain('deleteRecordings');
+  const due = await cleanup(owner.teamId);
+  expect(due).toMatchObject({ attempts: 0 });
+  expect(due!.dueAt).toBeGreaterThanOrEqual(before + 2 * 60 * 1000);
+  expect(due!.dueAt).toBeLessThan(Date.now() + 2 * 60 * 1000 + 1000);
+});
+
+it('the alarm deletes the recordings once the stream has stopped, then stops', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['v1', 'v2']);
+  await endStream(owner);
+  expect(fakes.stream.deletedRecordings).toEqual([]);
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(fakes.stream.deletedRecordings).toEqual(['v1', 'v2']);
+  expect(fakes.stream.containerRunningAtDelete).toEqual([false]);
+  expect(await cleanup(owner.teamId)).toBeNull();
+  expect(await runDurableObjectAlarm(team(owner.teamId))).toBe(false);
+});
+
+it('recordings still in progress reschedule the cleanup, three tries in all', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  fakes.stream.pendingRecordings = 1;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // Each retry is its own alarm.
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(await cleanup(owner.teamId)).toMatchObject({ attempts: 1 });
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(await cleanup(owner.teamId)).toMatchObject({ attempts: 2 });
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(await cleanup(owner.teamId)).toBeNull();
+  expect(fakes.stream.calls.filter((call) => call === 'deleteRecordings')).toHaveLength(3);
+  expect(errors.mock.calls.some(([first]) => first === 'recordings_pending')).toBe(true);
+  errors.mockRestore();
+});
+
+it('an alarm before the cleanup is due re-arms it', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['v1']);
+  await endStream(owner);
+  // Too early: nothing is deleted, but the cleanup is still scheduled.
+  expect(await runDurableObjectAlarm(team(owner.teamId))).toBe(true);
+  expect(fakes.stream.deletedRecordings).toEqual([]);
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(fakes.stream.deletedRecordings).toEqual(['v1']);
+});
+
+it('a failing recordings cleanup is logged and the alarm still completes', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  fakes.stream.failDeleteRecordings = true;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await expect(fireCleanup(owner.teamId)).resolves.toBe(true);
+  expect(errors.mock.calls.some(([first]) => first === 'recordings_cleanup_failed')).toBe(true);
+  expect(await cleanup(owner.teamId)).toMatchObject({ attempts: 1 });
+  errors.mockRestore();
+});
+
+it('a failure in the recordings cleanup does not stop the end', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  fakes.stream.failDeleteRecordings = true;
+  expect((await endStream(owner)).status).toBe(200);
+  expect((await streamOf(owner)).state).toBe('off');
+  expect(fakes.container.running).toBe(false);
+});
+
+it('the sweep deletes recordings while the stream is off', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['left']);
+  await sweep(env, mediaAdapters(env));
+  expect(fakes.stream.deletedRecordings).toEqual(['left']);
+});
+
+it('the stream view has a poster only while live', async () => {
+  const owner = await liveReadyTeam(h);
+  const started = await body(await startStream(owner));
+  expect((await streamOf(owner)).posterUrl).toBeNull();
+  const status = await team(owner.teamId).workerApi(
+    'POST',
+    '/v1/worker/status',
+    WORKER_AUTH,
+    JSON.stringify({ streamId: started.stream.id, output: 'live', camera: 'absent', frames: 1 }),
+  );
+  expect(status.status).toBe(204);
+  const view = inputNamed(owner.teamId, 'view')!;
+  expect(await streamOf(owner)).toMatchObject({
+    state: 'live',
+    posterUrl: `https://customer-x.cloudflarestream.example/${view}/thumbnails/thumbnail.jpg?height=360`,
+  });
+  await endStream(owner);
+  expect((await streamOf(owner)).posterUrl).toBeNull();
+});
+
+it('a failed recordings delete in the sweep is logged and the sweep still returns', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  fakes.stream.failDeleteRecordings = true;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const result = await sweep(env, mediaAdapters(env));
+  expect(result).toMatchObject({ failedTeams: 0 });
+  expect(errors.mock.calls.some(([first]) => first === 'sweep_recordings_failed')).toBe(true);
+  errors.mockRestore();
+});
+
+it('the team page plays the view input once live, with a 720 poster', async () => {
+  const owner = await liveReadyTeam(h);
+  const playback = () =>
+    runInDurableObject(team(owner.teamId), async (instance: TeamObject) =>
+      instance.stream.viewPlayback(),
+    );
+  expect(await playback()).toBeNull();
+  const started = await body(await startStream(owner));
+  await team(owner.teamId).workerApi(
+    'POST',
+    '/v1/worker/status',
+    WORKER_AUTH,
+    JSON.stringify({ streamId: started.stream.id, output: 'live', camera: 'absent', frames: 1 }),
+  );
+  const view = inputNamed(owner.teamId, 'view')!;
+  const base = `https://customer-x.cloudflarestream.example/${view}`;
+  expect(await playback()).toEqual({
+    hlsUrl: `${base}/manifest/video.m3u8`,
+    posterUrl: `${base}/thumbnails/thumbnail.jpg?height=720`,
+  });
 });

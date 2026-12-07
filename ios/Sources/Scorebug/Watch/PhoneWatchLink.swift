@@ -12,9 +12,17 @@ import SwiftUI
 /// State goes out as application context (delivered whenever the Watch app next
 /// runs) and, while the Watch is reachable, as an immediate message. Intents come
 /// back as messages with a reply carrying the fresh state.
+///
+/// Camera frames: the Watch sends `.watchCamera` at least every 5 s while it shows a frame, and
+/// `WatchFrameRelay` answers with `["frame": JPEG, "frameAt": Double]` messages at about 1 fps for
+/// 10 s after the latest request (see docs/api.md, "Watch frames").
 @MainActor final class PhoneWatchLink: NSObject, ObservableObject {
     @Published private(set) var isWatchConnected = false
     private weak var board: ScoreboardModel?
+    private weak var day: MatchDayModel?
+    private lazy var relay = WatchFrameRelay(
+        makePreview: { [weak self] in self?.makePreview() },
+        send: { [weak self] in self?.sendFrame($0) })
     private var following: AnyCancellable?
     private var lastSent: WatchRemote.State??
     private var activated = false
@@ -28,6 +36,8 @@ import SwiftUI
 
     /// Follows the day's selected board as it changes; nil when the screen goes.
     func follow(_ day: MatchDayModel?) {
+        relay.stop()
+        self.day = day
         following = day?.$board.sink { [weak self] board in self?.attach(board) }
         if day == nil { attach(nil) }
     }
@@ -57,6 +67,21 @@ import SwiftUI
         if session.isWatchAppInstalled || session.isReachable { lastSent = .some(state) }
     }
 
+    /// The open team's camera preview at 1 fps. Nil with no team open, or for a match joined with a
+    /// code, which has no access to the team's camera.
+    private func makePreview() -> CameraPreviewModel? {
+        guard case .team(let access, _, _)? = day?.source, let endpoint = try? ScoringEndpoint(access.endpoint) else { return nil }
+        let team = MatchHTTPClient(endpoint: endpoint).team(access.teamId)
+        return CameraPreviewModel(access: access, fps: 1, client: { _ in team })
+    }
+
+    /// Frames are only worth sending to a Watch that is in reach right now; a stale one is useless.
+    private func sendFrame(_ message: [String: Any]) {
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else { return }
+        session.sendMessage(message, replyHandler: nil, errorHandler: nil)
+    }
+
     private func refreshConnection() {
         let session = WCSession.default
         isWatchConnected = session.activationState == .activated && session.isPaired && session.isReachable
@@ -64,7 +89,7 @@ import SwiftUI
 
     fileprivate func handle(_ message: [String: Any]) -> [String: Any] {
         if let intent = WatchRemote.decode(WatchRemote.Intent.self, from: message) {
-            board?.handle(intent)
+            if intent == .watchCamera { relay.requested() } else { board?.handle(intent) }
         }
         let envelope = WatchRemote.Envelope(state: board?.watchState, sentAt: Date().timeIntervalSince1970)
         return (try? WatchRemote.message(envelope)) ?? [:]

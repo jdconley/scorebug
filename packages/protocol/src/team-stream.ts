@@ -42,6 +42,8 @@ export type TeamStreamView = {
   camera: TeamCamera | null;
   health: StreamHealth | null;
   youtube: StreamYouTube | null;
+  /** A still of the live video (360 px high); null unless the stream is live. */
+  posterUrl: string | null;
 };
 
 export type ScheduleResponse = {
@@ -84,6 +86,8 @@ export type CameraState = {
   next: { matchId: string; title: string; scheduledAt: string | null } | null;
   teamName: string;
   stream: TeamStreamView;
+  /** Set while a team device asked for a preview in the last 10 s: upload a frame at this rate. */
+  preview: { fps: 1 | 2 } | null;
   serverTime: string;
 };
 

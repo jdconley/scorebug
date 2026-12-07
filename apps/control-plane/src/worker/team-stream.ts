@@ -15,8 +15,9 @@ import { streamHealth } from '../stream-health.js';
 import { Channels } from './channels.js';
 import type { Env } from './env.js';
 import type { MediaAdapters, StreamContainer } from './media-adapters.js';
-import { StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
-import { cameraState, claimCamera, recordHeartbeat } from './team-camera.js';
+import { posterUrl, StreamError, teamInputName, type InputKind, type LiveInput } from './stream.js';
+import { cameraState, claimCamera, isCamera, recordHeartbeat } from './team-camera.js';
+import { TeamFrames } from './team-frames.js';
 import { recordWorkerStatus, workerTeamState } from './team-scene.js';
 import { YouTubeError, type LiveStreamInfo } from './youtube.js';
 
@@ -34,6 +35,12 @@ export const EXTEND_MS = 2 * 60 * 60 * 1000;
 export const ALARM_MS = 30 * 1000;
 /** The platform stops a container the team object stops renewing (every alarm) after this. */
 export const CONTAINER_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * Stream refuses to delete a recording for ~20 s after its broadcast ends. The cleanup runs
+ * this long after an end, and again (up to RECORDINGS_TRIES in all) while any are pending.
+ */
+export const RECORDINGS_DELAY_MS = 2 * 60 * 1000;
+export const RECORDINGS_TRIES = 3;
 
 export type StartRefusal =
   | 'stream_live'
@@ -84,6 +91,11 @@ export type StreamRow = {
   previousDropped: number | null;
   /** The container's latest status for this stream, received at `at`. */
   workerStatus: { report: WorkerStatusReport; at: number } | null;
+  /**
+   * The view input's recordings are deleted once the alarm passes `dueAt`; `attempts` have run.
+   * Kept across stream starts: a new stream's recording is in progress and gets skipped.
+   */
+  recordings: { dueAt: number; attempts: number } | null;
 };
 
 const OFF: Pick<
@@ -162,6 +174,8 @@ const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOStrin
  */
 export class TeamStream {
   private readonly now: () => number;
+  /** The camera's latest preview frame and who asked for it: memory only. */
+  readonly frames = new TeamFrames(() => this.now());
   /** Start, end, the alarm and teardown: one at a time, across their network calls. */
   private readonly lock = new Lock();
   private readonly inputsLock = new Lock();
@@ -185,6 +199,7 @@ export class TeamStream {
       teamName: null,
       inputs: { camera: null, view: null },
       camera: null,
+      recordings: null,
     };
   }
   private save(row: StreamRow): void {
@@ -245,6 +260,10 @@ export class TeamStream {
             channelThumbnail: row.broadcast.channelThumbnail,
           }
         : null,
+      posterUrl:
+        row.state === 'live' && row.inputs.view?.playbackUrl
+          ? posterUrl(row.inputs.view.playbackUrl, 360)
+          : null,
     };
   }
 
@@ -280,6 +299,7 @@ export class TeamStream {
     const { epoch } = this.update((next) => {
       claimCamera(next, deviceId, deviceName, this.now());
     }).camera!;
+    this.frames.clear();
     console.log('camera_claimed', epoch);
     const teamName = await this.teamName();
     const row = this.update((next) => {
@@ -310,6 +330,11 @@ export class TeamStream {
     return this.cameraState(row, heartbeat, row.teamName ?? (await this.teamName()));
   }
 
+  /** Whether this phone and epoch are the team's current camera. */
+  isCurrentCamera(deviceId: string, epoch: number): boolean {
+    return isCamera(this.load(), deviceId, epoch);
+  }
+
   private cameraState(
     row: StreamRow,
     phone: { deviceId: string; epoch: number },
@@ -319,6 +344,7 @@ export class TeamStream {
       store: this.deps.store,
       teamName,
       stream: this.view(),
+      preview: this.frames.wanted(),
       now: this.now(),
     });
   }
@@ -351,13 +377,25 @@ export class TeamStream {
     }));
   }
 
+  /** What the team page plays: the view input's HLS manifest and a still of it. */
+  viewPlayback(): { hlsUrl: string; posterUrl: string } | null {
+    const playbackUrl = this.load().inputs.view?.playbackUrl;
+    const poster = playbackUrl ? posterUrl(playbackUrl, 720) : null;
+    return playbackUrl && poster ? { hlsUrl: playbackUrl, posterUrl: poster } : null;
+  }
+
   private async ensureInput(kind: InputKind): Promise<LiveInput> {
     const stream = this.deps.adapters.stream;
     const stored = this.load().inputs[kind];
     // Still there? Someone may have deleted it in the dashboard.
     const current = stored ? await stream.input(stored.uid) : null;
     if (stored && !current) console.warn('stream_input_missing', kind, stored.uid);
-    const input = current ?? (await stream.createInput(teamInputName(this.team, kind)));
+    let input =
+      current ??
+      (await stream.createInput(teamInputName(this.team, kind), { record: kind === 'view' }));
+    // Viewers play the view input's recording as they watch: it must record.
+    if (kind === 'view' && !input.recording)
+      input = (await stream.setRecording(input.uid, true)) ?? { ...input, recording: true };
     this.update((row) => {
       row.inputs[kind] = input;
     });
@@ -591,9 +629,14 @@ export class TeamStream {
       const streamId = row.streamId;
       await step('slot', () => this.channels.releaseSlot(streamId));
     }
+    // The recording only exists to play while live. Stream will not delete it until it has
+    // finished, so the alarm does that a little later.
+    const dueAt = this.now() + RECORDINGS_DELAY_MS;
     this.update((next) => {
       Object.assign(next, OFF);
+      next.recordings = { dueAt, attempts: 0 };
     });
+    this.deps.setAlarm(dueAt);
     console.log('team_stream_ended', row.streamId, reason);
   }
 
@@ -615,6 +658,42 @@ export class TeamStream {
   }
 
   // ---------------------------------------------------------------- outputs
+
+  /** Returns how many recordings Stream would not delete yet. */
+  private async deleteRecordings(inputUid: string): Promise<number> {
+    const { deleted, pending } = await this.deps.adapters.stream.deleteRecordings(inputUid);
+    if (deleted > 0) console.log('stream_recordings_deleted', deleted);
+    return pending;
+  }
+
+  /** The alarm's cleanup: delete the recordings once due; retry while some are in progress. */
+  private async cleanRecordings(): Promise<void> {
+    const due = this.load().recordings;
+    const view = this.load().inputs.view;
+    if (!due) return;
+    if (this.now() < due.dueAt) {
+      // An early alarm must not drop the cleanup. While live, the guard's own alarm replaces this.
+      this.deps.setAlarm(due.dueAt);
+      return;
+    }
+    const attempts = due.attempts + 1;
+    let pending = 0;
+    if (view) {
+      try {
+        pending = await this.deleteRecordings(view.uid);
+      } catch (error) {
+        console.error('recordings_cleanup_failed', String(error));
+        pending = 1;
+      }
+    }
+    const retry = pending > 0 && attempts < RECORDINGS_TRIES;
+    if (pending > 0 && !retry) console.error('recordings_pending', this.team);
+    const dueAt = this.now() + RECORDINGS_DELAY_MS;
+    this.update((row) => {
+      row.recordings = retry ? { dueAt, attempts } : null;
+    });
+    if (retry) this.deps.setAlarm(dueAt);
+  }
 
   private async removeOutput(inputUid: string, outputUid: string): Promise<void> {
     try {
@@ -647,7 +726,7 @@ export class TeamStream {
   // ----------------------------------------------------------------- guards
 
   /**
-   * Every 30 s while the stream is not off: end it at `endsAt`, renew the container (or
+   * Every 30 s while the stream is not off (and once more to clean up its recordings): end it at `endsAt`, renew the container (or
    * restart it after a crash) and the live slot, and finish an end that was interrupted.
    */
   alarm(): Promise<void> {
@@ -655,6 +734,7 @@ export class TeamStream {
   }
 
   private async alarmNow(): Promise<void> {
+    await this.cleanRecordings();
     const row = this.load();
     const now = this.now();
     if (row.state === 'off') return;
@@ -737,6 +817,10 @@ export class TeamStream {
           console.error('sweep_orphan_output', view.uid, output.uid);
           await this.removeOutput(view.uid, output.uid);
         }
+        // Recordings a failed end left behind.
+        await this.deleteRecordings(view.uid).catch((error: unknown) =>
+          console.error('sweep_recordings_failed', String(error)),
+        );
       }
     });
     const { inputs } = this.load();

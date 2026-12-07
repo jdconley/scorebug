@@ -78,6 +78,8 @@ public enum WatchRemote {
         /// End the set now: the team ahead wins it, even short of the target score.
         case endSet
         case endMatch
+        /// The Watch is showing the camera: the phone sends frames until it hears otherwise.
+        case watchCamera
 
         private enum CodingKeys: String, CodingKey { case type, team, swap }
         public init(from decoder: Decoder) throws {
@@ -92,6 +94,7 @@ public enum WatchRemote {
             case "answerSwap": self = .answerSwap(try c.decode(Bool.self, forKey: .swap))
             case "endSet": self = .endSet
             case "endMatch": self = .endMatch
+            case "watchCamera": self = .watchCamera
             default: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "Unknown intent")
             }
         }
@@ -107,6 +110,7 @@ public enum WatchRemote {
             case .answerSwap(let swap): try c.encode("answerSwap", forKey: .type); try c.encode(swap, forKey: .swap)
             case .endSet: try c.encode("endSet", forKey: .type)
             case .endMatch: try c.encode("endMatch", forKey: .type)
+            case .watchCamera: try c.encode("watchCamera", forKey: .type)
             }
         }
     }
@@ -119,6 +123,25 @@ public enum WatchRemote {
     public static func decode<T: Decodable>(_ type: T.Type, from message: [String: Any]) -> T? {
         guard let data = message[messageKey] as? Data, data.count <= 64 * 1024 else { return nil }
         return try? JSONDecoder().decode(type, from: data)
+    }
+}
+
+extension WatchRemote {
+    /// The most JPEG bytes one frame message carries (WatchConnectivity messages are small).
+    public static let maxFrameBytes = 60_000
+    static let frameKey = "frame"
+    static let frameAtKey = "frameAt"
+
+    /// A camera frame for the Watch: nil when the JPEG is too big to send.
+    public static func frameMessage(jpeg: Data, capturedAt: Date) -> [String: Any]? {
+        guard jpeg.count <= maxFrameBytes else { return nil }
+        return [frameKey: jpeg, frameAtKey: capturedAt.timeIntervalSince1970]
+    }
+
+    public static func decodeFrame(_ message: [String: Any]) -> (jpeg: Data, capturedAt: Date)? {
+        guard let jpeg = message[frameKey] as? Data, jpeg.count <= maxFrameBytes,
+              let at = message[frameAtKey] as? Double else { return nil }
+        return (jpeg, Date(timeIntervalSince1970: at))
     }
 }
 

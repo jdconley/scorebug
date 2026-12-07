@@ -119,6 +119,15 @@ extension MatchHTTPClient {
         return response.team
     }
 
+    /// Owner only: the team's watch-link name. 409 `slug_taken`; 400 when it isn't a valid name.
+    public func setTeamSlug(_ teamId: String, slug: String, token: String) async throws -> Team {
+        struct Request: Encodable { let slug: String }
+        struct Response: Decodable { let team: Team }
+        let response: Response = try await send(root: ["teams"], path: [teamId], method: "PATCH", token: token,
+                                                body: JSONEncoder().encode(Request(slug: slug)))
+        return response.team
+    }
+
     /// Owner only. With an email, only that Google account can accept it.
     public func createTeamInvite(_ teamId: String, email: String?, token: String) async throws -> TeamInviteIssued {
         struct Request: Encodable { let email: String? }

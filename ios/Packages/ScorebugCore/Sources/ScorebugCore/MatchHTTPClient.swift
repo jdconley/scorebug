@@ -84,6 +84,17 @@ public struct MatchHTTPClient: MatchScoringClient {
 
     func send<Response: Decodable>(root: [String] = ["matches"], path: [String], method: String = "GET", token: String?,
                                           body: Data? = nil, additionalStatuses: Set<Int> = []) async throws -> Response {
+        let (data, _) = try await perform(root: root, path: path, method: method, token: token, body: body,
+                                          additionalStatuses: additionalStatuses)
+        if Response.self == NoContent.self { return NoContent() as! Response }
+        return try JSONDecoder().decode(Response.self, from: data)
+    }
+
+    /// One request and its status handling, for JSON and raw bodies alike. `contentType` and
+    /// `accept` default to JSON; `additionalStatuses` are non-2xx statuses the caller handles.
+    func perform(root: [String] = ["matches"], path: [String], query: [URLQueryItem] = [], method: String = "GET", token: String?,
+                 body: Data? = nil, contentType: String = "application/json", accept: String = "application/json",
+                 headers: [String: String] = [:], additionalStatuses: Set<Int> = []) async throws -> (Data, HTTPURLResponse) {
         var url = endpoint.url.appendingPathComponent("v1")
         for component in root { url.appendPathComponent(component) }
         // Identifiers follow the server's ASCII grammar, preventing a scoped path
@@ -92,12 +103,19 @@ public struct MatchHTTPClient: MatchScoringClient {
             guard Self.isIdentifier(component) else { throw MatchClientError.invalidIdentifier }
             url.appendPathComponent(component)
         }
+        if !query.isEmpty {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.queryItems = query
+            guard let withQuery = components?.url else { throw URLError(.badURL) }
+            url = withQuery
+        }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = method
         request.httpBody = body
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        if body != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         let (data, response) = try await transport(request)
         guard let response = response as? HTTPURLResponse else { throw MatchClientError.invalidResponse }
         switch response.statusCode {
@@ -110,8 +128,7 @@ public struct MatchHTTPClient: MatchScoringClient {
                 throw MatchClientError.http(status: response.statusCode, code: code)
             }
         }
-        if Response.self == NoContent.self { return NoContent() as! Response }
-        return try JSONDecoder().decode(Response.self, from: data)
+        return (data, response)
     }
 }
 
@@ -216,5 +233,55 @@ extension MatchHTTPClient {
         public func heartbeat(_ beat: CameraHeartbeat, token: String) async throws -> CameraState {
             try await send(["camera", "heartbeat"], method: "POST", token: token, body: JSONEncoder().encode(beat))
         }
+
+        /// The camera phone's preview frame (JPEG, a few tens of KB). Returns what the server wants
+        /// next: a preview rate while someone is watching, nil when no one is. 409 `not_camera`
+        /// once another phone took over.
+        public func uploadFrame(_ jpeg: Data, deviceId: String, epoch: Int, token: String) async throws -> PreviewRequest? {
+            struct Response: Decodable { let preview: PreviewRequest? }
+            let (data, _) = try await client.perform(root: ["teams"], path: [teamId, "camera", "frame"],
+                                                     query: [URLQueryItem(name: "deviceId", value: deviceId),
+                                                             URLQueryItem(name: "epoch", value: String(epoch))],
+                                                     method: "PUT", token: token, body: jpeg, contentType: "image/jpeg")
+            return try JSONDecoder().decode(Response.self, from: data).preview
+        }
+
+        /// The latest camera frame, for a team member watching. `ifNoneMatch` is the previous
+        /// frame's `tag`: the server answers `.unchanged` when it still is the latest, `.none`
+        /// when it has no recent frame.
+        public func frame(fps: Int, ifNoneMatch: String?, token: String) async throws -> FrameFetch {
+            let (data, response) = try await client.perform(
+                root: ["teams"], path: [teamId, "camera", "frame"], query: [URLQueryItem(name: "fps", value: String(fps))],
+                token: token, accept: "image/jpeg", headers: ifNoneMatch.map { ["If-None-Match": $0] } ?? [:],
+                additionalStatuses: [304])
+            switch response.statusCode {
+            case 304: return .unchanged
+            case 204: return .none
+            case 200:
+                guard let tag = response.value(forHTTPHeaderField: "ETag"),
+                      let age = response.value(forHTTPHeaderField: "X-Frame-Age-Ms").flatMap({ Int($0) }), age >= 0 else {
+                    throw MatchClientError.invalidResponse
+                }
+                return .frame(CameraFrame(jpeg: data, age: .milliseconds(age), tag: tag))
+            default:
+                throw MatchClientError.http(status: response.statusCode, code: nil)
+            }
+        }
     }
+}
+
+/// One camera frame: a JPEG, how old it was when served, and its ETag (send it back as `ifNoneMatch`).
+public struct CameraFrame: Equatable, Sendable {
+    public let jpeg: Data
+    public let age: Duration
+    public let tag: String
+    public init(jpeg: Data, age: Duration, tag: String) { self.jpeg = jpeg; self.age = age; self.tag = tag }
+}
+
+public enum FrameFetch: Equatable, Sendable {
+    case frame(CameraFrame)
+    /// The latest frame is the one sent as `ifNoneMatch`.
+    case unchanged
+    /// No recent frame: the camera is not sending.
+    case none
 }

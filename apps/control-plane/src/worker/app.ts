@@ -12,6 +12,7 @@ import type { GoogleOAuth } from './google.js';
 import { matchForwardingRoutes, teamStreamRoutes } from './match-forwarding.js';
 import { mediaAdapters } from './media-adapters.js';
 import { siteRoutes } from './site.js';
+import { teamPageRoutes } from './team-page.js';
 import { teamInviteRoutes, teamRoutes } from './team-routes.js';
 import type { YouTubeApi } from './youtube.js';
 import { youtubeCallback, youtubeRoutes } from './youtube-routes.js';
@@ -73,6 +74,8 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   app.route('/', teamStreamRoutes());
   app.route('/v1/teams', teamRoutes());
   app.route('/v1/team-invites', teamInviteRoutes());
+  // scorebug.live/<slug>: last, so it never shadows the site, the API or another route.
+  app.route('/', teamPageRoutes());
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
   app.onError((error, c) => {
     console.error('unhandled_error', String(error));

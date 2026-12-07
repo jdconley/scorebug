@@ -50,7 +50,13 @@ export function recordHeartbeat(row: CameraRow, heartbeat: CameraHeartbeat, now:
 export function cameraState(
   row: Pick<StreamRow, 'camera' | 'state' | 'inputs' | 'onAirMatchId'>,
   phone: { deviceId: string; epoch: number },
-  context: { store: MatchStore; teamName: string; stream: CameraState['stream']; now: number },
+  context: {
+    store: MatchStore;
+    teamName: string;
+    stream: CameraState['stream'];
+    preview: CameraState['preview'];
+    now: number;
+  },
 ): CameraState {
   const camera = isCamera(row, phone.deviceId, phone.epoch);
   const running = row.state === 'starting' || row.state === 'live';
@@ -67,6 +73,7 @@ export function cameraState(
       : null,
     teamName: context.teamName,
     stream: context.stream,
+    preview: context.preview,
     serverTime: new Date(context.now).toISOString(),
   };
 }

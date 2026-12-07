@@ -104,10 +104,11 @@ struct WatchScoreView: View {
     }
 }
 
-/// End set · Swap sides · End match.
+/// End set · Swap sides · Camera · End match.
 struct WatchMoreView: View {
     @ObservedObject var link: WatchLink
     @State private var confirmsEnd = false
+    @State private var showsCamera = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -121,10 +122,12 @@ struct WatchMoreView: View {
                            icon: "checkmark") { link.send(.endSet, haptic: .success) }
                         .disabled(leader == nil || !state.canScore)
                     choice("Swap sides", icon: "arrow.left.arrow.right") { link.send(.swapSides) }
+                    choice("Camera", icon: "video", closes: false) { showsCamera = true }
                     choice("End match", icon: "flag.checkered", tint: Color(hex: "#FF6B60"), closes: false) { confirmsEnd = true }
                 }
             }
         }
+        .sheet(isPresented: $showsCamera) { WatchCameraView(link: link) }
         .confirmationDialog("End the match?", isPresented: $confirmsEnd, titleVisibility: .visible) {
             Button("End match", role: .destructive) { link.send(.endMatch, haptic: .success); dismiss() }
             Button("Cancel", role: .cancel) {}
@@ -144,6 +147,33 @@ struct WatchMoreView: View {
             }
             .foregroundStyle(tint)
         }
+    }
+}
+
+/// The team camera's latest frame, relayed by the phone, fit to 16:9 with its age under it.
+struct WatchCameraView: View {
+    @ObservedObject var link: WatchLink
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Group {
+                if let frame = link.frame, let image = UIImage(data: frame.jpeg) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    Color(hex: "#15191F").overlay { Text("No picture yet").font(.footnote).foregroundStyle(Color(hex: "#9AA3AE")) }
+                }
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            if let at = link.frame?.capturedAt {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("\(max(0, Int(context.date.timeIntervalSince(at)))) s ago")
+                        .font(.system(size: 13)).monospacedDigit().foregroundStyle(Color(hex: "#9AA3AE"))
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+        .task { await link.watchCamera() }
     }
 }
 

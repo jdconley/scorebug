@@ -7,9 +7,12 @@ struct CurrentCapture: Sendable {
     let id: String
     let startedAt: String
     let tap: PublishingTap
+    /// The camera preview frames for the team's phones; on only while someone is looking.
+    let frames: PreviewFrameTap
     let profile: ArchiveProfile
-    init(id: String, startedAt: String, tap: PublishingTap, profile: ArchiveProfile = .init()) {
-        self.id = id; self.startedAt = startedAt; self.tap = tap; self.profile = profile
+    init(id: String, startedAt: String, tap: PublishingTap, frames: PreviewFrameTap = PreviewFrameTap(),
+         profile: ArchiveProfile = .init()) {
+        self.id = id; self.startedAt = startedAt; self.tap = tap; self.frames = frames; self.profile = profile
     }
 }
 
@@ -165,11 +168,12 @@ struct CurrentCapture: Sendable {
                 (created.sink as? SegmentedArchiveSink)?.writer.attachArchivePressureDiagnostics(owner)
             }
             #endif
-            let capture = CaptureRecording(source: source, session: session, publishingTap: tap)
+            let frames = PreviewFrameTap()
+            let capture = CaptureRecording(source: source, session: session, publishingTap: tap, frameTap: frames)
             recorder = capture
             try await capture.start()
             guard state == .starting else { throw RecordingSessionError.cancelled }
-            let context = CurrentCapture(id: created.id, startedAt: ISO8601DateFormatter().string(from: Date()), tap: tap, profile: profile)
+            let context = CurrentCapture(id: created.id, startedAt: ISO8601DateFormatter().string(from: Date()), tap: tap, frames: frames, profile: profile)
             currentCapture = context
             onCaptureChanged?(context)
         }

@@ -2,11 +2,13 @@
 
 The Scorebug API: a Cloudflare Worker behind `https://scorebug.live` (`src/worker/`,
 `wrangler.jsonc`). It handles accounts (device accounts checked with App Attest, Sign in with
-Apple and Google sign-in, linked to one person), teams, team invites, YouTube channels,
-the public pages and the `/admin` page. Storage is D1 (`migrations/`). Each team has a
-`TeamObject` Durable Object that holds its matches and runs the team stream's container,
-built from `apps/home-daemon/Dockerfile`, which pulls the camera from Cloudflare Stream and
-pushes the composed stream back to Stream (and from there to YouTube).
+Apple and Google sign-in, linked to one person), teams (each with a permanent unlisted watch page
+at `/:slug`, plus `/:slug/now` and `/:slug/player`), team invites, YouTube channels, the public
+pages and the `/admin` page. Storage is D1 (`migrations/`). Each team has a
+`TeamObject` Durable Object that holds its matches, relays on-demand in-memory camera preview
+frames (`team-frames.ts`), and runs the team stream's container, built from
+`apps/home-daemon/Dockerfile`, which pulls the camera from Cloudflare Stream and pushes the
+composed stream back to Stream (serving live HLS on the team page and forwarding to YouTube).
 
 The team object serves the match routes in `src/routes/` (the schedule, matches, scoring
 commands and match join codes) over its own SQLite storage. They use

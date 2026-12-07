@@ -56,8 +56,10 @@
         "watchUrl": "https://www.youtube.com/watch?v=fixture-broadcast",
         "channelTitle": "Wildcats Volleyball",
         "channelThumbnail": null
-      }
+      },
+    "posterUrl": "https://customer-fixture.cloudflarestream.com/fixture-view/thumbnails/thumbnail.jpg?height=360"
     },
+    "preview": null,
     "serverTime": "2026-09-14T17:05:01.000Z"
   },
   "cameraMoved": {
@@ -101,8 +103,10 @@
         "watchUrl": "https://www.youtube.com/watch?v=fixture-broadcast",
         "channelTitle": "Wildcats Volleyball",
         "channelThumbnail": null
-      }
+      },
+    "posterUrl": "https://customer-fixture.cloudflarestream.com/fixture-view/thumbnails/thumbnail.jpg?height=360"
     },
+    "preview": null,
     "serverTime": "2026-09-14T17:05:01.000Z"
   },
   "schedule": {
@@ -228,7 +232,8 @@
         "watchUrl": "https://www.youtube.com/watch?v=fixture-broadcast",
         "channelTitle": "Wildcats Volleyball",
         "channelThumbnail": null
-      }
+      },
+    "posterUrl": "https://customer-fixture.cloudflarestream.com/fixture-view/thumbnails/thumbnail.jpg?height=360"
     },
     "defaultRules": {
       "bestOf": 3,

@@ -107,10 +107,12 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
     public var camera: TeamCamera?
     public var health: StreamHealth?
     public var youtube: StreamYouTube?
+    /// A still of the live picture, for a viewer's poster; nil when there is none.
+    public var posterURL: URL?
 
     public init(id: String?, state: StreamState, startedAt: Date?, endsAt: Date?, endingSoon: Bool,
                 onAirMatchId: String?, nextMatchId: String?, showCameraBetweenMatches: Bool,
-                camera: TeamCamera?, health: StreamHealth?, youtube: StreamYouTube?) {
+                camera: TeamCamera?, health: StreamHealth?, youtube: StreamYouTube?, posterURL: URL?) {
         self.id = id
         self.state = state
         self.startedAt = startedAt
@@ -122,6 +124,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
         self.camera = camera
         self.health = health
         self.youtube = youtube
+        self.posterURL = posterURL
     }
 
     public var isLive: Bool { state == .live }
@@ -140,7 +143,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, state, startedAt, endsAt, endingSoon, onAirMatchId, nextMatchId, showCameraBetweenMatches, camera, health, youtube
+        case id, state, startedAt, endsAt, endingSoon, onAirMatchId, nextMatchId, showCameraBetweenMatches, camera, health, youtube, posterUrl
     }
 
     public init(from decoder: Decoder) throws {
@@ -156,6 +159,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
         camera = try container.decodeIfPresent(TeamCamera.self, forKey: .camera)
         health = try container.decodeIfPresent(StreamHealth.self, forKey: .health)
         youtube = try container.decodeIfPresent(StreamYouTube.self, forKey: .youtube)
+        posterURL = try container.decodeIfPresent(String.self, forKey: .posterUrl).flatMap(URL.init(string:))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -171,6 +175,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
         try container.encode(camera, forKey: .camera)
         try container.encode(health, forKey: .health)
         try container.encode(youtube, forKey: .youtube)
+        try container.encode(posterURL?.absoluteString, forKey: .posterUrl)
     }
 }
 
@@ -308,6 +313,12 @@ public struct CameraHeartbeat: Codable, Equatable, Sendable {
     }
 }
 
+/// A team member is watching the camera preview: send a frame this many times a second (1 or 2).
+public struct PreviewRequest: Codable, Equatable, Sendable {
+    public let fps: Int
+    public init(fps: Int) { self.fps = fps }
+}
+
 /// What the camera phone hears back from a claim or a heartbeat. The publish URL is a credential:
 /// it never appears in a description.
 public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -364,16 +375,19 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
     public var next: Next?
     public var teamName: String
     public var stream: TeamStreamView
+    /// Set while a team member is watching the camera preview: upload frames at this rate.
+    public var preview: PreviewRequest?
     public var serverTime: Date
 
     public init(role: Role, movedTo: String?, epoch: Int, publishURL: URL?, onAir: OnAir?, next: Next?,
-                teamName: String, stream: TeamStreamView, serverTime: Date) {
+                teamName: String, stream: TeamStreamView, preview: PreviewRequest?, serverTime: Date) {
         self.role = role; self.movedTo = movedTo; self.epoch = epoch; self.publishURL = publishURL
-        self.onAir = onAir; self.next = next; self.teamName = teamName; self.stream = stream; self.serverTime = serverTime
+        self.onAir = onAir; self.next = next; self.teamName = teamName; self.stream = stream
+        self.preview = preview; self.serverTime = serverTime
     }
 
     private enum CodingKeys: String, CodingKey {
-        case role, movedTo, epoch, publishUrl, onAir, next, teamName, stream, serverTime
+        case role, movedTo, epoch, publishUrl, onAir, next, teamName, stream, preview, serverTime
     }
 
     public init(from decoder: Decoder) throws {
@@ -386,6 +400,7 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         next = try container.decodeIfPresent(Next.self, forKey: .next)
         teamName = try container.decode(String.self, forKey: .teamName)
         stream = try container.decode(TeamStreamView.self, forKey: .stream)
+        preview = try container.decodeIfPresent(PreviewRequest.self, forKey: .preview)
         serverTime = try container.decodeServerDate(forKey: .serverTime)
     }
 
@@ -399,6 +414,7 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         try container.encode(next, forKey: .next)
         try container.encode(teamName, forKey: .teamName)
         try container.encode(stream, forKey: .stream)
+        try container.encode(preview, forKey: .preview)
         try container.encodeServerDate(serverTime, forKey: .serverTime)
     }
 
@@ -424,7 +440,7 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         Mirror(self, children: ["role": role, "movedTo": movedTo as Any, "epoch": epoch,
                                 "publishURL": publishURL == nil ? "nil" : "<redacted>",
                                 "onAir": onAir as Any, "next": next as Any, "teamName": teamName,
-                                "stream": stream, "serverTime": serverTime])
+                                "stream": stream, "preview": preview as Any, "serverTime": serverTime])
     }
 }
 

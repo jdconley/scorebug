@@ -2,7 +2,7 @@
 // handling changes (what's stored, who processes it, how long it's kept), update these too.
 import { html } from 'hono/html';
 
-export const LEGAL_UPDATED = 'November 18, 2026';
+export const LEGAL_UPDATED = 'December 7, 2026';
 
 const GOOGLE_PRIVACY = 'https://policies.google.com/privacy';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';
@@ -63,11 +63,23 @@ export const privacyBody = (contact: string) => html`
     Limited Use requirements.
   </p>
 
-  <h2>Video</h2>
+  <h2>Video and team pages</h2>
   <p>
     Video from your iPhone goes to Cloudflare, which adds the scoreboard and sends the stream to
-    YouTube. Scorebug doesn't record or store the video. YouTube keeps the broadcast according to
-    your channel's settings.
+    your team's unlisted watch page at scorebug.live and, if you connected one, to YouTube. Scorebug
+    doesn't keep your video: temporary Stream recordings used for live playback on the team page are
+    deleted automatically after the stream ends. YouTube keeps its broadcast according to your
+    channel's settings.
+  </p>
+  <p>
+    Each team has an unlisted watch page (marked <code>noindex</code> so search engines don't list
+    it). Anyone you share the link with can see the team's name, colors, match schedule, scores and
+    live stream.
+  </p>
+  <p>
+    When a teammate opens the camera preview on a scoring iPhone or Apple Watch, the camera iPhone
+    sends small preview snapshots through Scorebug. Those frames stay in memory for a few seconds
+    only and are never stored.
   </p>
 
   <h2>Sharing</h2>

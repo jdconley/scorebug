@@ -2,8 +2,9 @@ import ScorebugCore
 import SwiftUI
 import UIKit
 
-/// A team's members and invites. Owners rename the team, invite people by email or
-/// with a link, revoke invites and remove members. Anyone can leave.
+/// A team, top to bottom: who it is; its watch link for the parents (Share, the QR code, and
+/// for owners Change link); where it streams on YouTube; its people (owners invite by email or
+/// with a link, revoke invites and remove members). Anyone can leave.
 struct TeamView: View {
     @ObservedObject var app: AppModel
     @StateObject private var model: TeamModel
@@ -14,6 +15,7 @@ struct TeamView: View {
     @State private var removing: TeamMember?
     @State private var revoking: TeamInvite?
     @State private var confirmLeave = false
+    @State private var linkSheet: LinkSheet?
 
     init(app: AppModel, teamId: String, left: @escaping () -> Void) {
         self.app = app
@@ -31,9 +33,9 @@ struct TeamView: View {
                 if let error = model.error {
                     Text(error).font(.callout).foregroundStyle(Theme.warn).accessibilityIdentifier("team.error")
                 }
+                if let team { watchLinkSection(team) }
                 if model.detail != nil { ChannelSection(app: app, model: model) }
-                if model.isOwner { invitesSection }
-                membersSection
+                peopleSection
                 Button(role: .destructive) { confirmLeave = true } label: { Text("Leave team") }
                     .foregroundStyle(Theme.live).frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("team.leave")
@@ -70,16 +72,27 @@ struct TeamView: View {
             Button("Leave team", role: .destructive) { Task { if await model.leave(app: app) { left() } } }
         } message: { Text("You won't see the team's matches until someone invites you again.") }
         .sheet(isPresented: $inviting) { InviteMemberSheet(app: app, model: model, teamName: name) }
+        .sheet(item: $linkSheet) { sheet in
+            if let team {
+                WatchLinkSheet(app: app, team: team, base: app.server.url, canEdit: team.isOwner, startEditing: sheet == .change)
+            }
+        }
         .task { await model.load(app) }
         .refreshable { await model.load(app) }
     }
 
+    /// The team's crest (its color and short name, as on its watch page), name and your role.
     private var header: some View {
-        HStack(spacing: 14) {
-            RoundedRectangle(cornerRadius: 4).fill(Theme.teamColor(model.detail?.team.color ?? team?.color))
-                .frame(width: 8, height: 52).accessibilityHidden(true)
+        let color = model.detail?.team.color ?? team?.color
+        return HStack(spacing: 14) {
+            Text(model.detail?.team.shortName ?? team?.shortName ?? "")
+                .font(Theme.score(17)).foregroundStyle(Theme.onTeam(color))
+                .lineLimit(1).minimumScaleFactor(0.5).padding(.horizontal, 5)
+                .frame(width: 56, height: 56)
+                .background(Theme.teamColor(color), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(name).font(Theme.score(32)).lineLimit(2).accessibilityAddTraits(.isHeader)
+                Text(name).font(Theme.score(32)).lineLimit(2).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
                 Text(roleLine).font(.subheadline).foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: 0)
@@ -94,44 +107,94 @@ struct TeamView: View {
         return "\(model.isOwner ? "You own this team" : "You're a member") · \(people)"
     }
 
-    private var invitesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("Invites")
-            Button { model.issued = nil; model.error = nil; inviting = true } label: {
-                Label("Invite people", systemImage: "person.badge.plus")
+    /// The link parents keep: a small QR code (tap for the big one), the link, Share and, for
+    /// owners, Change link.
+    private func watchLinkSection(_ team: TeamMembership) -> some View {
+        let url = team.watchURL(base: app.server.url)
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Watch link")
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    Button { linkSheet = .qr } label: {
+                        QRCodeImage(text: url.absoluteString)
+                            .padding(6).frame(width: 64, height: 64)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Show QR code")
+                    .accessibilityIdentifier("team.watchLink.qr")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(TeamSlug.linkText(url)).font(Theme.score(22)).foregroundStyle(Theme.text)
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("team.watchLink.link")
+                        Text("Parents can bookmark it. It plays whenever the team is live.")
+                            .font(.footnote).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 10) {
+                    ShareLink(item: url, subject: WatchLinkText.subject(team.name), message: WatchLinkText.message(team.name, url)) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(BigButtonStyle(height: 46))
+                    .accessibilityIdentifier("team.watchLink.share")
+                    if team.isOwner {
+                        Button { linkSheet = .change } label: { Label("Change link", systemImage: "pencil") }
+                            .buttonStyle(BigButtonStyle(kind: .raised, height: 46))
+                            .accessibilityIdentifier("team.watchLink.change")
+                    }
+                }
             }
-            .buttonStyle(BigButtonStyle())
-            .accessibilityIdentifier("team.invite")
-            Text("People you invite can film, score and go live with the team. They sign in with Google.")
-                .font(.footnote).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            if !model.invites.isEmpty {
+            .padding(16)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    /// Who's on the team, then (owners) inviting more and the invites still open.
+    private var peopleSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("People")
+            if model.detail == nil, model.error == nil {
+                ProgressView().frame(maxWidth: .infinity).padding(20)
+            }
+            if !model.members.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(Array(model.invites.enumerated()), id: \.element.id) { index, invite in
-                        if index > 0 { Divider().overlay(Theme.line).padding(.leading, 16) }
-                        InviteRow(invite: invite) { revoking = invite }
+                    ForEach(Array(model.members.enumerated()), id: \.element.id) { index, member in
+                        if index > 0 { Divider().overlay(Theme.line).padding(.leading, 64) }
+                        MemberRow(member: member, isYou: member.personId == app.account?.person.id,
+                                  canRemove: model.isOwner && member.personId != app.account?.person.id) { removing = member }
                     }
                 }
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-        }
-    }
-
-    private var membersSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("Members")
-            if model.detail == nil, model.error == nil {
-                ProgressView().frame(maxWidth: .infinity).padding(20)
-            }
-            VStack(spacing: 0) {
-                ForEach(Array(model.members.enumerated()), id: \.element.id) { index, member in
-                    if index > 0 { Divider().overlay(Theme.line).padding(.leading, 16) }
-                    MemberRow(member: member, isYou: member.personId == app.account?.person.id,
-                              canRemove: model.isOwner && member.personId != app.account?.person.id) { removing = member }
+            if model.isOwner {
+                if !model.invites.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(model.invites.enumerated()), id: \.element.id) { index, invite in
+                            if index > 0 { Divider().overlay(Theme.line).padding(.leading, 64) }
+                            InviteRow(invite: invite) { revoking = invite }
+                        }
+                    }
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                Button { model.issued = nil; model.error = nil; inviting = true } label: {
+                    Label("Invite people", systemImage: "person.badge.plus")
+                }
+                .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
+                .padding(.top, 4)
+                .accessibilityIdentifier("team.invite")
+                Text("People you invite can film, score and go live with the team.")
+                    .font(.footnote).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
+}
+
+private enum LinkSheet: Identifiable {
+    case qr, change
+    var id: Self { self }
 }
 
 /// Where the team's matches go live. Owners connect, pick, reconnect or re-check a channel;

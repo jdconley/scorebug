@@ -530,3 +530,141 @@ it('the shared team stream fixture matches what the server sends', async () => {
     stream: { state: 'live', health: { status: 'good' } },
   });
 });
+
+// ------------------------------------------------------------------ frames
+
+const jpeg = (size = 1024) => {
+  const bytes = new Uint8Array(size).map((_, i) => (i * 7 + 3) & 0xff);
+  bytes.set([0xff, 0xd8]);
+  bytes.set([0xff, 0xd9], size - 2);
+  return bytes;
+};
+const putFrame = (who: Person, deviceId: string, epoch: number, bytes: BodyInit = jpeg()) =>
+  h.call(`/v1/teams/${who.teamId}/camera/frame?deviceId=${deviceId}&epoch=${epoch}`, {
+    method: 'PUT',
+    headers: { ...h.auth(who.token), 'content-type': 'image/jpeg' },
+    body: bytes,
+  });
+const getFrame = (who: Person, fps: number, headers: Record<string, string> = {}) =>
+  h.call(`/v1/teams/${who.teamId}/camera/frame?fps=${fps}`, {
+    headers: { ...h.auth(who.token), ...headers },
+  });
+
+it('serves the latest frame only while someone asks, and the camera hears of the ask', async () => {
+  const owner = await ownerWithTeam(h);
+  const member = await memberOf(owner);
+  await claim(owner, 'phone-a', 'A phone');
+  expect((await heartbeat(owner, { deviceId: 'phone-a', epoch: 1 })).preview).toBeNull();
+
+  expect((await getFrame(member, 2)).status).toBe(204);
+  expect((await heartbeat(owner, { deviceId: 'phone-a', epoch: 1 })).preview).toEqual({ fps: 2 });
+
+  const sent = jpeg();
+  const stored = await putFrame(owner, 'phone-a', 1, sent);
+  expect(stored.status).toBe(200);
+  expect(await body(stored)).toEqual({ preview: { fps: 2 } });
+
+  const got = await getFrame(member, 1);
+  expect(got.status).toBe(200);
+  expect(got.headers.get('content-type')).toBe('image/jpeg');
+  expect(got.headers.get('cache-control')).toBe('no-store');
+  expect(got.headers.get('x-frame-age-ms')).toMatch(/^\d+$/);
+  expect([...new Uint8Array(await got.arrayBuffer())]).toEqual([...sent]);
+  const etag = got.headers.get('etag')!;
+  expect(etag).toMatch(/^"\d+"$/);
+  expect((await getFrame(member, 1, { 'if-none-match': etag })).status).toBe(304);
+  expect((await getFrame(member, 1, { 'if-none-match': `W/${etag}` })).status).toBe(304);
+  expect((await getFrame(member, 1, { 'if-none-match': `"0", ${etag}` })).status).toBe(304);
+  await putFrame(owner, 'phone-a', 1);
+  expect((await getFrame(member, 1, { 'if-none-match': etag })).status).toBe(200);
+});
+
+it('a new claim clears the frame and the old camera can no longer upload', async () => {
+  const owner = await ownerWithTeam(h);
+  const member = await memberOf(owner);
+  expect((await claim(owner, 'phone-a', 'A phone')).preview).toBeNull();
+  await getFrame(member, 1);
+  expect((await putFrame(owner, 'phone-a', 1)).status).toBe(200);
+  expect((await getFrame(member, 1)).status).toBe(200);
+
+  expect((await claim(member, 'phone-b', 'B phone')).preview).toEqual({ fps: 1 });
+  const old = await putFrame(owner, 'phone-a', 1);
+  expect(old.status).toBe(409);
+  expect(await body(old)).toEqual({ error: 'not_camera' });
+  expect((await getFrame(member, 1)).status).toBe(204);
+});
+
+it('refuses anything but a JPEG of at most 60 000 bytes', async () => {
+  const owner = await ownerWithTeam(h);
+  await claim(owner, 'phone-a', 'A phone');
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  for (const bad of [png, new Uint8Array(0), jpeg(60_001)]) {
+    const response = await putFrame(owner, 'phone-a', 1, bad);
+    expect(response.status).toBe(400);
+    expect(await body(response)).toMatchObject({ error: 'invalid_frame' });
+  }
+  expect((await putFrame(owner, 'phone-a', 1, jpeg(60_000))).status).toBe(200);
+});
+
+it('keeps frames from non-members', async () => {
+  const owner = await ownerWithTeam(h);
+  const other = await ownerWithTeam(h, 'stranger@example.com');
+  const stranger = { token: other.token, teamId: owner.teamId };
+  for (const response of [await getFrame(stranger, 1), await putFrame(stranger, 'phone-a', 1)]) {
+    expect(response.status).toBe(404);
+    expect(await body(response)).toEqual({ error: 'team_not_found' });
+  }
+});
+
+it('stops asking for a preview 10 s after the last ask', async () => {
+  const owner = await ownerWithTeam(h);
+  await claim(owner, 'phone-a', 'A phone');
+  await getFrame(owner, 1);
+  const at = Date.now();
+  await runInDurableObject(env.TEAM.getByName(owner.teamId), (instance: TeamObject) => {
+    (instance.stream as unknown as { now: () => number }).now = () => at + 10_001;
+  });
+  expect((await heartbeat(owner, { deviceId: 'phone-a', epoch: 1 })).preview).toBeNull();
+});
+
+it('refuses a frame whose camera was replaced while it uploaded', async () => {
+  const owner = await ownerWithTeam(h);
+  const member = await memberOf(owner);
+  await claim(owner, 'phone-a', 'A phone');
+  await getFrame(owner, 1);
+  await runInDurableObject(env.TEAM.getByName(owner.teamId), async (instance: TeamObject) => {
+    const stream = instance.stream;
+    const check = stream.isCurrentCamera.bind(stream);
+    // Phone B's claim lands right after the route's first check, before the frame is stored.
+    vi.spyOn(stream, 'isCurrentCamera').mockImplementationOnce((deviceId, epoch) => {
+      const current = check(deviceId, epoch);
+      void stream.claimCamera('phone-b', 'B phone');
+      return current;
+    });
+    const response = await putFrame(owner, 'phone-a', 1);
+    expect(response.status).toBe(409);
+    expect(await body(response)).toEqual({ error: 'not_camera' });
+  });
+  expect((await getFrame(member, 1)).status).toBe(204);
+});
+
+it('caps a frame sent without a Content-Length', async () => {
+  const owner = await ownerWithTeam(h);
+  await claim(owner, 'phone-a', 'A phone');
+  const chunked = (size: number) =>
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(jpeg(size));
+        controller.close();
+      },
+    });
+  const send = (size: number) =>
+    h.call(`/v1/teams/${owner.teamId}/camera/frame?deviceId=phone-a&epoch=1`, {
+      method: 'PUT',
+      headers: h.auth(owner.token),
+      body: chunked(size),
+      duplex: 'half',
+    } as RequestInit);
+  expect((await send(60_001)).status).toBe(400);
+  expect((await send(60_000)).status).toBe(200);
+});

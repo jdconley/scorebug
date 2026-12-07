@@ -18,7 +18,9 @@
     "LIVE_STREAM_CAP": "5",
     "SCORE_DELAY_MS": "1100",
     "VIDEO_PROFILE": "1080p30",
-    "DEV_PUBLISH_URL": ""
+    "DEV_PUBLISH_URL": "",
+    "DEV_PLAYBACK_URL": "",
+    "DEV_MEDIA_ORIGIN": ""
   },
   "assets": { "directory": "../../../apps/control-plane/public", "binding": "ASSETS", "run_worker_first": ["/media/*.mp4"] },
   "d1_databases": [{ "binding": "DB", "database_name": "scorebug-dev", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../../../apps/control-plane/migrations" }],

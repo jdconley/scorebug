@@ -82,6 +82,24 @@ import ScorebugCore
         }
     }
 
+    /// Owners: the team's watch link becomes `<server>/<slug>`. Typed in any case; checked as the
+    /// server checks it before anything is sent.
+    @discardableResult func setSlug(_ text: String, app: AppModel) async -> Bool {
+        let slug = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard slug != detail?.team.slug, slug != app.teams.first(where: { $0.id == teamId })?.slug else { return true }
+        guard TeamSlug.isValid(slug) else {
+            error = TeamSlug.reserved.contains(slug) ? Self.slugTaken : "Use 3 to 40 letters, numbers and dashes"
+            return false
+        }
+        return await run(app) { client, token in
+            let team = try await client.setTeamSlug(self.teamId, slug: slug, token: token)
+            self.detail?.team = team
+            await app.refreshMe()
+        }
+    }
+
+    static let slugTaken = "That link is taken"
+
     /// An email invite only works for that Google account; a link invite works for anyone who has it.
     @discardableResult func invite(email: String?, app: AppModel) async -> TeamInviteIssued? {
         let address = email?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,6 +169,8 @@ import ScorebugCore
             return "A team needs an owner, so its only owner can't leave or be removed."
         case MatchClientError.http(409, "invite_limit"):
             return "This team has too many open invites. Revoke some first."
+        case MatchClientError.http(409, "slug_taken"):
+            return slugTaken
         case MatchClientError.forbidden:
             return "Only a team owner can do that."
         case MatchClientError.http(409, "youtube_needs_reconnect"):

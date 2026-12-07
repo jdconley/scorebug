@@ -1,16 +1,19 @@
 import ScorebugCore
 import SwiftUI
 
-/// Scoring the team's matches one after another, or one match joined with a code. Portrait, no
-/// camera. Top to bottom: leave, the stream's status and the menu; the match picker; then the
-/// two team-colored halves (left and right as the court is filmed) once the match has started,
-/// or, between matches, the next match with Start match.
+/// Scoring the team's matches one after another, or one match joined with a code. Portrait.
+/// Top to bottom: leave, the stream's status and the menu; the match picker; for a team member,
+/// the camera's picture (shut to one row, or open no taller than 180 pt); then the two
+/// team-colored halves (left and right as the court is filmed) once the match has started, or,
+/// between matches, the next match with Start match.
 struct ScorerScreen: View {
     @ObservedObject var app: AppModel
     @ObservedObject var watch: PhoneWatchLink
     @StateObject private var day: MatchDayModel
     @State private var confirmLeave = false
     @State private var question: MatchQuestion?
+    @State private var sharingLink = false
+    @State private var watching = false
 
     init(app: AppModel, source: MatchDayModel.Source, watch: PhoneWatchLink) {
         self.app = app
@@ -19,12 +22,21 @@ struct ScorerScreen: View {
     }
 
     private var isGuest: Bool { if case .guest = day.source { true } else { false } }
+    /// The team, for a member: its watch link and the camera's picture.
+    private var team: TeamMembership? {
+        guard case .team(let access, _, _) = day.source else { return nil }
+        return app.teams.first { $0.id == access.teamId }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             topBar
             if let match = day.selected {
                 MatchPicker(day: day, match: match, isGuest: isGuest)
+            }
+            if case .team(let access, _, _) = day.source, let endpoint = try? ScoringEndpoint(access.endpoint) {
+                ScorerCameraPreview(access: access, endpoint: endpoint, cameraName: day.stream?.camera?.deviceName,
+                                    canWatch: day.stream?.state == .live && team != nil) { watching = true }
             }
             if let message = day.problem {
                 ProblemNote(text: message).accessibilityIdentifier("scorer.dayProblem")
@@ -40,6 +52,14 @@ struct ScorerScreen: View {
             Text(isGuest ? "You can join again with the same code." : "The team's matches carry on.")
         }
         .matchQuestions(day, $question, id: "scorer")
+        .sheet(isPresented: $sharingLink) {
+            if let team { WatchLinkSheet(app: app, team: team, base: app.server.url, canEdit: team.isOwner) }
+        }
+        .fullScreenCover(isPresented: $watching) {
+            if let team {
+                WatchStreamView(url: team.watchPlayerURL(base: app.server.url), link: team.watchURL(base: app.server.url), title: team.name)
+            }
+        }
         .task {
             OrientationLock.set(.portrait, rotateTo: .portrait)
             day.feedback = { Haptics.play($0) }
@@ -77,11 +97,10 @@ struct ScorerScreen: View {
         .padding(.top, 8)
     }
 
-    /// End set and End match while scoring, and the watch link.
+    /// End set and End match while scoring, and the team's watch link.
     @ViewBuilder private var menu: some View {
         let board = day.board.flatMap { $0.isActive ? $0 : nil }
-        let url = day.stream?.youtube?.url
-        if board != nil || url != nil {
+        if board != nil || team != nil {
             Menu {
                 if let board {
                     Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
@@ -90,8 +109,8 @@ struct ScorerScreen: View {
                     Button(role: .destructive) { question = .endMatch } label: { Label("End match", systemImage: "stop.circle") }
                         .accessibilityIdentifier("scorer.endMatch")
                 }
-                if let url {
-                    WatchLinkMenuItem(url: url, teamName: day.teamName).accessibilityIdentifier("scorer.watchLink")
+                if team != nil {
+                    WatchLinkMenuItem { sharingLink = true }.accessibilityIdentifier("scorer.watchLink")
                 }
             } label: {
                 circleFace("ellipsis")
@@ -156,6 +175,29 @@ extension ScorerScreen {
             .padding(.bottom, 8)
         }
         .scrollIndicators(.hidden)
+    }
+}
+
+// MARK: Camera
+
+/// The camera's picture for a team member, polled twice a second while it's open.
+private struct ScorerCameraPreview: View {
+    @StateObject private var model: CameraPreviewModel
+    let cameraName: String?
+    let canWatch: Bool
+    let watch: () -> Void
+
+    init(access: TeamAccess, endpoint: ScoringEndpoint, cameraName: String?, canWatch: Bool, watch: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: CameraPreviewModel(access: access, fps: 2, client: {
+            MatchHTTPClient(endpoint: endpoint).team($0.teamId)
+        }))
+        self.cameraName = cameraName
+        self.canWatch = canWatch
+        self.watch = watch
+    }
+
+    var body: some View {
+        CameraPreviewPanel(model: model, cameraName: cameraName, canWatch: canWatch, watch: watch)
     }
 }
 

@@ -35,22 +35,26 @@ scoring screens use Team 1, Team 2 and the team names.
    back to Welcome.
 2. **Home (the Schedule).** One team's day; tap the team name to switch teams, **Join with a code**
    or make a **New team**. The people button opens Team and the gear opens Settings. At the top, the
-   team's one stream, kept short: **Start stream** (any member), then one line with LIVE, its
-   health (`Good · 1080p`) and when it ends (`Ends 10:45 PM`, or `Ends in 25 min` in amber), and
-   one with the camera phone (or **No camera**) and **Share** for the YouTube link. Tap the card
-   for the stream's details: **Show camera between matches**, **Add 2 hours** and **End stream**
-   (owners). Below, **Today**: the match on air, the next one, later ones (time, court,
-   tournament) and those ended in the last day with their final score. Tap a match to score it;
-   swipe or hold an upcoming one to edit or delete it; **Reorder** drags the ones at any time
-   (timed ones keep time order). **Add match**
-   opens the match editor. **Recordings** is at the end. **Score** and **Camera** stay at the
-   bottom edge.
-3. **Team.** Tap a team on Home. The owner connects the team's YouTube channel once with **Connect a
-   YouTube channel**, and can switch channels, **Reconnect YouTube**, or **Check again** while a new
-   channel waits out YouTube's 24 hours before it can stream. Members go live on that channel with no
-   YouTube setup of their own. The owner also renames the team, invites people (**Invite people**, by
-   email or with a link and an eight-character code), revokes invites and removes members. Anyone can
-   **Leave team**.
+   team's one stream, kept short: a status row (**OFF**, **STARTING**, or **LIVE** with health
+   `Good · 1080p` and when it ends, `Ends 10:45 PM` or `Ends in 25 min` in amber), a watch row in
+   every state (a 16:9 live poster tile with play glyph while live that opens the full-screen
+   `/:slug/player` stream viewer, or the team's crest tile when off that opens the watch link
+   sheet; the team's `scorebug.live/<slug>` link; and a Share circle), and then the camera phone
+   row while running or **Start stream** (any member) while off. Tap the status or camera row for
+   the stream's details: **Also on YouTube**, **Show camera between matches**, **Add 2 hours** and
+   **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
+   court, tournament) and those ended in the last day with their final score. Tap a match to score
+   it; swipe or hold an upcoming one to edit or delete it; **Reorder** drags the ones at any time
+   (timed ones keep time order). **Add match** opens the match editor. **Recordings** is at the
+   end. **Score** and **Camera** stay at the bottom edge.
+3. **Team.** Tap the people button on Home. Near the top, **Watch link** shows the team's permanent
+   `scorebug.live/<slug>` URL, a scannable QR code (tap for the full-screen sheet), **Share** and
+   (for owners) **Change link**. Below, the owner connects the team's YouTube channel once with
+   **Connect a YouTube channel**, and can switch channels, **Reconnect YouTube**, or **Check
+   again** while a new channel waits out YouTube's 24 hours before it can stream. Members go live
+   on that channel with no YouTube setup of their own. The owner also renames the team, invites
+   people (**Invite people**, by email or with a link and an eight-character code), revokes invites
+   and removes members. Anyone can **Leave team**.
 4. **Links.** `https://scorebug.live/invite/<code>` opens a team invite and
    `https://scorebug.live/join/<code>` joins one match as a scorer. The app always asks before it
    joins. The Worker serves the `apple-app-site-association` file for these universal links.
@@ -78,7 +82,9 @@ scoring screens use Team 1, Team 2 and the team names.
    phone keeps recording (REC, still rolling over at each match end) until its shutter stops it.
    **•••** has **Swap sides**, **End set**,
    **End match**, **Invite scorer** (a QR code, a six-character code and a share link), **Share
-   watch link** and **How it works**, the animation shown the first time.
+   watch link** (the team's permanent `scorebug.live/<slug>` link and QR code) and **How it works**,
+   the animation shown the first time. While a teammate has the camera preview open on a scoring
+   phone or Watch, the camera phone also uploads small 480×270 preview JPEGs at 1–2 fps.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
    **Undo last point**, or **Keep playing**. After a set ends: "Teams switching sides?" with **Yes,
    switch** or **Keep sides**.
@@ -86,7 +92,10 @@ scoring screens use Team 1, Team 2 and the team names.
    match with the code or the link. The scorer is portrait. At the top: leave, the stream's status
    (`Live · Good`, `Live · Poor`, `Starting…`, `Off` or `No camera`) and **•••** (**End set**,
    **End match**, **Share watch link**). Below, the match picker: every match not over, the one on
-   air or else the next one first (a code scorer has only its match). Once the match has started,
+   air or else the next one first (a code scorer has only its match). For team members, a
+   collapsible **Camera** preview sits between the picker and the board (collapsed by default;
+   expanded, it polls at 2 fps only while open, stays capped at 180 pt so the score halves keep
+   their room on SE, and offers **Watch stream** while live). Once the match has started,
    two large team-colored halves, **Undo**, **Swap sides** and the same set-point prompts. Between
    matches, the next one ("Next · 9:30 AM · Court 3") with **Start match**, which puts it on air;
    if another match is still going it asks "End Eagles vs Hawks first?" (**End it** or **Keep
@@ -116,7 +125,9 @@ local Worker (`AppUITests/LocalWorker`) accepts.
 
 The Watch needs no setup. While the paired iPhone has a match open, filming or scoring, the Watch
 shows two team-colored halves in court-side order: tap to score, long-press or the undo button to
-undo, swap sides, the set-point prompt and a LIVE indicator. Taps go to the iPhone over
+undo, swap sides, the set-point prompt and a LIVE indicator. **More → Camera** shows the team
+camera's latest preview frame (up to ~1 fps, relayed by the paired iPhone only while the sheet is
+open). Taps go to the iPhone over
 WatchConnectivity and run through the iPhone's own scoring outbox, so the Watch holds no server
 credential. With no match open the Watch shows "No match yet". It needs the iPhone in range.
 

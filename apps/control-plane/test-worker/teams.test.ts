@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
-import { harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
+import { Directory } from '../src/worker/directory.js';
+import { count, harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 let h: Harness;
 beforeEach(() => {
@@ -20,7 +21,8 @@ it('owner creates a team', async () => {
     { headers: h.auth(token) },
   );
   expect(response.status).toBe(201);
-  const body = (await response.json()) as { team: { id: string }; role: string };
+  const body = (await response.json()) as { team: { id: string; slug: string }; role: string };
+  expect(body.team.slug).toMatch(/^wildcats-14u-[2-9a-hjkmnp-z]{5}$/);
   expect(body).toMatchObject({
     team: { name: 'Wildcats 14U', shortName: 'Wildcats', color: '#2563EB' },
     role: 'owner',
@@ -32,6 +34,7 @@ it('owner creates a team', async () => {
       name: 'Wildcats 14U',
       shortName: 'Wildcats',
       color: '#2563EB',
+      slug: body.team.slug,
       role: 'owner',
     },
   ]);
@@ -294,4 +297,118 @@ it('one person on two teams sees both in /v1/me', async () => {
       [b.teamId, 'member'],
     ].sort(),
   );
+});
+
+const patchTeam = (token: string, teamId: string, body: unknown) =>
+  h.call(`/v1/teams/${teamId}`, {
+    method: 'PATCH',
+    headers: { ...h.auth(token), 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+const slugOf = async (token: string, teamId: string) =>
+  (
+    (await (await h.call(`/v1/teams/${teamId}`, { headers: h.auth(token) })).json()) as {
+      team: { slug: string };
+    }
+  ).team.slug;
+
+it('a team has a slug that a rename keeps', async () => {
+  const owner = await ownerWithTeam(h, 'owner@example.com', 'Eagles');
+  const slug = await slugOf(owner.token, owner.teamId);
+  expect(slug).toMatch(/^eagles-[2-9a-hjkmnp-z]{5}$/);
+  const response = await patchTeam(owner.token, owner.teamId, { name: 'Hawks' });
+  expect(await response.json()).toMatchObject({ team: { name: 'Hawks', slug } });
+});
+
+it('owner changes the slug and the old one keeps pointing at the team', async () => {
+  const owner = await ownerWithTeam(h, 'owner@example.com', 'Eagles');
+  const old = await slugOf(owner.token, owner.teamId);
+  const response = await patchTeam(owner.token, owner.teamId, { slug: 'eagles-club' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ team: { slug: 'eagles-club' } });
+  const dir = new Directory(env.DB);
+  expect(await dir.teamBySlug('eagles-club')).toMatchObject({
+    team: { id: owner.teamId },
+    current: true,
+  });
+  expect(await dir.teamBySlug(old)).toMatchObject({ team: { id: owner.teamId }, current: false });
+  expect(await dir.teamBySlug('nobody')).toBeNull();
+  // The owner can take an old slug back.
+  expect((await patchTeam(owner.token, owner.teamId, { slug: old })).status).toBe(200);
+  expect(await dir.teamBySlug(old)).toMatchObject({ current: true });
+  expect(await dir.teamBySlug('eagles-club')).toMatchObject({ current: false });
+});
+
+it('another team cannot take a current or an old slug', async () => {
+  const first = await ownerWithTeam(h, 'one@example.com', 'Eagles');
+  const old = await slugOf(first.token, first.teamId);
+  await patchTeam(first.token, first.teamId, { slug: 'eagles-club' });
+  const second = await ownerWithTeam(h, 'two@example.com', 'Hawks');
+  for (const slug of ['eagles-club', old]) {
+    const response = await patchTeam(second.token, second.teamId, { slug });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'slug_taken' });
+  }
+});
+
+it('only the owner changes the slug, and reserved or malformed slugs are refused', async () => {
+  const owner = await ownerWithTeam(h);
+  const { code } = await invite(h, owner.token, owner.teamId);
+  const member = await h.device();
+  await h.json('/v1/team-invites/accept', { code }, { headers: h.auth(member.token) });
+  expect((await patchTeam(member.token, owner.teamId, { slug: 'wildcats-x' })).status).toBe(403);
+  for (const slug of ['support', 'v1', 'A', 'Has Space', 'a--b']) {
+    const response = await patchTeam(owner.token, owner.teamId, { slug });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+  }
+});
+
+it('a team without a slug gets one when read', async () => {
+  const owner = await ownerWithTeam(h);
+  await env.DB.prepare('UPDATE teams SET slug=NULL WHERE id=?').bind(owner.teamId).run();
+  await env.DB.prepare('DELETE FROM team_links WHERE team_id=?').bind(owner.teamId).run();
+  const slug = await slugOf(owner.token, owner.teamId);
+  expect(slug).toMatch(/^wildcats-[2-9a-hjkmnp-z]{5}$/);
+  expect(await slugOf(owner.token, owner.teamId)).toBe(slug);
+  expect(await new Directory(env.DB).teamBySlug(slug)).toMatchObject({ current: true });
+});
+
+it('deleting a team removes its slugs', async () => {
+  const owner = await ownerWithTeam(h);
+  await patchTeam(owner.token, owner.teamId, { slug: 'wildcats-club' });
+  expect(await count('team_links')).toBe(2);
+  const response = await h.call('/v1/me', { method: 'DELETE', headers: h.auth(owner.token) });
+  expect(response.status).toBeLessThan(300);
+  expect(await count('team_links')).toBe(0);
+});
+
+it('a lost backfill race leaves no orphan link', async () => {
+  const owner = await ownerWithTeam(h);
+  await env.DB.prepare('UPDATE teams SET slug=NULL WHERE id=?').bind(owner.teamId).run();
+  await env.DB.prepare('DELETE FROM team_links WHERE team_id=?').bind(owner.teamId).run();
+  const dir = new Directory(env.DB);
+  const stale = (await env.DB.prepare('SELECT * FROM teams WHERE id=?')
+    .bind(owner.teamId)
+    .first())!;
+  const [first, second] = await Promise.all([dir.team(owner.teamId), dir.team(owner.teamId)]);
+  expect(second?.slug).toBe(first?.slug);
+  // A reader holding the pre-backfill row loses the UPDATE.
+  const late = await (
+    dir as unknown as { withSlug(row: unknown): Promise<{ slug: string }> }
+  ).withSlug(stale);
+  expect(late.slug).toBe(first?.slug);
+  expect(await count('team_links')).toBe(1);
+});
+
+it('a team cannot take a slug another team holds, even by race', async () => {
+  const one = await ownerWithTeam(h, 'one@example.com', 'Eagles');
+  const two = await ownerWithTeam(h, 'two@example.com', 'Hawks');
+  const dir = new Directory(env.DB);
+  const results = await Promise.all([
+    dir.setSlug(one.teamId, 'shared-x'),
+    dir.setSlug(two.teamId, 'shared-x'),
+  ]);
+  expect(results.sort()).toEqual(['ok', 'taken']);
+  expect(await count('team_links')).toBe(3);
 });

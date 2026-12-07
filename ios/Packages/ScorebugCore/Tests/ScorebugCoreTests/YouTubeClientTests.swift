@@ -72,7 +72,7 @@ final class YouTubeClientTests: XCTestCase {
     }
 
     func testTeamDetailAndMatchReadsCarryYouTube() throws {
-        let team = ##"{"id":"t1","name":"Cascade","shortName":"CASCADE","color":"#2563EB","createdAt":"t"}"##
+        let team = ##"{"id":"t1","name":"Cascade","shortName":"CASCADE","color":"#2563EB","slug":"cascade-k3f9x","createdAt":"t"}"##
         let none = try JSONDecoder().decode(TeamDetail.self, from: Data(##"{"team":\##(team),"role":"member","members":[],"youtube":null}"##.utf8))
         XCTAssertNil(none.youtube)
         let unknown = try JSONDecoder().decode(TeamYouTube.self, from: Data(##"{"connectionId":"c","channelTitle":"W","status":"future","connectedBy":"p"}"##.utf8))

@@ -45,8 +45,9 @@ struct SectionLabel: View {
     }
 }
 
-/// `destructive`: a surface button with live-red text (End stream, Delete match).
-enum ButtonKind { case primary, live, surface, destructive }
+/// `raised`: a secondary button on a surface card. `destructive`: raised with live-red text (End
+/// stream, Delete match).
+enum ButtonKind { case primary, live, surface, raised, destructive }
 
 struct BigButtonStyle: ButtonStyle {
     var kind: ButtonKind = .primary
@@ -64,7 +65,7 @@ struct BigButtonStyle: ButtonStyle {
     private var foreground: Color {
         switch kind {
         case .primary: Theme.ground
-        case .live, .surface: Theme.text
+        case .live, .surface, .raised: Theme.text
         case .destructive: Theme.live
         }
     }
@@ -73,7 +74,7 @@ struct BigButtonStyle: ButtonStyle {
         case .primary: Theme.text
         case .live: Theme.live
         case .surface: Theme.surface
-        case .destructive: Theme.raised
+        case .raised, .destructive: Theme.raised
         }
     }
 }

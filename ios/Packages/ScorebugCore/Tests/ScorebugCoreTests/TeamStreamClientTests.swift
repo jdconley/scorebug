@@ -92,7 +92,7 @@ final class TeamStreamClientTests: XCTestCase {
     }
 
     func testOffStreamDecodesNullsAndEveryHealthStatus() throws {
-        let off = #"{"id":null,"state":"off","startedAt":null,"endsAt":null,"endingSoon":false,"onAirMatchId":null,"nextMatchId":null,"showCameraBetweenMatches":true,"camera":null,"health":null,"youtube":null}"#
+        let off = #"{"id":null,"state":"off","startedAt":null,"endsAt":null,"endingSoon":false,"onAirMatchId":null,"nextMatchId":null,"showCameraBetweenMatches":true,"camera":null,"health":null,"youtube":null,"posterUrl":null}"#
         let view = try JSONDecoder().decode(TeamStreamView.self, from: Data(off.utf8))
         XCTAssertEqual(view.state, .off)
         XCTAssertFalse(view.isLive)
@@ -274,6 +274,87 @@ final class TeamStreamClientTests: XCTestCase {
         let off = try Recorder(replies: ["POST /control/v1/teams/t1/stream/extend": (409, #"{"error":"stream_off"}"#)]).client().team("t1")
         do { _ = try await off.extendStream(token: "session"); XCTFail("Should throw") }
         catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 409, code: "stream_off")) }
+    }
+
+    // MARK: Camera frames
+
+    private final class Captured: @unchecked Sendable { var request: URLRequest? }
+
+    private func frameClient(status: Int, headers: [String: String] = [:], body: Data = Data(), _ captured: Captured) throws -> MatchHTTPClient.TeamClient {
+        MatchHTTPClient(endpoint: try ScoringEndpoint("https://example.com/control/"), transport: { request in
+            captured.request = request
+            return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
+        }).team("t")
+    }
+
+    func testUploadFrameSendsTheExactBytesAndDecodesThePreviewRequest() async throws {
+        let jpeg = Data([0xFF, 0xD8, 0x00, 0x01, 0xFF, 0xD9])
+        let captured = Captured()
+        let team = try frameClient(status: 200, body: Data(#"{"preview":{"fps":2}}"#.utf8), captured)
+        let preview = try await team.uploadFrame(jpeg, deviceId: "d", epoch: 3, token: "session")
+        XCTAssertEqual(preview, PreviewRequest(fps: 2))
+        let request = try XCTUnwrap(captured.request)
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.url?.path, "/control/v1/teams/t/camera/frame")
+        XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems,
+                       [URLQueryItem(name: "deviceId", value: "d"), URLQueryItem(name: "epoch", value: "3")])
+        XCTAssertEqual(request.httpBody, jpeg)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
+
+        let none = try await frameClient(status: 200, body: Data(#"{"preview":null}"#.utf8), Captured())
+            .uploadFrame(jpeg, deviceId: "d", epoch: 3, token: "session")
+        XCTAssertNil(none)
+    }
+
+    func testUploadFrameFromAFormerCameraThrowsNotCamera() async throws {
+        let team = try frameClient(status: 409, body: Data(#"{"error":"not_camera"}"#.utf8), Captured())
+        do { _ = try await team.uploadFrame(Data([1]), deviceId: "d", epoch: 3, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 409, code: "not_camera")) }
+    }
+
+    func testUploadFrameRejectedAsInvalidSurfacesTheCode() async throws {
+        let team = try frameClient(status: 400, body: Data(#"{"error":"invalid_frame"}"#.utf8), Captured())
+        do { _ = try await team.uploadFrame(Data([1]), deviceId: "d", epoch: 3, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 400, code: "invalid_frame")) }
+    }
+
+    func testFrameFetchMapsUnauthorizedAndOtherSuccessStatuses() async throws {
+        let unauthorized = try frameClient(status: 401, Captured())
+        do { _ = try await unauthorized.frame(fps: 1, ifNoneMatch: nil, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .unauthorized) }
+        let partial = try frameClient(status: 206, headers: ["ETag": "\"1\"", "X-Frame-Age-Ms": "1"], body: Data([1]), Captured())
+        do { _ = try await partial.frame(fps: 1, ifNoneMatch: nil, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 206, code: nil)) }
+    }
+
+    func testFrameFetchHandlesFrameUnchangedAndNone() async throws {
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let captured = Captured()
+        let fetched = try await frameClient(status: 200, headers: ["ETag": "\"4\"", "X-Frame-Age-Ms": "1500", "Content-Type": "image/jpeg"],
+                                            body: jpeg, captured).frame(fps: 2, ifNoneMatch: "\"3\"", token: "session")
+        XCTAssertEqual(fetched, .frame(CameraFrame(jpeg: jpeg, age: .milliseconds(1500), tag: "\"4\"")))
+        let request = try XCTUnwrap(captured.request)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/control/v1/teams/t/camera/frame")
+        XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "fps", value: "2")])
+        XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), "\"3\"")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "image/jpeg")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
+
+        let unchanged = try await frameClient(status: 304, Captured()).frame(fps: 1, ifNoneMatch: "\"4\"", token: "session")
+        XCTAssertEqual(unchanged, .unchanged)
+        let none = try await frameClient(status: 204, Captured()).frame(fps: 1, ifNoneMatch: nil, token: "session")
+        XCTAssertEqual(none, .none)
+        let first = Captured()
+        _ = try await frameClient(status: 204, first).frame(fps: 1, ifNoneMatch: nil, token: "session")
+        XCTAssertNil(first.request?.value(forHTTPHeaderField: "If-None-Match"))
+    }
+
+    func testFrameFetchWithoutAnETagIsAnInvalidResponse() async throws {
+        let team = try frameClient(status: 200, headers: ["X-Frame-Age-Ms": "10"], body: Data([1]), Captured())
+        do { _ = try await team.frame(fps: 1, ifNoneMatch: nil, token: "session"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .invalidResponse) }
     }
 
     func testCameraClaimAndHeartbeat() async throws {

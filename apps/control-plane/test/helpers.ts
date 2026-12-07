@@ -39,6 +39,7 @@ export const OFF_STREAM: TeamStreamView = {
   camera: null,
   health: null,
   youtube: null,
+  posterUrl: null,
 };
 
 /** The match and invite routes, composed as the TeamObject composes them. */

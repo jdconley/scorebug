@@ -93,7 +93,17 @@ export class FakeYouTube implements YouTubeApi {
 type FakeOutput = { uid: string; url: string; streamKey: string };
 
 export class FakeStream implements StreamApi {
-  readonly inputs = new Map<string, { name: string; createdAt: number }>();
+  readonly inputs = new Map<string, { name: string; createdAt: number; recording: boolean }>();
+  /** Recorded video uids by input uid. */
+  readonly recordings = new Map<string, string[]>();
+  readonly created: { name: string; record: boolean }[] = [];
+  readonly recordingSets: { uid: string; record: boolean }[] = [];
+  readonly deletedRecordings: string[] = [];
+  failDeleteRecordings = false;
+  /** How many recordings the next deleteRecordings reports as still in progress. */
+  pendingRecordings = 0;
+  /** Whether the container was still running at each deleteRecordings call. */
+  readonly containerRunningAtDelete: boolean[] = [];
   /** Live outputs by input uid. */
   readonly liveOutputs = new Map<string, FakeOutput[]>();
   readonly deleted: string[] = [];
@@ -104,9 +114,9 @@ export class FakeStream implements StreamApi {
   private next = 0;
   private nextOutput = 0;
 
-  add(name: string, createdAt = Date.now()): string {
+  add(name: string, createdAt = Date.now(), recording = false): string {
     const uid = `input${++this.next}`;
-    this.inputs.set(uid, { name, createdAt });
+    this.inputs.set(uid, { name, createdAt, recording });
     return uid;
   }
   private liveInput(uid: string): LiveInput {
@@ -115,12 +125,33 @@ export class FakeStream implements StreamApi {
       publishUrl: `srt://live.cloudflare.example:778?passphrase=pub-${uid}&streamid=${uid}-publish`,
       readUrl: `rtmps://live.cloudflare.example:443/live/play-${uid}`,
       ingestUrl: `rtmps://live.cloudflare.example:443/live/ingest-${uid}`,
+      playbackUrl: `https://customer-x.cloudflarestream.example/${uid}/manifest/video.m3u8`,
+      recording: this.inputs.get(uid)?.recording ?? false,
     };
   }
-  async createInput(name: string): Promise<LiveInput> {
+  async createInput(name: string, options: { record: boolean }): Promise<LiveInput> {
     this.calls.push('createInput');
     if (this.failCreate) throw new StreamError('stream_unavailable');
-    return this.liveInput(this.add(name));
+    this.created.push({ name, record: options.record });
+    return this.liveInput(this.add(name, Date.now(), options.record));
+  }
+  async setRecording(uid: string, record: boolean): Promise<LiveInput | null> {
+    this.calls.push('setRecording');
+    this.recordingSets.push({ uid, record });
+    const input = this.inputs.get(uid);
+    if (!input) return null;
+    input.recording = record;
+    return this.liveInput(uid);
+  }
+  async deleteRecordings(inputUid: string): Promise<{ deleted: number; pending: number }> {
+    this.calls.push('deleteRecordings');
+    this.containerRunningAtDelete.push(current.container.running);
+    if (this.failDeleteRecordings) throw new StreamError('stream_unavailable');
+    const videos = this.recordings.get(inputUid) ?? [];
+    this.deletedRecordings.push(...videos);
+    this.recordings.delete(inputUid);
+    const pending = this.pendingRecordings;
+    return { deleted: videos.length, pending };
   }
   async input(uid: string): Promise<LiveInput | null> {
     this.calls.push('input');

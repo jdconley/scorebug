@@ -66,9 +66,11 @@ public struct Team: Codable, Equatable, Sendable, Identifiable {
     public var name: String
     public var shortName: String
     public var color: String
+    /// The team's watch-link name: scorebug.live/<slug>.
+    public var slug: String
 
-    public init(id: String, name: String, shortName: String, color: String) {
-        self.id = id; self.name = name; self.shortName = shortName; self.color = color
+    public init(id: String, name: String, shortName: String, color: String, slug: String) {
+        self.id = id; self.name = name; self.shortName = shortName; self.color = color; self.slug = slug
     }
 }
 
@@ -78,15 +80,21 @@ public struct TeamMembership: Codable, Equatable, Sendable, Identifiable {
     public var name: String
     public var shortName: String
     public var color: String
+    public var slug: String
     public var role: TeamRole
 
-    public init(id: String, name: String, shortName: String, color: String, role: TeamRole) {
-        self.id = id; self.name = name; self.shortName = shortName; self.color = color; self.role = role
+    public init(id: String, name: String, shortName: String, color: String, slug: String, role: TeamRole) {
+        self.id = id; self.name = name; self.shortName = shortName; self.color = color; self.slug = slug; self.role = role
     }
     public init(team: Team, role: TeamRole) {
-        self.init(id: team.id, name: team.name, shortName: team.shortName, color: team.color, role: role)
+        self.init(id: team.id, name: team.name, shortName: team.shortName, color: team.color, slug: team.slug, role: role)
     }
-    public var team: Team { Team(id: id, name: name, shortName: shortName, color: color) }
+    public var team: Team { Team(id: id, name: name, shortName: shortName, color: color, slug: slug) }
+
+    /// The page anyone can watch the team on: `base/<slug>`.
+    public func watchURL(base: URL) -> URL { base.appendingPathComponent(slug) }
+    /// The bare player, for embedding: `base/<slug>/player`.
+    public func watchPlayerURL(base: URL) -> URL { watchURL(base: base).appendingPathComponent("player") }
     public var isOwner: Bool { role == .owner }
 }
 

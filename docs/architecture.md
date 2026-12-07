@@ -15,9 +15,11 @@ flowchart LR
     Camera -->|RTMPS playback| Container[Team container: compositor + FFmpeg]
     Container -->|RTMPS| View[Stream input: view]
     View -->|live output| YouTube[YouTube liveBroadcast]
-    Phone -->|HTTPS| Worker[Cloudflare Worker]
-    Scorer[Scoring iPhones] -->|HTTPS| Worker
-    Watch[Apple Watch scoring] <-->|WatchConnectivity| Scorer
+    View -->|HLS + poster| WatchPage[scorebug.live/&lt;slug&gt;]
+    YouTube -->|embed| WatchPage
+    Phone -->|HTTPS + preview JPEG| Worker[Cloudflare Worker]
+    Scorer[Scoring iPhones] -->|HTTPS + preview JPEG| Worker
+    Watch[Apple Watch scoring + camera] <-->|WatchConnectivity| Scorer
     Worker --> D1[(D1)]
     Worker --> Team[TeamObject Durable Object]
     Team -->|starts, stops| Container
@@ -57,11 +59,14 @@ and served at `scorebug.live`. It handles:
   Match-token routes (`/v1/matches/:id/...`) look up the owning team in D1's `match_index`.
 - **Match join codes.** `POST /v1/invites/redeem` routes a 6-character code to its
   team through D1's `match_codes` and needs no account.
-- **Public pages.** The home page, `/support`, `/privacy`, `/terms`, the `/invite/:code` and
-  `/join/:code` landing pages, and the Apple app site association file for
-  universal links (`site.ts`, `site-legal.ts`). The App Store buttons use the
-  `APP_STORE_URL` var and say "Coming soon" while it is empty. Fonts and icons are static assets
-  in `apps/control-plane/public`.
+- **Public pages and team watch pages.** The home page, `/support`, `/privacy`, `/terms`, the
+  `/invite/:code` and `/join/:code` landing pages, and the Apple app site association file for
+  universal links (`site.ts`, `site-legal.ts`). Every team also has a permanent, unlisted
+  (`noindex`) watch page at `/:slug` (plus `/:slug/now` and the bare `/:slug/player` stage in
+  `team-page.ts`, with slugs in `slug.ts`). `public/team.js` polls `/:slug/now` and switches
+  between the live player (YouTube embed with automatic fallback to Cloudflare Stream HLS via
+  native playback or `public/vendor/hls.light.min.js`) and the off-air schedule card without
+  reloading. Fonts, icons and scripts are static assets in `apps/control-plane/public`.
 - **Rate limits.** Cloudflare rate-limit bindings: 20 requests a minute per client
   IP on `/v1/auth/*`, and 10 a minute on match code redemption and team invite
   accept.
@@ -74,10 +79,10 @@ and served at `scorebug.live`. It handles:
 ### D1 (`apps/control-plane/migrations`)
 
 D1 holds everything that crosses teams: people and their Apple and Google identities, session
-tokens (SHA-256 hashes only), sign-in tickets, teams, memberships, team invites (keyed
-hashes of the codes), `match_index`, `match_codes`, YouTube grants and connections,
-and `live_slots` (one row per running team stream). Each team's schedule and matches do not live
-in D1.
+tokens (SHA-256 hashes only), sign-in tickets, teams (with their `slug` and `team_slug_history`
+for redirects), memberships, team invites (keyed hashes of the codes), `match_index`, `match_codes`,
+YouTube grants and connections, and `live_slots` (one row per running team stream). Each team's
+schedule and matches do not live in D1.
 
 ### Team objects
 
@@ -106,7 +111,9 @@ are any), and the container's state.
 **Inputs.** The team has two persistent Stream live inputs, `scorebug:<teamId>:camera` and
 `scorebug:<teamId>:view`. Both are created on the first use, never swept, and deleted only with
 the team. The camera phone publishes SRT to `camera`. The container pulls `camera`'s RTMPS
-playback and pushes its composed RTMPS to `view`.
+playback and pushes its composed RTMPS to `view`. `view` records temporarily so Cloudflare Stream
+serves live HLS and thumbnails to the team watch page; a cleanup alarm deletes finished recordings
+shortly after the stream ends (with the daily sweep as a backstop).
 
 **One container per team stream.** Any member starts the stream; only an owner ends it, extends
 it or changes "Show camera between matches". Starting needs no camera and no YouTube channel.
@@ -149,10 +156,14 @@ frees the slot. The two inputs stay. Every step runs even when one before it fai
 status. `stream-health.ts` combines them into `good`, `fair`, `poor` or `offline`, which every
 screen shows, including the Apple Watch.
 
-**Camera phone.** The camera is the latest phone to claim it (`team-camera.ts`). A claim is a
-take-over: the epoch goes up by one, and the old phone hears `moved` on its next heartbeat (every
-2 seconds) and stops publishing. Only the current camera is given the SRT publish URL, and only
-while the stream is starting or live. It keeps recording locally either way.
+**Camera phone and preview frames.** The camera is the latest phone to claim it (`team-camera.ts`).
+A claim is a take-over: the epoch goes up by one, and the old phone hears `moved` on its next
+heartbeat (every 2 seconds) and stops publishing. Only the current camera is given the SRT publish
+URL, and only while the stream is starting or live. It keeps recording locally either way. When a
+team member opens the camera preview on a scoring phone or Apple Watch, `TeamFrames`
+(`team-frames.ts`) records a 10 s demand window in memory and `CameraState.preview` asks the camera
+phone for 480×270 JPEGs at 1–2 fps. Only the latest frame is held in memory (never written to disk
+or D1) and expires after 10 s.
 
 ### Schedule and matches flow
 
@@ -201,10 +212,11 @@ lost video reached YouTube as smeared blocks). The container holds scene changes
 ## iPhone and Watch apps (`ios/`)
 
 - **Scorebug** (iPhone) starts with a device account, then links Apple or Google. It manages
-  teams, invites and the team's YouTube channel, shows the team's schedule and one stream on
-  Home, and scores. A durable outbox retries scoring commands after network loss without
-  double-counting points. A second phone joins one match with a
-  match join code and takes over scoring.
+  teams, watch links (`scorebug.live/<slug>` with QR code and owner-editable slug), invites and the
+  team's YouTube channel, shows the team's schedule and one stream on Home (with a live poster that
+  opens the in-app `/:slug/player` viewer), and scores (with an on-demand collapsible camera
+  preview). A durable outbox retries scoring commands after network loss without double-counting
+  points. A second phone joins one match with a match join code and takes over scoring.
 - **Camera phone.** Opening the camera screen claims the camera. The phone films, keeps a clean
   local recording with no overlay, and publishes SRT to the team's camera input whenever the
   stream is starting or live. Recording does not depend on the network: it keeps going if the
@@ -216,8 +228,9 @@ lost video reached YouTube as smeared blocks). The container holds scene changes
 - **Stream status.** The phone shows the team stream's state and health (good, fair, poor or
   offline) on Home, the scorer and the camera screen, and sends it to the Watch.
 - **ScorebugWatch** scores from the wrist. It mirrors the match selected on its paired iPhone
-  over WatchConnectivity, shows whether the stream is live and how it is doing, and sends taps
-  back to that phone. It holds no server credential.
+  over WatchConnectivity, shows whether the stream is live and how it is doing, sends taps
+  back to that phone, and can request the camera phone's latest preview frame (~1 fps, relayed by
+  the iPhone) from **More → Camera**. It holds no server credential.
 - Shared Swift packages live in `ios/Packages`. The publisher uses the pinned
   HaishinKit in `vendor/HaishinKit`.
 

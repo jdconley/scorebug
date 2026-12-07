@@ -20,6 +20,7 @@ struct CameraScreen: View {
     @State private var confirmLeave = false
     @State private var question: MatchQuestion?
     @State private var inviting = false
+    @State private var sharingLink = false
     @State private var choosingFormat = false
     @State private var tutorial = false
     @State private var pinchStart: Double?
@@ -36,6 +37,7 @@ struct CameraScreen: View {
     }
 
     private var board: ScoreboardModel? { live.board }
+    private var team: TeamMembership? { app.teams.first { $0.id == live.access.teamId } }
     private var camera: CameraModel { live.camera }
     private var filming: Bool { live.isFilming }
 
@@ -88,6 +90,9 @@ struct CameraScreen: View {
         .matchQuestions(day, $question, id: "live")
         .sheet(isPresented: $inviting) {
             if let gameId = board?.session.credential.gameId { InviteSheet(gameId: gameId, access: live.access) }
+        }
+        .sheet(isPresented: $sharingLink) {
+            if let team { WatchLinkSheet(app: app, team: team, base: app.server.url, canEdit: team.isOwner) }
         }
         .task {
             OrientationLock.set(.landscape, rotateTo: .landscapeRight)
@@ -305,8 +310,8 @@ struct CameraScreen: View {
                 Button { inviting = true } label: { Label("Invite scorer", systemImage: "person.badge.plus") }
                     .accessibilityIdentifier("live.invite")
             }
-            if let url = day.stream?.youtube?.url {
-                WatchLinkMenuItem(url: url, teamName: day.teamName).accessibilityIdentifier("live.watchLink")
+            if team != nil {
+                WatchLinkMenuItem { sharingLink = true }.accessibilityIdentifier("live.watchLink")
             }
             if camera.focusLocked {
                 Button { camera.resetFocus() } label: { Label("Unlock focus", systemImage: "lock.open") }

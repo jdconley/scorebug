@@ -31,7 +31,7 @@ async function forward(
   env: Env,
   teamId: string,
   from: Request | null,
-  init: { member: Member | null; method?: string; path?: string; body?: string },
+  init: { member: Member | null; method?: string; path?: string; body?: BodyInit },
 ): Promise<Response> {
   const url = new URL(from?.url ?? TEAM_OBJECT_ORIGIN);
   if (init.path !== undefined) url.pathname = init.path;
@@ -51,7 +51,7 @@ async function forward(
     headers.set(TIMEZONE_HEADER, timeZone);
   const hasBody = method !== 'GET' && method !== 'HEAD';
   if (hasBody && !from) headers.set('content-type', 'application/json');
-  const body = hasBody ? (init.body ?? (from ? await from.text() : undefined)) : undefined;
+  const body = hasBody ? (init.body ?? (from ? await from.arrayBuffer() : undefined)) : undefined;
   const forwarded = new Request(url, {
     method,
     headers,

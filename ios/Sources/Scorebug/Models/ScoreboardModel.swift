@@ -200,6 +200,7 @@ import ScorebugCore
         case .answerSwap(let switching): answerSwap(switching)
         case .endSet: endSetNow()
         case .endMatch: Task { await endMatch() }
+        case .watchCamera: break // PhoneWatchLink answers this with camera frames; it never reaches scoring.
         }
     }
 
