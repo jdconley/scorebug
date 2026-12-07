@@ -54,10 +54,12 @@ export async function authorizeRequest(
     redirect_uri: redirectUri,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: opts.scope ?? 'matches:read matches:write',
     resource: RESOURCE,
     state,
   });
+  // An empty `scope` sends none.
+  const scope = opts.scope ?? 'matches:read matches:write';
+  if (scope) query.set('scope', scope);
   return { clientId, redirectUri, verifier, state, path: `/authorize?${query}` };
 }
 

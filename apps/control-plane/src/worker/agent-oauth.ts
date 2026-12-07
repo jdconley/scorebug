@@ -27,10 +27,13 @@ export type McpFetch = (
 
 const DAY = 24 * 60 * 60;
 
-/** Per client IP, on every agent OAuth step a client or browser can repeat: registration, the
- * token endpoint, the consent form and the Apple callback. */
-export const agentLimit: MiddlewareHandler<AppEnv> = async (c, next) =>
-  (await limited(c, c.env.AUTH_LIMIT, 'agent')) ?? next();
+/** AUTH_LIMIT per client IP, in a bucket per route group: registration, the consent page and
+ * form, the Apple callback. Not the token endpoint: hosted clients (claude.ai) call it from
+ * egress IPs every user shares, and code/refresh-token secrecy and PKCE already guard it. */
+export const agentLimit =
+  (group: 'register' | 'authorize' | 'apple'): MiddlewareHandler<AppEnv> =>
+  async (c, next) =>
+    (await limited(c, c.env.AUTH_LIMIT, `agent-${group}`)) ?? next();
 
 type AgentOAuth = { server: OAuthAuthorizationServer<Env>; resource: string };
 const servers = new Map<string, AgentOAuth>();
@@ -83,8 +86,7 @@ export function agentOAuthRoutes(mcp: McpFetch): Hono<AppEnv> {
   const resource: Handler<AppEnv> = (c) =>
     resourceServer(c.env).fetch(c.req.raw, c.env, workerCtx(c));
 
-  app.use('/oauth/register', agentLimit);
-  app.use('/oauth/token', agentLimit);
+  app.use('/oauth/register', agentLimit('register'));
   app.all('/.well-known/oauth-authorization-server', authorizationServer);
   app.all('/oauth/*', authorizationServer);
   app.all('/.well-known/oauth-protected-resource/mcp', resource);

@@ -16,7 +16,8 @@ const APPLE_SUB = '001234.web.5678';
 const withApple = () => harness({ env: { APPLE_WEB_SERVICES_ID: SERVICES_ID } });
 
 /** A page's HTML with whitespace runs collapsed, as a browser shows its text. */
-const text = async (response: Response) => (await response.text()).replace(/\s+/g, ' ');
+const text = async (response: Response) =>
+  (await response.text()).replace(/\s+/g, ' ').replace(/&#39;/g, "'");
 
 /** Opens the consent page in a fresh browser. */
 async function consent(h: Harness, opts: Parameters<typeof authorizeRequest>[1] = {}) {
@@ -121,7 +122,9 @@ describe('GET /authorize', () => {
     expect(response.status).toBe(400);
     expect(response.headers.get('location')).toBeNull();
     expect(response.headers.get('content-type')).toMatch(/^text\/html/);
-    expect(await text(response)).toContain('Start again from your AI app.');
+    expect(await text(response)).toContain(
+      "This app isn't registered with Scorebug. Start again from your AI app.",
+    );
   });
 
   it('sends a validated request that fails a later check back to the client', async () => {
@@ -219,6 +222,22 @@ describe('the Google sign-in leg', () => {
     const callback = await b.go(`/v1/auth/google/callback?${new URLSearchParams({ code, state })}`);
     const exchanged = await exchangeCode(h, request, atClient(callback, request).get('code')!);
     expect(((await exchanged.json()) as { scope: string }).scope).toBe('matches:read');
+  });
+
+  it('grants both agent scopes when the client asks for none', async () => {
+    const h = withApple();
+    await h.signIn('sam@example.com');
+    const { request, b, page } = await consent(h, { scope: '' });
+    expect(page).toContain('See your teams and matches');
+    expect(page).toContain('Add, change and remove upcoming matches');
+    const toGoogle = await b.decide(consentHandle(page), 'google');
+    const state = new URL(toGoogle.headers.get('location')!).searchParams.get('state')!;
+    const code = h.google.grant({ email: 'sam@example.com' });
+    const callback = await b.go(`/v1/auth/google/callback?${new URLSearchParams({ code, state })}`);
+    const exchanged = await exchangeCode(h, request, atClient(callback, request).get('code')!);
+    expect(((await exchanged.json()) as { scope: string }).scope).toBe(
+      'matches:read matches:write',
+    );
   });
 
   it('never creates an account: an unknown Google account gets a page', async () => {
@@ -381,26 +400,39 @@ describe('the Apple sign-in leg', () => {
 });
 
 describe('rate limits', () => {
-  it('limits registration, the token endpoint and the consent form per client IP', async () => {
+  const statuses = async (call: () => Response | Promise<Response>) => {
+    const seen: number[] = [];
+    for (let i = 0; i < 25; i++) seen.push((await call()).status);
+    return seen;
+  };
+  const from = (ip: string) => ({ 'cf-connecting-ip': ip });
+
+  it('limits registration, the consent page and form, and the Apple callback per client IP', async () => {
     const h = withApple();
+    const { path } = await authorizeRequest(h);
     for (const call of [
-      () => h.json('/oauth/register', {}, { headers: { 'cf-connecting-ip': '203.0.113.81' } }),
-      () =>
-        h.call('/oauth/token', {
-          method: 'POST',
-          headers: { 'cf-connecting-ip': '203.0.113.82' },
-          body: new URLSearchParams({ grant_type: 'authorization_code' }),
-        }),
+      () => h.json('/oauth/register', {}, { headers: from('203.0.113.81') }),
+      () => h.call(path, { headers: from('203.0.113.82') }),
       () =>
         h.call('/authorize', {
           method: 'POST',
-          headers: { 'cf-connecting-ip': '203.0.113.83' },
+          headers: from('203.0.113.83'),
           body: new URLSearchParams({ handle: 'x', decision: 'cancel' }),
         }),
-    ]) {
-      const statuses: number[] = [];
-      for (let i = 0; i < 25; i++) statuses.push((await call()).status);
-      expect(statuses).toContain(429);
-    }
+      () => h.call('/oauth/apple/callback?state=x&code=y', { headers: from('203.0.113.84') }),
+    ])
+      expect(await statuses(call)).toContain(429);
+  });
+
+  it('never limits the token endpoint: hosted clients share egress IPs', async () => {
+    const h = withApple();
+    const seen = await statuses(() =>
+      h.call('/oauth/token', {
+        method: 'POST',
+        headers: from('203.0.113.85'),
+        body: new URLSearchParams({ grant_type: 'authorization_code' }),
+      }),
+    );
+    expect(seen).not.toContain(429);
   });
 });

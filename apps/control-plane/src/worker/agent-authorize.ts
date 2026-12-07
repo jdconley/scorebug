@@ -139,7 +139,8 @@ export const agentGoogleCallback =
 export function agentAuthorizeRoutes(google: GoogleOAuth, apple: AppleSignIn) {
   const app = new Hono<AppEnv>();
 
-  app.get('/authorize', async (c) => {
+  // GET too: every page view writes a consent transaction to KV.
+  app.get('/authorize', agentLimit('authorize'), async (c) => {
     const { helpers } = agentOAuth(c.env);
     try {
       const request = await helpers.parseAuthRequest(c.req.raw);
@@ -161,7 +162,7 @@ export function agentAuthorizeRoutes(google: GoogleOAuth, apple: AppleSignIn) {
     }
   });
 
-  app.post('/authorize', agentLimit, async (c) => {
+  app.post('/authorize', agentLimit('authorize'), async (c) => {
     const form = await c.req.parseBody();
     const handle = typeof form.handle === 'string' ? form.handle : '';
     const decision = form.decision;
@@ -174,7 +175,8 @@ export function agentAuthorizeRoutes(google: GoogleOAuth, apple: AppleSignIn) {
       if (decision !== 'google' && !(decision === 'apple' && appleEnabled(c.env)))
         return render(errorPage(c, 'expired'), 400);
       const approved = await helpers.approveConsent(c.req.raw, handle);
-      // The scopes the page showed, worked out from the stored request, not the form.
+      // The scopes the page showed, from the stored request, not the form. Not via
+      // approveConsent's `scope`: the stored request is only readable by consuming the handle.
       const request: AuthRequest = {
         ...approved.request,
         scope: grantedScopes(approved.request.scope),
@@ -203,7 +205,7 @@ export function agentAuthorizeRoutes(google: GoogleOAuth, apple: AppleSignIn) {
     }
   });
 
-  app.get('/oauth/apple/callback', agentLimit, async (c) => {
+  app.get('/oauth/apple/callback', agentLimit('apple'), async (c) => {
     let resumed: ResumedUpstream<Upstream>;
     try {
       resumed = await agentOAuth(c.env).helpers.finishUpstream<Upstream>(c.req.raw);
