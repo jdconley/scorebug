@@ -35,7 +35,10 @@ RTMPS ingest URL and the scene: a match's scorebug, or the card shown between ma
     - **Compositor.** A 30 fps clock in Node. Each frame is the camera (or the dead-time
       background when the camera is absent, or hidden between matches) with the overlay
       alpha-blended on top. Sound is the camera's while a match is on air with the camera shown,
-      otherwise silence.
+      otherwise silence. The dead-time background is the screensaver (`src/screensaver/`):
+      riffs on classic screensavers, painted a few frames ahead on two worker threads that stop
+      when the camera is back. `pnpm --filter @scorebug/home-daemon render-screensaver` renders
+      clips of it for review and, with `--realtime`, measures its CPU next to a real encode.
     - **Encoder.** An FFmpeg encoder that turns the frames and sound into H.264 and AAC and
       publishes FLV over RTMPS. It restarts only if it exits or stalls for 15 s.
 - Every scene change waits `SCORE_DELAY_MS`, so the scorebug lines up with the camera's delay.

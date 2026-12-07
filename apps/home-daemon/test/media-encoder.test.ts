@@ -233,7 +233,6 @@ describe('Encoder with FFmpeg', () => {
         return plan;
       },
       layer: () => layer,
-      cardRect: () => null,
     });
     stops.push(
       () => camera.stop(),

@@ -8,7 +8,7 @@ import { Encoder, type EncoderState } from './media/encoder.js';
 import { cardLines, nextCardSvg } from './media/next-card.js';
 import { overlayLayer, type OverlayLayer } from './media/overlay-layer.js';
 import { planFrame, type FramePlan } from './media/scene.js';
-import type { OverlaySize, PixelRect } from './scorebug/layout.js';
+import type { OverlaySize } from './scorebug/layout.js';
 import { renderScorebugRgba, renderSvgRgba } from './scorebug/render.js';
 
 const POLL_MS = 500;
@@ -48,7 +48,6 @@ export type MediaFactory = {
     encoder: CompositorEncoder;
     plan: () => FramePlan;
     layer: () => OverlayLayer;
-    cardRect: () => PixelRect | null;
   }): WorkerCompositor;
 };
 
@@ -65,22 +64,17 @@ export function ffmpegMedia(ffmpegPath: string, log: Logger): MediaFactory {
   };
 }
 
-export type RenderedLayer = { layer: OverlayLayer; cardRect: PixelRect | null };
 export type RenderLayer = (
   scene: TeamScene,
   size: OverlaySize,
   now: number,
-) => Promise<RenderedLayer>;
+) => Promise<OverlayLayer>;
 
 /** The scene's overlay (the scorebug, or the Next card at `now`) as a blendable layer. */
 export const renderLayer: RenderLayer = async (scene, size, now) => {
   if (scene.kind === 'match')
-    return {
-      layer: overlayLayer(await renderScorebugRgba(scene.overlay, size), size),
-      cardRect: null,
-    };
-  const { svg, rect } = nextCardSvg(scene.card, now, size);
-  return { layer: overlayLayer(await renderSvgRgba(svg, size), size), cardRect: rect };
+    return overlayLayer(await renderScorebugRgba(scene.overlay, size), size);
+  return overlayLayer(await renderSvgRgba(nextCardSvg(scene.card, now, size), size), size);
 };
 
 /** Changes exactly when the scene's drawn layer does (the card's minute text included). */
@@ -100,7 +94,7 @@ const noLayer: OverlayLayer = {
   chromaAlpha: empty,
 };
 
-type Shown = { scene: TeamScene; key: string; layer: OverlayLayer; cardRect: PixelRect | null };
+type Shown = { scene: TeamScene; key: string; layer: OverlayLayer };
 
 type Run = {
   streamId: string;
@@ -233,7 +227,6 @@ export class TeamWorker {
       encoder,
       plan: () => planFrame(run.shown.scene, camera.connected),
       layer: () => run.shown.layer,
-      cardRect: () => run.shown.cardRect,
     });
     const run: Run = {
       streamId: state.streamId,
@@ -243,7 +236,7 @@ export class TeamWorker {
       camera,
       encoder,
       compositor,
-      shown: { scene: state.scene, key: '', layer: noLayer, cardRect: null },
+      shown: { scene: state.scene, key: '', layer: noLayer },
       rendering: false,
       failedKey: null,
       refresh: setInterval(() => this.refresh(run), REFRESH_MS),
@@ -272,9 +265,9 @@ export class TeamWorker {
     if (run.rendering || key === run.failedKey) return;
     run.rendering = true;
     void this.render(scene, { width: this.size.width, height: this.size.height }, now)
-      .then(({ layer, cardRect }) => {
+      .then((layer) => {
         if (this.run !== run) return;
-        run.shown = { scene, key, layer, cardRect };
+        run.shown = { scene, key, layer };
         run.failedKey = null;
       })
       .catch((error: unknown) => {

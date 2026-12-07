@@ -42,32 +42,15 @@ describe('cardLines', () => {
 
 describe('nextCardSvg', () => {
   const card = next('2026-12-07T17:00:00Z', 'Court 3 · Pool B');
-  // Rounding rule: every edge value is scaled from the 1920x1080 design, then rounded to the
-  // nearest even pixel (2 * round(v / 2)) for yuv420p chroma alignment.
-  it('sits at exactly 480,760 960x200 at 1920x1080', () =>
-    expect(nextCardSvg(card, now, { width: 1920, height: 1080 }).rect).toEqual({
-      x: 480,
-      y: 760,
-      width: 960,
-      height: 200,
-    }));
-  it('scales proportionally at 1280x720 with even rounding', () =>
-    // y 506.67 -> 506, height 133.33 -> 134
-    expect(nextCardSvg(card, now, { width: 1280, height: 720 }).rect).toEqual({
-      x: 320,
-      y: 506,
-      width: 640,
-      height: 134,
-    }));
   it('draws the lines at the output size', () => {
-    const { svg } = nextCardSvg(card, now, { width: 1920, height: 1080 });
+    const svg = nextCardSvg(card, now, { width: 1920, height: 1080 });
     expect(svg).toContain('width="1920" height="1080"');
     expect(svg).toContain('Next · in 25 min');
     expect(svg).toContain('Eagles vs Hawks');
     expect(svg).toContain('Court 3 · Pool B');
   });
   it('escapes markup in names', () => {
-    const { svg } = nextCardSvg({ kind: 'team', name: 'A & <B>' }, now, hd);
+    const svg = nextCardSvg({ kind: 'team', name: 'A & <B>' }, now, hd);
     expect(svg).toContain('A &amp; &lt;B&gt;');
   });
 });

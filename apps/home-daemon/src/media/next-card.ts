@@ -1,5 +1,5 @@
 import type { NextCard } from '@scorebug/protocol';
-import { fitText, svgText, type OverlaySize, type PixelRect } from '../scorebug/layout.js';
+import { fitText, svgText, type OverlaySize } from '../scorebug/layout.js';
 
 const INK = '#0B0D10';
 const ACCENT = '#E5372C';
@@ -29,24 +29,11 @@ export function cardLines(
 }
 
 /**
- * The Next card at the output size: a rounded dark panel centred in the lower third.
- * Rect rounding rule: the 1920x1080 design rect (480,760,960x200) is scaled by
- * height/1080 (centred horizontally) and each of x, y, width, height is rounded to the nearest
- * even pixel, 2 * round(v / 2), for yuv420p chroma alignment. 1280x720 gives 320,506,640x134.
+ * The Next card at the output size: a rounded dark panel centred in the lower third, drawn in
+ * the 1920x1080 design (480,760 960x200) and scaled by output height.
  */
-export function nextCardSvg(
-  card: NextCard,
-  now: number,
-  size: OverlaySize,
-): { svg: string; rect: PixelRect } {
+export function nextCardSvg(card: NextCard, now: number, size: OverlaySize): string {
   const scale = size.height / DESIGN_HEIGHT;
-  const even = (value: number) => 2 * Math.round(value / 2);
-  const rect: PixelRect = {
-    x: even((size.width - CARD.width * scale) / 2),
-    y: even(CARD.y * scale),
-    width: even(CARD.width * scale),
-    height: even(CARD.height * scale),
-  };
   const designWidth = size.width / scale;
   const left = (designWidth - CARD.width) / 2;
   const centerX = designWidth / 2;
@@ -85,8 +72,8 @@ export function nextCardSvg(
       }),
     );
   }
-  const svg =
+  return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" ` +
-    `viewBox="0 0 ${Math.round(designWidth * 100) / 100} ${DESIGN_HEIGHT}">${parts.join('')}</svg>`;
-  return { svg, rect };
+    `viewBox="0 0 ${Math.round(designWidth * 100) / 100} ${DESIGN_HEIGHT}">${parts.join('')}</svg>`
+  );
 }
