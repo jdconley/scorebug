@@ -40,8 +40,8 @@ class PlaneScaler {
   /** One vertically blended source row, padded by one repeated sample at each end. */
   private readonly row: Uint16Array;
   private readonly identity: boolean;
-  /** 2 or 4 for an exact upscale on both axes (packed fast paths), else 0. */
-  private readonly factor: number;
+  /** An exact 2× upscale on both axes (the packed fast path from 540 to 1080 lines). */
+  private readonly double: boolean;
 
   constructor(
     private readonly source: Size,
@@ -51,14 +51,11 @@ class PlaneScaler {
     this.rows = axis(source.height, destination.height);
     this.row = new Uint16Array(source.width + 2);
     this.identity = source.width === destination.width && source.height === destination.height;
-    const factor = destination.width / source.width;
-    this.factor =
+    this.double =
       LITTLE_ENDIAN &&
-      (factor === 2 || factor === 4) &&
-      destination.height === source.height * factor &&
-      source.width % 2 === 0
-        ? factor
-        : 0;
+      destination.width === source.width * 2 &&
+      destination.height === source.height * 2 &&
+      source.width % 2 === 0;
   }
 
   scale(plane: Uint8Array, out: Uint8Array, offset: number): void {
@@ -69,7 +66,7 @@ class PlaneScaler {
       return;
     }
     const packed =
-      this.factor && (out.byteOffset + offset) % 4 === 0
+      this.double && (out.byteOffset + offset) % 4 === 0
         ? new Uint32Array(out.buffer, out.byteOffset + offset, (dw * dh) / 4)
         : undefined;
     const row = this.row;
@@ -83,14 +80,13 @@ class PlaneScaler {
       for (let x = 0; x < sw; x++) row[x + 1] = plane[top + x]! * keep + plane[bottom + x]! * w;
       row[0] = row[1]!;
       row[sw + 1] = row[sw]!;
-      if (packed && this.factor === 2) this.double(packed, (y * dw) / 4);
-      else if (packed) this.quadruple(packed, (y * dw) / 4);
+      if (packed) this.doubled(packed, (y * dw) / 4);
       else this.general(out, offset + y * dw);
     }
   }
 
   /** 2×: each sample becomes ¾·itself + ¼·neighbor on each side; two samples per store. */
-  private double(out: Uint32Array, at: number): void {
+  private doubled(out: Uint32Array, at: number): void {
     const row = this.row;
     const sw = this.source.width;
     for (let x = 1; x <= sw; x += 2) {
@@ -103,22 +99,6 @@ class PlaneScaler {
         (((b * 192 + c * 64 + 32768) >> 16) << 8) |
         (((b * 64 + c * 192 + 32768) >> 16) << 16) |
         (((c * 192 + d * 64 + 32768) >> 16) << 24);
-    }
-  }
-
-  /** 4×: phases at −⅜, −⅛, +⅛, +⅜ of a sample; one sample per store. */
-  private quadruple(out: Uint32Array, at: number): void {
-    const row = this.row;
-    const sw = this.source.width;
-    for (let x = 1; x <= sw; x++) {
-      const a = row[x - 1]!;
-      const b = row[x]!;
-      const c = row[x + 1]!;
-      out[at++] =
-        ((a * 96 + b * 160 + 32768) >> 16) |
-        (((a * 32 + b * 224 + 32768) >> 16) << 8) |
-        (((b * 224 + c * 32 + 32768) >> 16) << 16) |
-        (((b * 160 + c * 96 + 32768) >> 16) << 24);
     }
   }
 

@@ -76,7 +76,9 @@ Unset, they fall back to `VIDEO_PROFILE=1080p30`, `SCORE_DELAY_MS=3000` and `LOG
 | `540p30`  | 960 × 540   | 1.5 Mbps      |
 | `720p30`  | 1280 × 720  | 3 Mbps        |
 | `1080p30` | 1920 × 1080 | 6 Mbps        |
-| `2160p30` | 3840 × 2160 | 18 Mbps       |
+
+There is no 4K profile: the camera phone sends 1080p at most, and a 4K canvas doesn't run in real
+time on the standard-4 container (every preset saturated 4 vCPU and dropped frames).
 
 The camera is scaled to the canvas keeping its aspect ratio, with padding. The output is 30 fps
 with a keyframe every 2 seconds; sound is AAC at 128 kbps, 44.1 kHz.

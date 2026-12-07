@@ -56,6 +56,9 @@ describe('worker configuration', () => {
     expect(() => loadConfig({ ...base, FFMPEG_PATH: '' })).toThrow();
     expect(() => loadConfig({ ...base, SCORE_DELAY_MS: '-1' })).toThrow();
     expect(() => loadConfig({ ...base, VIDEO_PROFILE: '4k' })).toThrow();
+    // 4K can't run in real time on the standard-4 container, and the camera sends 1080p at most.
+    expect(() => loadConfig({ ...base, VIDEO_PROFILE: '2160p30' })).toThrow();
+    expect(Object.keys(videoProfiles)).not.toContain('2160p30');
   });
 
   it('sizes each profile', () => {
