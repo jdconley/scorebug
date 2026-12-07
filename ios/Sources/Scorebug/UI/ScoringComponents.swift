@@ -1,36 +1,6 @@
 import ScorebugCore
 import SwiftUI
 
-/// "CASCADE 18  SET 3  15 SUMMIT", ordered by court side.
-struct CompactScore: View {
-    @ObservedObject var board: ScoreboardModel
-    var body: some View {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        HStack(spacing: 14) {
-            TeamChip(team: board.info(left), size: 22)
-            Text("\(board.points(left))").font(Theme.score(36)).monospacedDigit()
-            VStack(spacing: 0) {
-                Text("SET \(board.snapshot?.score.set ?? 1)").font(Theme.score(15, weight: .semibold)).kerning(1)
-                Text("\(board.sets(left))–\(board.sets(right))").font(Theme.score(15, weight: .semibold))
-            }
-            .foregroundStyle(Theme.secondary)
-            Text("\(board.points(right))").font(Theme.score(36)).monospacedDigit()
-            TeamChip(team: board.info(right), size: 22, trailingBar: true)
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .padding(.horizontal, 16).padding(.vertical, 6)
-        .background(Theme.scrim, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibility)
-        .accessibilityIdentifier("live.score")
-    }
-    private var accessibility: String {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        return "\(board.info(left)?.name ?? "") \(board.points(left)), \(board.info(right)?.name ?? "") \(board.points(right)), set \(board.snapshot?.score.set ?? 1)"
-    }
-}
-
 /// The team stream in a word or two, on a scoring phone: "Live · Good", "Starting…", "Off",
 /// "No camera" (live, but no camera phone is sending).
 struct StreamChip: View {

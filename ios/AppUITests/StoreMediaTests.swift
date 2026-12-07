@@ -40,18 +40,12 @@ final class StoreMediaTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
         }
         // Two people already on the team.
-        app.buttons["team.invite"].tap()
-        XCTAssertTrue(app.buttons["invite.createLink"].waitForExistence(timeout: 5))
-        app.buttons["invite.createLink"].tap()
-        let code = app.staticTexts["invite.teamCode"]
-        XCTAssertTrue(code.waitForExistence(timeout: 10))
-        let teamCode = code.label.replacingOccurrences(of: "Code ", with: "").replacingOccurrences(of: " ", with: "")
-        app.buttons["Done"].tap()
-        let coach = try apiSignIn("coach@example.com", name: "Riley Martinez")
-        _ = try call("POST", "/v1/team-invites/accept", token: coach, body: ["code": teamCode])
+        let teamCode = inviteCode(app)
+        let coach = try apiSignIn("coach@example.com", name: "Riley Martinez", invite: teamCode)
         _ = try apiSignIn("parent@example.com", name: "Dana Okafor", invite: teamCode)
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.team.'")).firstMatch.tap()
+        let teamId = try shownTeamId(app)
+        app.buttons["home.team.\(teamId)"].tap()
         XCTAssertTrue(app.staticTexts["Riley Martinez"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
         shot(app, "team")
@@ -70,15 +64,19 @@ final class StoreMediaTests: XCTestCase {
         openCamera(app)
         shot(app, "camera")
         app.buttons["live.shutter"].tap()
-        XCTAssertTrue(app.staticTexts["live.livePill"].waitForExistence(timeout: 40), "the stream should be live")
+        // The stream's container comes up (the local Worker's stand-in reports it live).
+        let container = try streamContainer(team: teamId, token: coach)
+        XCTAssertTrue(try waitFeeding(app.staticTexts["live.livePill"], container), "the stream should be live")
 
         // Play a set: 25-21, then the second set to 18-15.
         let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
         XCTAssertTrue(left.waitForExistence(timeout: 5))
         try rally(app, left: 25, right: 21, leftButton: left, rightButton: right)
         try rally(app, left: 15, right: 18, leftButton: left, rightButton: right)
+        let good = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Stream health Good'")).firstMatch
+        XCTAssertTrue(try waitFeeding(good, container), "the stream's health shows")
         Thread.sleep(forTimeInterval: 2)
-        Thread.sleep(forTimeInterval: 4)
+        try container()
         shot(app, "live")
 
         app.buttons["live.menu"].tap()
@@ -93,7 +91,8 @@ final class StoreMediaTests: XCTestCase {
         for _ in 0..<5 where !end.waitForExistence(timeout: 0.6) { left.tap() }
         end.tap()
         XCTAssertTrue(app.buttons["matchOver.done"].waitForExistence(timeout: 30))
-        Thread.sleep(forTimeInterval: 2)
+        try container()
+        Thread.sleep(forTimeInterval: 2.5)
         shot(app, "final")
     }
 
@@ -115,7 +114,9 @@ final class StoreMediaTests: XCTestCase {
         XCTAssertTrue(app.buttons["team.channel.connect"].waitForExistence(timeout: 15))
         signIn(app, button: "team.channel.connect")
         XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
+        let coach = try apiSignIn("coach@example.com", name: "Riley Martinez", invite: inviteCode(app))
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        let teamId = try shownTeamId(app)
         startStream(app)
         let newMatch = app.buttons["schedule.addMatch"].firstMatch
         XCTAssertTrue(newMatch.waitForExistence(timeout: 10))
@@ -127,7 +128,8 @@ final class StoreMediaTests: XCTestCase {
         openCamera(app)
         app.buttons["live.shutter"].tap()
         let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
-        XCTAssertTrue(app.staticTexts["live.livePill"].waitForExistence(timeout: 40), "the stream should be live")
+        let container = try streamContainer(team: teamId, token: coach)
+        XCTAssertTrue(try waitFeeding(app.staticTexts["live.livePill"], container), "the stream should be live")
         // Quickly to 21-19, then the end of the set at a watchable pace.
         try rally(app, left: 21, right: 19, leftButton: left, rightButton: right)
         Thread.sleep(forTimeInterval: 2)

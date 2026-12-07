@@ -60,18 +60,23 @@ scoring screens use Team 1, Team 2 and the team names.
    latest) and the scorebug style on the stream (Bar, Lower third or Set card). **Add to schedule**
    or **Start now** (scores it on this phone and puts it on air). An upcoming match opens the same
    editor with **Save changes** and **Delete match**.
-6. **Live (landscape).** Opens on the camera preview. The lens buttons (or a pinch, or a drag on
-   them) zoom across the back cameras, before and during filming. Tap to focus, hold to lock, drag
-   up or down for exposure. The format chip (`1080p · 30`) sets resolution, frame rate (24 to 120,
-   as the phone allows), stabilization and a grid; it's fixed while filming. The shutter starts the
-   recording and, when streaming, the stream: SRT to the match's own Cloudflare Stream input, at 30
-   frames a second whatever is recorded; the server burns in the score and sends it to YouTube. Once
-   filming, tap the left or right half of the picture to give the team on that side a point; the
-   arrow undoes. **•••** has **Swap sides**, **Invite scorer** (a QR code, a six-character code and a
-   share link), **Share watch link** (the match's YouTube link) and **How it works**, the animation
-   shown the first time. The shutter again offers **End match** or **Stop recording** (the match stays
-   open). The video is saved at once; the match and its stream close in the background. A stream
-   problem shows as a banner, sometimes with **Go live again**, and never stops the recording.
+6. **Camera (landscape).** Opening it makes this phone the team's camera (a relaunch resumes the
+   claim without taking it back). Over the picture: at the top, leave (until filming), the status
+   (**LIVE** when the team stream is live and this phone is sending it, **REC** when it only
+   records, **OFF**), the time filmed and the stream's health (`Good · 1080p`) or a word on it
+   (`Stream off`, `Reconnecting…`), the format chip (`1080p · 30`: resolution, frame rate,
+   stabilization and a grid; fixed while filming) and **•••**. On the right, the lens buttons (or a
+   pinch, or a drag on them) and the shutter, which starts and stops the camera session: it
+   records, and publishes SRT to the team's camera input whenever the stream is starting or live,
+   at 30 frames a second whatever is recorded. At the bottom, the match on air with its score, or
+   between matches the next one with **Start match** (one phone can film and score). Tap to focus,
+   hold to lock, drag up or down for exposure; once a match is going, tap the left or right half
+   of the picture to give the team on that side a point, and the arrow undoes. When the match on
+   air changes, the recording rolls over to a new file and a toast says "Saved to Photos: Eagles
+   vs Hawks". When another phone takes the camera, the status reads "Streaming moved to <phone>"
+   with **Take over**, and this phone's video is saved. **•••** has **Swap sides**, **End set**,
+   **End match**, **Invite scorer** (a QR code, a six-character code and a share link), **Share
+   watch link** and **How it works**, the animation shown the first time.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
    **Undo last point**, or **Keep playing**. After a set ends: "Teams switching sides?" with **Yes,
    switch** or **Keep sides**.
@@ -167,6 +172,12 @@ accounts each run, so it can repeat in light and dark on each phone. `testScorer
 for the scorer: between matches with the next one, the match picker, a match on air with the stream
 good, poor and without a camera, the menu and End set, Start match while another match is going
 ("End it"), End match and the final, the empty day, and a guest scoring one match with its code.
+`testCameraTour` films in landscape: before filming, live between matches with the next one, a
+match on air, the rollover toast after End match, and "Streaming moved to Bench iPhone" after a
+second claim through the API. It needs the clip and the SRT listener `ios/AppStore/capture.sh`
+sets up: stage `input.mov` in the app's `Library/Application Support/Scorebug/QA/`, run
+`srt-live-transmit "srt://:9000?mode=listener" file://con > /dev/null` and start the Worker with
+`--var "DEV_PUBLISH_URL:srt://127.0.0.1:9000?streamid=tour"`.
 It saves a screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and
 the Worker tests' in-memory YouTube, Stream and match container. Go live returns a watch link, but

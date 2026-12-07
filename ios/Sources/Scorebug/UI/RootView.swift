@@ -32,8 +32,8 @@ struct RootView: View {
             ScorerScreen(app: app, source: .team(access, teamName: teamName(access), role: role(access)), watch: watch)
                 .id("scorer|\(access.teamId)")
         case .camera(let access):
-            LiveScreen(app: app, access: access, teamName: teamName(access), role: role(access),
-                       film: film, camera: camera, streaming: streaming, watch: watch)
+            CameraScreen(app: app, access: access, teamName: teamName(access), role: role(access),
+                         film: film, camera: camera, streaming: streaming, watch: watch)
                 .id("camera|\(access.teamId)")
         case .guest(let session):
             ScorerScreen(app: app, source: .guest(session), watch: watch)

@@ -30,10 +30,18 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
-    private func launch(reset: Bool) -> XCUIApplication {
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+        super.tearDown()
+    }
+
+    /// `camera`: the Simulator camera reads the clip staged in the app's container (see
+    /// ios/AppStore/capture.sh), else it shows a drawn court.
+    private func launch(reset: Bool, camera: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["SCOREBUG_TEST_RESET"] = reset ? "1" : "0"
         app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
+        if camera { app.launchEnvironment["SCOREBUG_TEST_FILE_CAPTURE"] = "1" }
         app.launch()
         return app
     }
@@ -78,25 +86,6 @@ final class ScreenTourTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         app.buttons["createTeam.submit"].tap()
         XCTAssertTrue(app.buttons["team.invite"].waitForExistence(timeout: 15))
-    }
-
-    /// From the team page: a team code from a new invite link.
-    private func inviteCode(_ app: XCUIApplication) -> String {
-        app.buttons["team.invite"].tap()
-        XCTAssertTrue(app.buttons["invite.createLink"].waitForExistence(timeout: 5))
-        app.buttons["invite.createLink"].tap()
-        let code = app.staticTexts["invite.teamCode"]
-        XCTAssertTrue(code.waitForExistence(timeout: 10))
-        let value = code.label.replacingOccurrences(of: "Code ", with: "").replacingOccurrences(of: " ", with: "")
-        app.buttons["Done"].tap()
-        return value
-    }
-
-    /// The team the Schedule shows, from its Team button.
-    private func shownTeamId(_ app: XCUIApplication) throws -> String {
-        let button = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.team.'")).firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 10))
-        return String(button.identifier.dropFirst("home.team.".count))
     }
 
     /// The Schedule's team menu: switch team, join with a code, new team.
@@ -634,6 +623,123 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.teamMenu"].waitForExistence(timeout: 10))
 
         // JD owns the team: end the stream, which frees its slot for the next run.
+        openStreamDetails(app)
+        app.buttons["schedule.endStream"].tap()
+        app.buttons["schedule.endStream.confirm"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
+    }
+
+    /// The camera phone, landscape, for design review: before filming, live between matches with
+    /// the next one, a match on air with its score, the rollover toast after the match ends, and
+    /// "Streaming moved to Bench iPhone" when another phone takes the camera. The stream goes
+    /// live for real: the local Worker must hand out an SRT listener on this Mac as the publish
+    /// URL (DEV_PUBLISH_URL, see ios/README.md). New accounts each run (light, dark, each phone).
+    func testCameraTour() throws {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        try identity("jd+\(stamp)@example.com", name: "JD Conley")
+        let app = launch(reset: true, camera: true)
+        createTeam(app, "Cascade 14 Black")
+        if app.buttons["team.channel.connect"].waitForExistence(timeout: 5) {
+            signIn(app, button: "team.channel.connect")
+            XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
+        }
+        let code = inviteCode(app)
+        let coach = try apiSignIn("riley+\(stamp)@example.com", name: "Riley Martinez", invite: code)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let teamId = try shownTeamId(app)
+
+        // The day: two matches later on, at the next half hour and after.
+        let cascade = ("Cascade 14 Black", "CASCADE", "#2563eb")
+        let halfHour = 1800.0
+        let soon = Date(timeIntervalSince1970: ((Date().timeIntervalSince1970 + 2400) / halfHour).rounded(.up) * halfHour)
+        _ = try createMatch(team: teamId, token: coach, home: cascade, away: ("Rainier 14 Blue", "RAINIER", "#0ea5e9"),
+                            start: false, at: soon, court: "Court 3", tournament: "Pacific NW Qualifier")
+        _ = try createMatch(team: teamId, token: coach, home: cascade, away: ("Summit 14 Red", "SUMMIT", "#dc2626"),
+                            start: false, at: soon.addingTimeInterval(5400), court: "Court 5", tournament: "Pacific NW Qualifier")
+
+        // The stream, started from Riley's phone; the stand-in container sends video.
+        _ = try call("POST", "/v1/teams/\(teamId)/stream/start", token: coach, body: [:])
+        let container = try streamContainer(team: teamId, token: coach)
+        try container()
+        func until(_ element: XCUIElement, _ message: String) throws {
+            XCTAssertTrue(try waitFeeding(element, container), message)
+        }
+
+        // The camera, past the first-time tutorial, before filming.
+        let camera = app.buttons["schedule.camera"]
+        XCTAssertTrue(camera.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        camera.tap()
+        let tutorial = app.buttons["live.tutorial"]
+        XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
+        tutorial.tap()
+        let shutter = app.buttons["live.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        let next = app.descendants(matching: .any)["live.next"]
+        try until(next, "the next match shows")
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "camera-off")
+
+        // Filming: the stream takes this camera. Live between matches, the next one with Start.
+        shutter.tap()
+        try until(app.staticTexts["live.livePill"], "the stream should be live")
+        let good = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Stream health Good'")).firstMatch
+        try until(good, "the stream's health is good")
+        try container()
+        shot(app, "camera-next")
+
+        // Start match here, then score by tapping the picture.
+        app.buttons["live.startMatch"].tap()
+        let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
+        try until(left, "taps score once the match starts")
+        for (index, side) in rally(left: 14, right: 11).enumerated() {
+            (side ? left : right).tap()
+            if index % 8 == 7 { try container() }
+        }
+        try until(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'live.score' AND label BEGINSWITH 'On air'")).firstMatch,
+                  "the match is on air")
+        Thread.sleep(forTimeInterval: 2)
+        try container()
+        shot(app, "camera-live")
+
+        // End match from the menu: the file rolls over and goes to Photos, named for the match.
+        try container()
+        app.buttons["live.menu"].tap()
+        XCTAssertTrue(app.buttons["live.endMatch"].waitForExistence(timeout: 5))
+        shot(app, "camera-menu")
+        app.buttons["live.endMatch"].tap()
+        let endMatch = app.buttons["live.endMatch.confirm"].firstMatch
+        XCTAssertTrue(endMatch.waitForExistence(timeout: 5))
+        endMatch.tap()
+        let done = app.buttons["matchOver.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        try container()
+        done.tap()
+        let saved = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'live.toast' AND label CONTAINS 'Saved to Photos: Cascade 14 Black vs Rainier 14 Blue'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 20), "the rollover says where the video went")
+        shot(app, "camera-rollover")
+        XCTAssertTrue(app.staticTexts["live.livePill"].exists, "filming and the stream carry on")
+        try until(next, "the next match follows")
+
+        // Another phone takes the camera: this one says so, saves its video, and can take it back.
+        _ = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
+                     body: ["deviceId": "bench-phone-\(stamp)", "deviceName": "Bench iPhone"])
+        let moved = app.descendants(matching: .any)["live.moved"]
+        try until(moved, "streaming moved to the bench phone")
+        XCTAssertEqual(moved.label, "Streaming moved to Bench iPhone")
+        let ready = NSPredicate(format: "value == 'Ready'")
+        wait(for: [XCTNSPredicateExpectation(predicate: ready, object: shutter)], timeout: 15)
+        Thread.sleep(forTimeInterval: 1.5)
+        shot(app, "camera-moved")
+        app.buttons["live.takeOverCamera"].tap()
+        try until(app.staticTexts["live.status"], "Take over brings the camera back")
+        XCTAssertFalse(moved.exists)
+
+        // Leave the camera, then end the stream (JD owns the team), which frees its slot.
+        app.buttons["live.leave"].tap()
+        app.buttons["Leave"].firstMatch.tap()
+        XCUIDevice.shared.orientation = .portrait
         openStreamDetails(app)
         app.buttons["schedule.endStream"].tap()
         app.buttons["schedule.endStream.confirm"].firstMatch.tap()
