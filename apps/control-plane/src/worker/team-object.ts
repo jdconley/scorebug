@@ -90,7 +90,7 @@ export type PublicTeamState = {
   posterUrl: string | null;
   /** The match on court, only while live. */
   onAir: PublicMatch | null;
-  /** Not ended and not on air, next first, at most 10. */
+  /** Not started yet (never ended, on air or being scored), next first, at most 10. */
   upcoming: PublicMatch[];
 };
 const UPCOMING_SHOWN = 10;
@@ -225,7 +225,7 @@ export class TeamObject extends DurableObject<Env> {
     const onAir = live && stream.onAirMatchId ? this.store.get(stream.onAirMatchId) : undefined;
     const upcoming = this.store
       .schedule(Date.now())
-      .filter((match) => match.status !== 'ended' && match.id !== onAir?.id)
+      .filter((match) => match.status === 'upcoming')
       .slice(0, UPCOMING_SHOWN);
     return {
       live,

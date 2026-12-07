@@ -9,6 +9,8 @@
   // Embedding refused (removed, private, or not allowed): play our own HLS instead.
   const EMBED_ERRORS = [100, 101, 150, 153];
   const FORCE_HLS = 'scorebug.forceHls';
+  const NOW_TIMEOUT_MS = 10000;
+  const CANT_PLAY = "Can't play the stream here. Try another browser.";
 
   const page = document.getElementById('page');
   const stage = document.getElementById('stage');
@@ -27,9 +29,16 @@
         : null,
   };
   // The stage as built: which player and source, and how to take it down.
-  let built = data.live === 'true' ? null : 'off';
+  let built = data.live === 'true' ? null : 'off|';
   let teardown = () => {};
-  let lastOff = null;
+  /** Markup as the browser serializes it, so the server's card compares equal to the page's. */
+  const normalized = (markup) => {
+    const template = document.createElement('template');
+    template.innerHTML = markup.trim();
+    return template.innerHTML;
+  };
+  // The off-air card as last shown: the server rendered the first one.
+  let lastOff = data.live === 'true' ? null : normalized(stage.innerHTML);
   let lastBelow = null;
   let failedYouTube = null;
 
@@ -54,9 +63,9 @@
     const next = choose(state.player);
     const key = next.kind + '|' + next.src;
     if (key === built) {
-      if (next.kind === 'off' && offHtml != null && offHtml !== lastOff) {
+      if (next.kind === 'off' && offHtml != null && normalized(offHtml) !== lastOff) {
         stage.innerHTML = offHtml;
-        lastOff = offHtml;
+        lastOff = normalized(offHtml);
       }
       return;
     }
@@ -66,10 +75,10 @@
     if (alt) alt.hidden = !(next.kind === 'youtube' && state.player.hls);
     if (next.kind === 'youtube') teardown = youtube(state.player);
     else if (next.kind === 'hls') teardown = hls(state.player);
-    else if (next.kind === 'none') stage.replaceChildren(posterImage(state.player.poster));
+    else if (next.kind === 'none') unplayable(state.player.poster);
     else if (offHtml != null) {
       stage.innerHTML = offHtml;
-      lastOff = offHtml;
+      lastOff = normalized(offHtml);
     }
   }
 
@@ -79,6 +88,18 @@
     img.alt = '';
     if (src) img.src = src;
     return img;
+  }
+
+  /** Nothing here can play the stream: the poster, if any, under a line saying so. */
+  function unplayable(poster) {
+    const card = document.createElement('div');
+    card.className = 'off cant';
+    const net = document.createElement('div');
+    net.className = 'net';
+    const line = document.createElement('p');
+    line.textContent = CANT_PLAY;
+    card.append(net, line);
+    stage.replaceChildren(...(poster ? [posterImage(poster)] : []), card);
   }
 
   // ----------------------------------------------------------------- YouTube
@@ -107,8 +128,10 @@
   function youtube(player) {
     let alive = true;
     let embed = null;
+    // The embed can't play: our HLS when there is one, else say so.
     const fallBack = () => {
-      if (!alive || !player.hls) return;
+      if (!alive) return;
+      if (!player.hls) return unplayable(player.poster);
       failedYouTube = player.youtube;
       render(current, null);
     };
@@ -116,22 +139,31 @@
     stage.replaceChildren(host);
     loadYouTube().then((YT) => {
       if (!alive) return;
-      embed = new YT.Player(host, {
-        host: 'https://www.youtube-nocookie.com',
-        videoId: player.youtube,
-        width: '100%',
-        height: '100%',
-        playerVars: { autoplay: 1, mute: 1, playsinline: 1, rel: 0 },
-        events: {
-          onError: (event) => {
-            if (EMBED_ERRORS.includes(event.data)) fallBack();
+      try {
+        embed = new YT.Player(host, {
+          host: 'https://www.youtube-nocookie.com',
+          videoId: player.youtube,
+          width: '100%',
+          height: '100%',
+          playerVars: { autoplay: 1, mute: 1, playsinline: 1, rel: 0 },
+          events: {
+            onError: (event) => {
+              if (EMBED_ERRORS.includes(event.data)) fallBack();
+            },
           },
-        },
-      });
+        });
+      } catch {
+        // A malformed video ID throws "Invalid video id" right here.
+        fallBack();
+      }
     }, fallBack);
     return () => {
       alive = false;
-      if (embed && typeof embed.destroy === 'function') embed.destroy();
+      try {
+        if (embed && typeof embed.destroy === 'function') embed.destroy();
+      } catch {
+        // Already gone.
+      }
       stage.replaceChildren();
     };
   }
@@ -181,7 +213,9 @@
       play();
     } else {
       const start = (Hls) => {
-        if (!alive || !Hls || !Hls.isSupported()) return;
+        if (!alive) return;
+        // Neither native HLS nor Media Source Extensions.
+        if (!Hls || !Hls.isSupported()) return unplayable(player.poster);
         instance = new Hls();
         instance.on(Hls.Events.ERROR, (_event, error) => {
           if (!error.fatal) return;
@@ -193,7 +227,7 @@
         instance.loadSource(player.hls);
         instance.attachMedia(video);
       };
-      loadHlsJs().then(start, () => {});
+      loadHlsJs().then(start, () => alive && unplayable(player.poster));
     }
     return () => {
       alive = false;
@@ -223,7 +257,10 @@
     if (polling) return;
     polling = true;
     try {
-      const response = await fetch(nowUrl, { cache: 'no-store' });
+      // A stalled request gives up, so the next poll can run.
+      const signal =
+        typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(NOW_TIMEOUT_MS) : undefined;
+      const response = await fetch(nowUrl, { cache: 'no-store', signal });
       if (response.ok) apply(await response.json());
     } catch {
       // Offline for a moment: the next poll tries again.
@@ -257,6 +294,28 @@
       render(current, null);
     });
 
+  const toast = document.getElementById('toast');
+  let toastTimer = 0;
+  /** No share sheet and no clipboard: show the link, selected, to copy by hand. */
+  function showLink(url) {
+    if (!toast) return;
+    const link = document.createElement('b');
+    link.textContent = url;
+    toast.replaceChildren('Copy this link: ', link);
+    toast.hidden = false;
+    const range = document.createRange();
+    range.selectNodeContents(link);
+    const selection = window.getSelection();
+    if (selection) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.hidden = true;
+    }, 12000);
+  }
+
   const share = document.getElementById('share');
   if (share)
     share.addEventListener('click', async () => {
@@ -265,14 +324,15 @@
       if (navigator.share) {
         try {
           await navigator.share({ title: document.title, url });
-        } catch {
-          // Dismissed.
+          return;
+        } catch (error) {
+          if (error && error.name === 'AbortError') return; // Dismissed.
         }
-        return;
       }
       try {
         await navigator.clipboard.writeText(url);
       } catch {
+        showLink(url);
         return;
       }
       const label = share.querySelector('span');

@@ -49,6 +49,8 @@ async function now(slug: string): Promise<Json> {
   expect(response.status).toBe(200);
   expect(response.headers.get('content-type')).toMatch(/^application\/json/);
   expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
   return body(response);
 }
 
@@ -182,11 +184,48 @@ describe('off air', () => {
     expect(await (await page(`/${owner.slug}`)).text()).toContain('4:55<small>PM · SAT</small>');
   });
 
-  it('an untimed match says Next and No time', async () => {
+  it('the first untimed match says Next, later ones Later, both No time', async () => {
     const owner = await eagles();
     await match(owner, 'tbd', { away: 'Bracket TBD', scheduledAt: null });
+    await match(owner, 'tbd-2', { away: 'Bracket Final', scheduledAt: null });
     const markup = await (await page(`/${owner.slug}`)).text();
-    expect(markup).toContain('Next<small>No time</small>');
+    const rows = section(markup, 'Schedule').match(/<li[\s\S]*?<\/li>/g)!;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('Next<small>No time</small>');
+    expect(text(rows[0]!)).toContain('Eagles vs Bracket TBD');
+    expect(rows[1]).toContain('Later<small>No time</small>');
+    expect(text(rows[1]!)).toContain('Eagles vs Bracket Final');
+    expect(text(markup)).toMatch(/Next · Court 3 Eagles vs Bracket TBD/);
+  });
+
+  it('a match being scored is never listed as next', async () => {
+    const owner = await eagles();
+    const scoring = await match(owner, 'scoring', { away: 'Playing' });
+    await match(owner, 'later', { away: 'Storm', scheduledAt: '2026-12-12T18:10:00Z' });
+    await command(scoring, { type: 'start_match' });
+    const state = await now(owner.slug);
+    expect(state.live).toBe(false);
+    expect(state.below).not.toContain('Playing');
+    expect(state.stage).not.toContain('Playing');
+    expect(text(state.stage)).toContain('Eagles vs Storm');
+  });
+
+  it('escapes team and opponent names', async () => {
+    const evil = '<img src=x onerror=alert(1)>';
+    const owner = await h.signIn('evil@example.com');
+    const created = await h.json('/v1/teams', { name: evil }, { headers: h.auth(owner.token) });
+    expect(created.status).toBe(201);
+    const { team } = await body(created);
+    const evilOwner = { token: owner.token, teamId: team.id, slug: team.slug };
+    const markup = await (await page(`/${team.slug}`)).text();
+    expect(markup).not.toContain('<img src=x');
+    expect(markup).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    await match(evilOwner, 'evil', { away: evil });
+    const state = await now(team.slug);
+    for (const fragment of [state.stage, state.below, await (await page(`/${team.slug}`)).text()]) {
+      expect(fragment).not.toContain('<img src=x');
+      expect(fragment).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    }
   });
 
   it('with nothing scheduled it says so', async () => {
@@ -306,6 +345,8 @@ describe('links', () => {
       expect(response.status).toBe(301);
       expect(response.headers.get('location')).toBe(`/eagles-black${suffix}`);
     }
+    const tagged = await page(`/${owner.slug}?from=text`);
+    expect(tagged.headers.get('location')).toBe('/eagles-black?from=text');
     expect((await page('/eagles-black')).status).toBe(200);
   });
 
@@ -317,6 +358,9 @@ describe('links', () => {
       expect(response.status).toBe(301);
       expect(response.headers.get('location')).toBe(`/${owner.slug}${suffix}`);
     }
+    const tagged = await page(`/${upper}?from=text&x=1`);
+    expect(tagged.status).toBe(301);
+    expect(tagged.headers.get('location')).toBe(`/${owner.slug}?from=text&x=1`);
   });
 
   it('an unknown slug is a noindex 404 page', async () => {

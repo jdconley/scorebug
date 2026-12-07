@@ -152,6 +152,14 @@ const STYLE = raw(`${TOKENS}
   .card .actions { margin: 8px 0 0; grid-template-columns: 1fr; }
 `);
 
+/** The head lines every page starts with: charset, viewport, theme color and icons. */
+export const HEAD = html`<meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d10" />
+  <link rel="icon" href="/favicon.ico" sizes="48x48" />
+  <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />`;
+
 /** A site page. `noindex` pages (a link that doesn't work) carry no canonical URL. */
 export function page(
   c: Context,
@@ -162,9 +170,7 @@ export function page(
   return html`<!doctype html>
     <html lang="en">
       <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="theme-color" content="#0b0d10" />
+        ${HEAD}
         <title>${opts.title}</title>
         <meta name="description" content="${opts.description}" />
         ${
@@ -172,9 +178,6 @@ export function page(
             ? html`<meta name="robots" content="noindex, nofollow" />`
             : html`<link rel="canonical" href="${canonical}" />`
         }
-        <link rel="icon" href="/favicon.ico" sizes="48x48" />
-        <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
-        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <meta property="og:title" content="${opts.title}" />
         <meta property="og:description" content="${opts.description}" />
         <meta property="og:image" content="${c.env.PUBLIC_URL}/media/stream.jpg" />

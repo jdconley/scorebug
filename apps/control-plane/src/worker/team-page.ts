@@ -7,7 +7,7 @@ import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import type { Team } from './directory.js';
 import type { AppEnv } from './env.js';
-import { page, PUBLIC_HEADERS, TOKENS } from './site.js';
+import { HEAD, page, PUBLIC_HEADERS, TOKENS } from './site.js';
 import type { PublicMatch, PublicTeamState } from './team-object.js';
 
 type Fragment = HtmlEscapedString | Promise<HtmlEscapedString>;
@@ -33,6 +33,11 @@ const PLAYER_HEADERS = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Content-Type-Options': 'nosniff',
 };
+const NOW_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'X-Content-Type-Options': 'nosniff',
+};
 const PAGE_HEADERS = {
   ...PLAYER_HEADERS,
   'Content-Security-Policy': `${PLAYER_CSP}; frame-ancestors 'none'`,
@@ -48,13 +53,15 @@ export function teamPageRoutes() {
 
 async function serve(c: Context<AppEnv>, suffix: '' | '/now' | '/player') {
   const slug = c.req.param('slug')!;
-  if (slug !== slug.toLowerCase()) return c.redirect(`/${slug.toLowerCase()}${suffix}`, 301);
+  const query = new URL(c.req.url).search;
+  if (slug !== slug.toLowerCase())
+    return c.redirect(`/${slug.toLowerCase()}${suffix}${query}`, 301);
   const found = await c.var.directory.teamBySlug(slug);
   if (!found) return suffix === '/now' ? c.json({ error: 'not_found' }, 404) : unknownTeam(c);
   // Not cached: the team may take this slug back one day.
   if (!found.current)
     return c.body(null, 301, {
-      Location: `/${found.team.slug}${suffix}`,
+      Location: `/${found.team.slug}${suffix}${query}`,
       'Cache-Control': 'no-store',
     });
   const { team } = found;
@@ -63,7 +70,7 @@ async function serve(c: Context<AppEnv>, suffix: '' | '/now' | '/player') {
     state: await c.env.TEAM.getByName(team.id).publicState(team.id),
     zone: viewerZone(c.req.raw),
   };
-  if (suffix === '/now') return c.json(await now(view), 200, { 'Cache-Control': 'no-store' });
+  if (suffix === '/now') return c.json(await now(view), 200, NOW_HEADERS);
   if (suffix === '/player') return c.html(playerPage(view), 200, PLAYER_HEADERS);
   return c.html(teamPage(c, view), 200, PAGE_HEADERS);
 }
@@ -235,15 +242,16 @@ function onCourt(match: PublicMatch, zone: string): Fragment {
   </section>`;
 }
 
-function row(match: PublicMatch, zone: string, next: boolean): Fragment {
+/** A schedule row. Untimed: the first row is "Next", the rest "Later". */
+function row(match: PublicMatch, zone: string, first: boolean, tinted: boolean): Fragment {
   const when = timed(match.scheduledAt) ? formatWhen(match.scheduledAt, zone) : null;
   const place = where(match);
-  return html`<li${next ? raw(' class="next"') : ''}>
+  return html`<li${tinted ? raw(' class="next"') : ''}>
     <div class="when">
       ${
         when
           ? html`${when.time}<small>${when.meridiem} · ${when.day.toUpperCase()}</small>`
-          : html`Next<small>No time</small>`
+          : html`${first ? 'Next' : 'Later'}<small>No time</small>`
       }
     </div>
     <div>
@@ -255,7 +263,7 @@ function row(match: PublicMatch, zone: string, next: boolean): Fragment {
 
 /** Live: on court now and up next. Off: the schedule, the next match tinted. */
 function below({ state, zone }: View): Fragment {
-  const list = state.upcoming.map((match, i) => row(match, zone, !state.live && i === 0));
+  const list = state.upcoming.map((match, i) => row(match, zone, i === 0, !state.live && i === 0));
   if (state.live)
     return html`${state.onAir ? onCourt(state.onAir, zone) : ''}${
       list.length
@@ -284,14 +292,9 @@ function below({ state, zone }: View): Fragment {
 }
 
 function head(title: string): Fragment {
-  return html`<meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b0d10" />
+  return html`${HEAD}
     <meta name="robots" content="noindex, nofollow" />
     <title>${title}</title>
-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
-    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <style>
       ${raw(TOKENS)}${STYLE}
     </style>`;
@@ -339,6 +342,7 @@ function teamPage(c: Context<AppEnv>, view: View): Fragment {
           <p class="hint">
             This page plays the stream on its own when it starts. No need to reload.
           </p>
+          <p class="toast" id="toast" role="status" hidden></p>
           <footer>
             <a href="/"
               ><img src="/icon-192.png" alt="" width="22" height="22" />Streamed with Scorebug</a
@@ -423,6 +427,17 @@ const STYLE = raw(`
     text-transform: uppercase; color: var(--muted); }
   .off .next b { font: 700 24px/1 var(--display); text-transform: uppercase; letter-spacing: 0.02em; }
   .off p { position: relative; margin: 8px 0 0; color: var(--muted); font-size: 15px; max-width: 30em; }
+  .off.cant { justify-content: center; align-items: center; text-align: center; }
+  .stage .poster + .off.cant { background: rgb(11 13 16 / 0.72); }
+  .off.cant p { margin: 0; color: var(--text); font: 700 clamp(20px, 4.5vw, 30px)/1.1 var(--display);
+    text-transform: uppercase; letter-spacing: 0.02em; max-width: 20em; }
+  .toast { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); z-index: 10;
+    transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); margin: 0;
+    padding: 12px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--raised);
+    color: var(--text); font-size: 15px; overflow-wrap: anywhere;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.45); }
+  .toast[hidden] { display: none; }
+  .toast b { font-weight: 600; user-select: all; -webkit-user-select: all; }
   .alt { margin: 10px 16px 0; text-align: right; font-size: 13px; }
   .alt button { padding: 0; border: 0; background: none; color: var(--secondary); font: inherit;
     text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
