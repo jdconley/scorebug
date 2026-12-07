@@ -188,31 +188,102 @@ Refine these against part 3's hand-over and code before starting; part 3 changes
 the scorer screen and may add operations (e.g. `start_match`). New operations go into the engine
 and get vectors in the same PR.
 
-### Task 3: Server accepts queued operations
+### Task 3: Server accepts queued operations (after part 3 merges)
 
 - Replace the 10 s `command_expired` window: a command is accepted up to 14 hours old (the team
   stream cap), so a queue from a long dropout still lands. Keep `clock_skew` (> 5 s in the future).
-- Revision: the queued command's `expectedRevision` is the revision the device saw when it was
-  issued (log base revision + accepted ops before it). A mismatch from another device's activity
-  means the epoch changed too (`scorer_changed`); report that, not `revision_conflict`, so the
-  client shows the take-over notice.
+- Add `GET /v1/matches/:gameId/scoring` (score credential) → `{ revision, scoring: ScoringState }`,
+  the full state including undo history. The scoring phone fetches it once when it starts scoring
+  (and when the server moved without its commands), then advances it locally with the engine.
+  Snapshots stay small; the overlay and pages keep polling them.
 - Match IDs chosen offline (new match now) are claimed on first sync; part 3's create route must
   be idempotent on the client ID.
-- Tests in `apps/control-plane/test/matches-store.test.ts`: a 1-hour-old command lands; a replayed
-  command ID returns the stored outcome without applying twice; a queue behind a take-over gets
-  `scorer_changed` on its first op and every later op is rejected.
+- Tests (`apps/control-plane/test/matches-store.test.ts`, routes tests): a 1-hour-old command
+  lands; a 15-hour-old one is `command_expired`; a replayed command ID returns the stored outcome
+  without applying twice; the scoring route returns history that the engine's undo restores; it
+  needs a score credential.
 
-### Task 4: Operation log in ScorebugCore
+### Task 4: Operation log in ScorebugCore (core, built before part 3 merges)
 
-- `OperationLog` (persisted per match, JSON in Application Support): entries
-  `{commandId, operation, issuedAt, expectedRevision}`, a `base` snapshot (last server-confirmed),
-  and the local state computed by `ScoringEngine` over `base + pending`.
-- Online: append, apply locally, send; on accept drop the entry and adopt the server snapshot
-  when its revision ≥ the base's. Offline (transport error): keep it queued. Reconnect: send in
-  order, one at a time; stop at the first rejection.
-- Rejection with `scorer_changed`: drop the whole queue, adopt the server snapshot, and publish a
-  `DiscardedOperations` notice (the ops, in words: "Home point", "Undo", "End set 2").
-- Replaces `PendingCommandStore`'s single in-flight command for scoring; no parallel path.
+**Files:**
+
+- Create: `ios/Packages/ScorebugCore/Sources/ScorebugCore/OperationLog.swift` (actor, record,
+  projection), `OperationLogStore.swift` (protocol + atomic JSON file store)
+- Test: `ios/Packages/ScorebugCore/Tests/ScorebugCoreTests/OperationLogTests.swift`
+
+**Interfaces:**
+
+- Consumes: `ScoringEngine`, `ScoringState` (Task 2); `MatchScoringClient` (`snapshot`,
+  `execute`); `MatchSnapshot`, `MatchCommand`, `CommandOutcome`, `MatchCredential`.
+- Produces:
+    ```swift
+    public struct ScoringStateResponse: Codable, Equatable, Sendable { revision: Int; scoring: ScoringState }
+    public protocol ScoringStateClient: Sendable {
+        func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse
+    }
+    public struct ConfirmedMatch: Codable, Equatable, Sendable { snapshot: MatchSnapshot; scoring: ScoringState }
+    public struct DiscardedOperations: Codable, Equatable, Sendable {
+        public enum Reason: Codable, Equatable, Sendable { case scoredElsewhere, rejected(code: String) }
+        reason: Reason; operations: [MatchOperation]
+    }
+    public struct OperationLogRecord: Codable, Equatable, Sendable {
+        endpointScope: String; gameId: String; deviceId: String
+        base: ConfirmedMatch?           // last server-confirmed state
+        pending: [MatchCommand]         // in order, never sent past the first unconfirmed one
+        serverOffset: TimeInterval?     // last known server clock offset, so offline issuedAt stays honest
+        discarded: DiscardedOperations? // shown until acknowledged
+    }
+    public protocol OperationLogStore: Sendable { func load() throws -> OperationLogRecord?; func save(_ record: OperationLogRecord) throws }
+    public struct JSONFileOperationLogStore: OperationLogStore { public init(url: URL) }
+    public enum Connection: Equatable, Sendable { case online, offline, failing }
+    public struct OperationLogState: Equatable, Sendable {
+        match: MatchSnapshot?   // projected: base + pending
+        canUndo: Bool; queued: Int; connection: Connection; discarded: DiscardedOperations?
+    }
+    public actor OperationLog {
+        public init(client: any MatchScoringClient & ScoringStateClient, credential: MatchCredential,
+                    endpointScope: String, store: any OperationLogStore, now: @escaping @Sendable () -> Date = { Date() })
+        public func state() -> OperationLogState
+        public func submit(_ operation: MatchOperation) async throws -> OperationLogState
+        public func sync() async -> OperationLogState
+        public func acknowledgeDiscarded() throws -> OperationLogState
+    }
+    ```
+
+Behavior (each bullet is at least one test, using a fake client that can go offline, lose
+responses, and play a second device):
+
+- **Projection.** `match` = base snapshot with every pending command applied: scoring operations
+  through `ScoringEngine` (score, completedSets, status, endReason, canUndo, pendingSetEnd from
+  the resulting state), `.takeOver` → scorer `(deviceId, epoch + 1)`, revision + 1 per command.
+- **submit.** Needs a base (else `ScoringError("not_synced")`-style error; a first `sync` online
+  fetches snapshot + scoring state). Checks the operation against the projection with the engine
+  first: an invalid operation throws its `ScoringError` and queues nothing. Then builds the command
+  (new UUID, `expectedRevision`/`scorerEpoch` from the projection, `issuedAt` = now + serverOffset),
+  persists the record before sending, then flushes.
+- **flush (inside submit and sync).** Sends the oldest pending command; on an accepted outcome
+  drops it and advances the base: scoring = engine applied to base scoring; snapshot = outcome's.
+  If the outcome's snapshot score/completedSets/status disagree with the advanced scoring, or its
+  revision isn't base + 1, refetch the scoring state. Then the next command. A thrown error stops
+  the flush and keeps everything queued: `URLError` → `.offline`, anything else → `.failing`.
+- **Resend is safe.** A command whose response was lost is resent with the same ID; the server
+  returns the stored outcome and it applies once (test: fake applies, then drops the response).
+- **Rejection.** If nobody took the seat (outcome snapshot scorer epoch == command's epoch) and the
+  outcome's scoring fields equal the base's, the rejection was a metadata bump (e.g. an edit to an
+  upcoming match): rebase — reissue the remaining commands with fresh IDs and revisions from the
+  outcome snapshot (they were never sent) and continue. Otherwise drop the whole queue, adopt the
+  outcome snapshot, refetch scoring, and set `discarded` with every dropped operation; reason
+  `.scoredElsewhere` when the outcome's scorer is another device or a higher epoch, else
+  `.rejected(code)`. Never silent.
+- **sync.** Fetches the snapshot (updates serverOffset), adopts it as base when it is newer than
+  the base and nothing is pending (refetching scoring when its scoring fields differ from the
+  local state), then flushes.
+- **Persistence.** Every change to pending/base/discarded is saved before it's reported; a new
+  actor over the same store resumes the queue (test: submit offline, new actor, sync online →
+  server has the commands once, in order). Load mismatching endpointScope/gameId/deviceId → error,
+  never used.
+
+- [ ] Step 1: tests above (RED). Step 2: implement. Step 3: whole ScorebugCore suite. Step 4: commit.
 
 ### Task 5: App wiring, Watch, offline match start and new match
 
