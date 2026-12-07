@@ -308,10 +308,16 @@ export class TeamStream {
       let inputs: { camera: LiveInput; view: LiveInput };
       try {
         inputs = await this.ensureInputs();
+        // An output an earlier end failed to remove would push to the channel twice.
+        const stream = this.deps.adapters.stream;
+        for (const output of await stream.outputs(inputs.view.uid))
+          await stream.deleteOutput(inputs.view.uid, output.uid);
       } catch (error) {
         if (error instanceof StreamError) return await refuse('stream_unavailable');
         throw error;
       }
+      // Full service: refuse before touching YouTube. claimSlot below is the real gate.
+      if ((await this.channels.liveCount()) >= this.cap) return await refuse('busy');
       const now = this.now();
       const streamId = randomUUID();
       const teamName = await this.teamName();
@@ -479,19 +485,33 @@ export class TeamStream {
     this.update((next) => {
       next.state = 'ending';
     });
-    try {
-      const container = this.deps.container;
+    // Every step runs even when one before it failed: a failure is logged and the end carries on.
+    const step = async (name: string, body: () => Promise<void>) => {
+      try {
+        await body();
+      } catch (error) {
+        console.error('team_stream_end_failed', name, String(error));
+      }
+    };
+    const container = this.deps.container;
+    await step('container', async () => {
       if (container?.running) await container.destroy();
-      if (row.outputUid && row.inputs.view)
-        await this.removeOutput(row.inputs.view.uid, row.outputUid);
-      if (row.broadcast) await this.endBroadcast(row.broadcast);
-      if (row.streamId) await this.channels.releaseSlot(row.streamId);
-    } finally {
-      this.update((next) => {
-        Object.assign(next, OFF);
-      });
-      console.log('team_stream_ended', row.streamId, reason);
+    });
+    const view = row.inputs.view;
+    if (row.outputUid && view)
+      await step('output', () => this.removeOutput(view.uid, row.outputUid!));
+    if (row.broadcast) {
+      const broadcast = row.broadcast;
+      await step('broadcast', () => this.endBroadcast(broadcast));
     }
+    if (row.streamId) {
+      const streamId = row.streamId;
+      await step('slot', () => this.channels.releaseSlot(streamId));
+    }
+    this.update((next) => {
+      Object.assign(next, OFF);
+    });
+    console.log('team_stream_ended', row.streamId, reason);
   }
 
   /** Owners only: `endsAt` moves to two hours past the later of itself and now. */
@@ -517,7 +537,7 @@ export class TeamStream {
     try {
       await this.deps.adapters.stream.deleteOutput(inputUid, outputUid);
     } catch (error) {
-      // Its input stays; the output only matters while YouTube's broadcast exists.
+      // The next start and the daily sweep remove outputs left on the view input.
       console.error('stream_output_delete_failed', String(error));
     }
   }
@@ -611,14 +631,29 @@ export class TeamStream {
     });
   }
 
-  /** Daily sweep: run the guards, stop a container nothing wants, and name the inputs kept. */
+  /**
+   * Daily sweep: run the guards; while off, stop a container and remove outputs nothing
+   * wants; name the inputs kept.
+   */
   async sweep(): Promise<{ inputs: string[] }> {
     await this.alarm();
     await this.lock.run(async () => {
+      const { state, inputs } = this.load();
+      if (state !== 'off') return;
       const container = this.deps.container;
-      if (container?.running && this.load().state === 'off') {
+      if (container?.running) {
         console.error('sweep_orphan_container', this.deps.team() ?? 'unknown');
-        await container.destroy();
+        await container
+          .destroy()
+          .catch((error: unknown) => console.error('sweep_container_failed', String(error)));
+      }
+      // An output a failed end left on the idle view input.
+      if (inputs.view) {
+        const view = inputs.view;
+        for (const output of await this.deps.adapters.stream.outputs(view.uid)) {
+          console.error('sweep_orphan_output', view.uid, output.uid);
+          await this.removeOutput(view.uid, output.uid);
+        }
       }
     });
     const { inputs } = this.load();

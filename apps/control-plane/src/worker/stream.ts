@@ -61,6 +61,8 @@ export interface StreamApi {
   listInputs(): Promise<ListedInput[]>;
   /** Simulcasts the input to an RTMP(S) destination. Returns the output's uid. */
   addOutput(inputUid: string, url: string, streamKey: string): Promise<string>;
+  /** The input's live outputs; none when the input does not exist. */
+  outputs(inputUid: string): Promise<{ uid: string }[]>;
   /** Missing outputs are fine. */
   deleteOutput(inputUid: string, outputUid: string): Promise<void>;
 }
@@ -174,6 +176,11 @@ export function realStream(
       );
       if (!output?.uid) throw new StreamError('stream_error');
       return output.uid;
+    },
+    async outputs(inputUid) {
+      const outputs =
+        (await call<{ uid?: string }[]>('GET', `/${encodeURIComponent(inputUid)}/outputs`)) ?? [];
+      return outputs.flatMap((output) => (output.uid ? [{ uid: output.uid }] : []));
     },
     async deleteOutput(inputUid, outputUid) {
       await call(

@@ -99,7 +99,7 @@ it('any member starts the stream; the container and YouTube follow', async () =>
   const [broadcast] = broadcasts();
   expect(broadcast!.boundTo).toMatch(/^stream-/);
   const info = fakes.youtube.streams.get(broadcast!.boundTo!)!;
-  expect(fakes.stream.outputs.get(view!)).toEqual([
+  expect(fakes.stream.liveOutputs.get(view!)).toEqual([
     { uid: expect.any(String), url: info.rtmpsUrl, streamKey: info.streamKey },
   ]);
   expect(stream.youtube).toEqual({
@@ -155,7 +155,7 @@ it('a YouTube failure refuses the start and leaves nothing running', async () =>
   expect(view.youtube.status).toBe('needs_reconnect');
 });
 
-it('a failed live output or a full service undoes the broadcast and output', async () => {
+it('a failed live output undoes the broadcast', async () => {
   const owner = await liveReadyTeam(h);
   fakes.stream.failAddOutput = true;
   const failed = await startStream(owner);
@@ -163,19 +163,23 @@ it('a failed live output or a full service undoes the broadcast and output', asy
   expect(await body(failed)).toEqual({ error: 'stream_unavailable' });
   expect(broadcasts().map((b) => b.state)).toEqual(['deleted']);
   expect(fakes.container.starts).toEqual([]);
+  expect(await count('live_slots')).toBe(0);
+  expect((await streamOf(owner)).state).toBe('off');
+});
 
-  fakes.stream.failAddOutput = false;
+it('with the service cap full, a start makes no YouTube calls', async () => {
+  const owner = await liveReadyTeam(h);
   const now = Date.now();
   for (let i = 0; i < 5; i++)
     await env.DB.prepare('INSERT INTO live_slots VALUES(?,?,?,?)')
       .bind(`other-${i}`, 't', now, now)
       .run();
+  const before = [...fakes.youtube.calls];
   const busy = await startStream(owner);
   expect(busy.status).toBe(409);
   expect(await body(busy)).toEqual({ error: 'busy' });
-  expect(broadcasts().map((b) => b.state)).toEqual(['deleted', 'deleted']);
-  expect(fakes.stream.calls).toContain('deleteOutput');
-  expect(fakes.stream.outputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
+  expect(fakes.youtube.calls).toEqual(before);
+  expect(fakes.stream.calls).not.toContain('addOutput');
   expect(fakes.container.starts).toEqual([]);
   expect((await streamOf(owner)).state).toBe('off');
 
@@ -244,7 +248,7 @@ it('ending completes the broadcast, removes the output and keeps the inputs', as
   });
   expect(broadcasts()[0]!.state).toBe('complete');
   expect(fakes.stream.calls).toContain('deleteOutput');
-  expect(fakes.stream.outputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
+  expect(fakes.stream.liveOutputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
   expect(fakes.container.running).toBe(false);
   expect(fakes.container.destroys).toBe(1);
   expect(await count('live_slots')).toBe(0);
@@ -259,6 +263,49 @@ it('ending completes the broadcast, removes the output and keeps the inputs', as
   // Ending a stream that is off changes nothing.
   await endStream(owner);
   expect((await endStream(owner)).status).toBe(200);
+});
+
+it('a failed output removal at end leaves exactly one output after a restart', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.failDeleteOutput = true;
+  expect((await endStream(owner)).status).toBe(200);
+  expect((await streamOf(owner)).state).toBe('off');
+  expect(fakes.stream.liveOutputs.get(view)).toHaveLength(1);
+  fakes.stream.failDeleteOutput = false;
+  expect((await startStream(owner)).status).toBe(200);
+  const [broadcast] = broadcasts().slice(-1);
+  const info = fakes.youtube.streams.get(broadcast!.boundTo!)!;
+  expect(fakes.stream.liveOutputs.get(view)).toEqual([
+    { uid: expect.any(String), url: info.rtmpsUrl, streamKey: info.streamKey },
+  ]);
+});
+
+it('a container that fails to stop still releases the slot and completes the broadcast', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  broadcasts()[0]!.state = 'live';
+  fakes.container.failDestroy = true;
+  expect((await endStream(owner)).status).toBe(200);
+  expect((await streamOf(owner)).state).toBe('off');
+  expect(await count('live_slots')).toBe(0);
+  expect(broadcasts()[0]!.state).toBe('complete');
+  expect(fakes.stream.liveOutputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
+});
+
+it('the sweep removes a leftover output while the stream is off', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.failDeleteOutput = true;
+  await endStream(owner);
+  expect(fakes.stream.liveOutputs.get(view)).toHaveLength(1);
+  fakes.stream.failDeleteOutput = false;
+  const result = await sweep(env, mediaAdapters(env));
+  expect(result.failedTeams).toBe(0);
+  expect(fakes.stream.liveOutputs.get(view)).toEqual([]);
+  expect(fakes.stream.inputs.has(view)).toBe(true);
 });
 
 it('the cap ends a forgotten stream', async () => {
@@ -286,7 +333,7 @@ it('the cap ends a forgotten stream', async () => {
   await runDurableObjectAlarm(team(owner.teamId));
   expect((await streamOf(owner)).state).toBe('off');
   expect(broadcasts()[0]!.state).toBe('complete');
-  expect(fakes.stream.outputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
+  expect(fakes.stream.liveOutputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
   expect(fakes.container.running).toBe(false);
   expect(await count('live_slots')).toBe(0);
   expect(fakes.stream.inputs.size).toBe(2);
@@ -407,7 +454,7 @@ it("a team that stays drops the deleted owner's channel and keeps streaming", as
   await startStream(owner);
   expect((await deleteAccount(owner.token)).status).toBe(204);
   expect(fakes.youtube.calls).toContain('endBroadcast');
-  expect(fakes.stream.outputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
+  expect(fakes.stream.liveOutputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
   const stream = await streamOf(member);
   expect(stream).toMatchObject({ state: 'starting', youtube: null });
   expect(fakes.container.running).toBe(true);

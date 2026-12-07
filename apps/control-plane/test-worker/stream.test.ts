@@ -91,6 +91,20 @@ describe('live outputs', () => {
     await expect(stream.deleteOutput('in1', 'gone')).resolves.toBeUndefined();
   });
 
+  it('lists an input’s live outputs', async () => {
+    const { fetcher, calls } = recorder([
+      json([
+        { uid: 'out1', url: 'rtmps://a.rtmps.youtube.com/live2', streamKey: 'k', enabled: true },
+        { uid: 'out2', url: 'rtmps://b/live2', streamKey: 'k2', enabled: true },
+      ]),
+      new Response('{}', { status: 404 }),
+    ]);
+    const stream = realStream(env, fetcher);
+    await expect(stream.outputs('in1')).resolves.toEqual([{ uid: 'out1' }, { uid: 'out2' }]);
+    expect(calls[0]).toEqual({ url: `${base}/in1/outputs`, method: 'GET', body: undefined });
+    await expect(stream.outputs('gone')).resolves.toEqual([]);
+  });
+
   it('refuses an output Stream did not create', async () => {
     const stream = realStream(env, recorder([json({})]).fetcher);
     await expect(stream.addOutput('in1', 'rtmps://x/live2', 'k')).rejects.toThrow('stream_error');

@@ -94,11 +94,13 @@ type FakeOutput = { uid: string; url: string; streamKey: string };
 
 export class FakeStream implements StreamApi {
   readonly inputs = new Map<string, { name: string; connected: boolean; createdAt: number }>();
-  readonly outputs = new Map<string, FakeOutput[]>();
+  /** Live outputs by input uid. */
+  readonly liveOutputs = new Map<string, FakeOutput[]>();
   readonly deleted: string[] = [];
   readonly calls: string[] = [];
   failCreate = false;
   failAddOutput = false;
+  failDeleteOutput = false;
   private next = 0;
   private nextOutput = 0;
 
@@ -127,7 +129,7 @@ export class FakeStream implements StreamApi {
   async deleteInput(uid: string) {
     this.calls.push('deleteInput');
     this.inputs.delete(uid);
-    this.outputs.delete(uid);
+    this.liveOutputs.delete(uid);
     this.deleted.push(uid);
   }
   async connected(uid: string) {
@@ -145,13 +147,23 @@ export class FakeStream implements StreamApi {
     if (this.failAddOutput) throw new StreamError('stream_unavailable');
     if (!this.inputs.has(inputUid)) throw new StreamError('stream_error');
     const uid = `output${++this.nextOutput}`;
-    this.outputs.set(inputUid, [...(this.outputs.get(inputUid) ?? []), { uid, url, streamKey }]);
+    this.liveOutputs.set(inputUid, [
+      ...(this.liveOutputs.get(inputUid) ?? []),
+      { uid, url, streamKey },
+    ]);
     return uid;
+  }
+  async outputs(inputUid: string): Promise<{ uid: string }[]> {
+    this.calls.push('outputs');
+    return (this.liveOutputs.get(inputUid) ?? []).map(({ uid }) => ({ uid }));
   }
   async deleteOutput(inputUid: string, outputUid: string) {
     this.calls.push('deleteOutput');
-    const left = (this.outputs.get(inputUid) ?? []).filter((output) => output.uid !== outputUid);
-    this.outputs.set(inputUid, left);
+    if (this.failDeleteOutput) throw new StreamError('stream_unavailable');
+    const left = (this.liveOutputs.get(inputUid) ?? []).filter(
+      (output) => output.uid !== outputUid,
+    );
+    this.liveOutputs.set(inputUid, left);
   }
 }
 
@@ -160,11 +172,13 @@ export class FakeContainer implements StreamContainer {
   readonly starts: Record<string, string>[] = [];
   destroys = 0;
   renews = 0;
+  failDestroy = false;
   async start(env: Record<string, string>) {
     this.starts.push({ ...env });
     this.running = true;
   }
   async destroy() {
+    if (this.failDestroy) throw new Error('container_destroy_failed');
     this.destroys++;
     this.running = false;
   }
