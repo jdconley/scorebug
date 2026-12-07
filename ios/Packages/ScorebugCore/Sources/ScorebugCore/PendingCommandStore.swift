@@ -28,7 +28,7 @@ public protocol PendingCommandStore: Sendable {
 public struct JSONFilePendingCommandStore: PendingCommandStore {
     public let url: URL
 
-    enum FileOperation { case permissions, install }
+    typealias FileOperation = AtomicFileOperation
     private let beforeFileOperation: @Sendable (FileOperation, URL) throws -> Void
 
     public init(url: URL) { self.init(url: url, beforeFileOperation: { _, _ in }) }
@@ -39,44 +39,11 @@ public struct JSONFilePendingCommandStore: PendingCommandStore {
     }
 
     public func load() throws -> PendingMatchCommand? {
-        let data: Data
-        do { data = try Data(contentsOf: url) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        guard let data = try AtomicFile.read(url) else { return nil }
         return try JSONDecoder().decode(PendingMatchCommand?.self, from: data)
     }
 
     public func save(_ pending: PendingMatchCommand?) throws {
-        let directory = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let data = try JSONEncoder().encode(pending)
-        let temporary = directory.appendingPathComponent(".pending-\(UUID().uuidString).tmp")
-        defer { try? FileManager.default.removeItem(at: temporary) }
-
-        // Prepare a private sibling completely before changing the outbox.
-        // Exclusive creation avoids following any pre-existing temporary path.
-        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard descriptor >= 0 else { throw Self.fileError() }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        do {
-            try handle.write(contentsOf: data)
-            try handle.synchronize()
-            try handle.close()
-        } catch {
-            try? handle.close()
-            throw error
-        }
-        try beforeFileOperation(.permissions, temporary)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        try beforeFileOperation(.install, temporary)
-
-        // Same-directory POSIX rename atomically installs the prepared file.
-        // This is the last fallible operation: success cannot subsequently be
-        // reported as a failed clear with the old pending record already gone.
-        guard rename(temporary.path, url.path) == 0 else { throw Self.fileError() }
-    }
-
-    private static func fileError() -> POSIXError {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        try AtomicFile.write(try JSONEncoder().encode(pending), to: url, beforeFileOperation: beforeFileOperation)
     }
 }
