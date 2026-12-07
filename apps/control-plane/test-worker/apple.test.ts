@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { appleSignIn, AppleSignInError } from '../src/worker/apple.js';
-import { FakeApple } from './fake-apple.js';
+import { FakeApple, TEST_SIGN_IN_KEY, TEST_SIGN_IN_KEY_ID } from './fake-apple.js';
 import { count, harness, ownerWithTeam, type Harness } from './helpers.js';
 
 type Json = Record<string, any>;
@@ -79,6 +79,35 @@ describe('identity token verification', () => {
   });
 });
 
+describe('refresh tokens are best effort', () => {
+  it('a broken Sign in with Apple key exchanges and revokes nothing, without throwing', async () => {
+    const fake = new FakeApple();
+    const broken = appleSignIn(
+      { ...env, APPLE_SIGN_IN_KEY: 'not a key', APPLE_SIGN_IN_KEY_ID: TEST_SIGN_IN_KEY_ID },
+      fake.fetch,
+    );
+    expect(await broken.exchange('code-1')).toBeNull();
+    await broken.revoke('refresh-code-1');
+    expect(fake.issued.size).toBe(0);
+    expect(fake.revoked).toEqual([]);
+  });
+
+  it('a network failure at Apple exchanges and revokes nothing, without throwing', async () => {
+    const fake = new FakeApple();
+    const offline: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === '/auth/keys') return fake.fetch(input, init);
+      throw new TypeError('network connection lost');
+    };
+    const apple = appleSignIn(
+      { ...env, APPLE_SIGN_IN_KEY: TEST_SIGN_IN_KEY, APPLE_SIGN_IN_KEY_ID: TEST_SIGN_IN_KEY_ID },
+      offline,
+    );
+    expect(await apple.exchange('code-1')).toBeNull();
+    await apple.revoke('refresh-code-1');
+  });
+});
+
 describe('POST /v1/auth/apple', () => {
   let h: Harness;
   beforeEach(() => {
@@ -146,6 +175,15 @@ describe('POST /v1/auth/apple', () => {
     const response = await signIn(google.token);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'identity_in_use' });
+  });
+
+  it('a refused link trades no authorization code', async () => {
+    await signIn(null);
+    const google = await h.signIn('sam@example.com');
+    const response = await signIn(google.token, {}, { authorizationCode: 'code-2' });
+    expect(response.status).toBe(409);
+    expect(h.apple.issued.has('code-2')).toBe(false);
+    expect(h.apple.revoked).toEqual([]);
   });
 
   it('an invalid token creates nothing', async () => {

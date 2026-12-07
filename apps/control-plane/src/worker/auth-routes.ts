@@ -137,21 +137,19 @@ export function authRoutes(
     }
     const name = [input.givenName, input.familyName].filter(Boolean).join(' ');
     if (name) identity = { ...identity, name };
+    const token = bearerToken(c);
+    const current = await dir.sessionPerson(token);
+    const result = await linkIdentity(dir, current, identity);
+    if (!result.ok) return c.json({ error: result.error }, 409);
+    // Only a sign-in that landed trades its code, so a refused one leaves nothing to revoke.
     const refreshToken = input.authorizationCode
       ? await apple.exchange(input.authorizationCode)
       : null;
-    const token = bearerToken(c);
-    const current = await dir.sessionPerson(token);
-    const result = await linkIdentity(
-      dir,
-      current,
-      identity,
-      refreshToken ? await seal(c.env.SERVER_SECRET, APPLE_REFRESH_TOKEN, refreshToken) : null,
-    );
-    if (!result.ok) {
-      if (refreshToken) await apple.revoke(refreshToken);
-      return c.json({ error: result.error }, 409);
-    }
+    if (refreshToken)
+      await dir.setRefreshToken(
+        identity,
+        await seal(c.env.SERVER_SECRET, APPLE_REFRESH_TOKEN, refreshToken),
+      );
     return c.json(
       await issueSession(dir, result.person, input.deviceName ?? null, current ? token : ''),
     );

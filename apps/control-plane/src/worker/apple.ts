@@ -73,17 +73,24 @@ export function appleSignIn(env: AppleEnv, fetcher: typeof fetch = fetch): Apple
     return `${input}.${b64url(new Uint8Array(signature))}`;
   }
 
+  /** Null when there is no key, the key is broken or Apple can't be reached: refresh tokens are
+   * best effort and must never fail a sign-in or an account deletion. */
   async function post(path: string, fields: Record<string, string>): Promise<Response | null> {
-    const secret = await clientSecret(Date.now());
-    if (!secret) {
-      console.warn('apple_sign_in_key_missing');
+    try {
+      const secret = await clientSecret(Date.now());
+      if (!secret) {
+        console.warn('apple_sign_in_key_missing');
+        return null;
+      }
+      return await fetcher(`${APPLE}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: bundleId, client_secret: secret, ...fields }),
+      });
+    } catch (cause) {
+      console.warn('apple_request_failed', path, String(cause));
       return null;
     }
-    return fetcher(`${APPLE}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: bundleId, client_secret: secret, ...fields }),
-    });
   }
 
   return {

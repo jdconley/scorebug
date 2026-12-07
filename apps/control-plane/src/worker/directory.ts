@@ -124,25 +124,29 @@ export class Directory {
     return results.map(({ provider, email }) => ({ provider, email }));
   }
 
+  /** Every email a person's sign-ins vouched for, normalized. `people.email` is only the first
+   * one, kept for contact, so access checks go by these. */
+  async identityEmails(personId: string, provider?: Provider): Promise<string[]> {
+    return (await this.identities(personId))
+      .filter((i) => i.email && (!provider || i.provider === provider))
+      .map((i) => normalizeEmail(i.email!));
+  }
+
   /**
    * Ties an identity to a person (throws if the person already has this provider) and fills
    * whatever the person is missing: a verified email, the name, the picture.
    */
-  async addIdentity(
-    personId: string,
-    identity: VerifiedIdentity,
-    refreshTokenEnc: string | null = null,
-  ): Promise<Person> {
+  async addIdentity(personId: string, identity: VerifiedIdentity): Promise<Person> {
     const now = this.now();
     const email = identity.email ? normalizeEmail(identity.email) : null;
     const contact = identity.emailVerified ? email : null;
     const [, row] = await this.db.batch<PersonRow>([
       this.db
         .prepare(
-          `INSERT INTO identities(provider,subject,person_id,email,refresh_token_enc,created_at)
-          VALUES(?,?,?,?,?,?)`,
+          `INSERT INTO identities(provider,subject,person_id,email,created_at)
+          VALUES(?,?,?,?,?)`,
         )
-        .bind(identity.provider, identity.subject, personId, email, refreshTokenEnc, now),
+        .bind(identity.provider, identity.subject, personId, email, now),
       this.db
         .prepare(
           `UPDATE people SET email=coalesce(email,?), name=coalesce(name,?),

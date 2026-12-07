@@ -196,8 +196,8 @@ export function teamInviteRoutes() {
       ? await dir.liveInviteByHash(routeCodeHash(c.env.SERVER_SECRET, 'team-invite', code))
       : null;
     if (!row) return c.json({ error: 'invite_invalid' }, 404);
-    const email = c.var.person.email;
-    if (row.email !== null && (email === null || row.email !== normalizeEmail(email)))
+    // Any email the person signs in with counts, not only the first one kept for contact.
+    if (row.email !== null && !(await dir.identityEmails(c.var.person.id)).includes(row.email))
       return c.json({ error: 'invite_email_mismatch' }, 403);
     await dir.join(row.team_id, c.var.person.id);
     const [team, role] = await Promise.all([

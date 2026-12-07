@@ -130,6 +130,24 @@ it('email invite auto-accepts on first sign-in', async () => {
   expect(await me.json()).toMatchObject({ teams: [{ id: owner.teamId, role: 'member' }] });
 });
 
+it('email invite accepts any email the person signs in with', async () => {
+  const nonce = 'invite-nonce-0123456789';
+  const apple = await h.json('/v1/auth/apple', {
+    identityToken: await h.apple.token(nonce),
+    nonce,
+  });
+  const { token } = (await apple.json()) as { token: string };
+  const parent = await h.signIn('parent@example.com', { token });
+  const owner = await ownerWithTeam(h);
+  const { code } = await invite(h, owner.token, owner.teamId, { email: 'parent@example.com' });
+  const response = await h.json(
+    '/v1/team-invites/accept',
+    { code },
+    { headers: h.auth(parent.token) },
+  );
+  expect(response.status).toBe(200);
+});
+
 it('email invite rejects another email', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId, { email: 'parent@example.com' });

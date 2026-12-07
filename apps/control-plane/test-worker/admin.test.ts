@@ -83,3 +83,17 @@ it('the page sends its security headers', async () => {
   expect(page.headers.get('cache-control')).toBe('no-store');
   expect(page.headers.get('referrer-policy')).toBe('no-referrer');
 });
+
+it('an admin whose first sign-in was Apple still gets in with Google', async () => {
+  const nonce = 'admin-nonce-0123456789';
+  const apple = await h.json('/v1/auth/apple', {
+    identityToken: await h.apple.token(nonce),
+    nonce,
+  });
+  const { token } = (await apple.json()) as { token: string };
+  await h.signIn('admin@example.com', { token });
+  const cookie = await adminCookie();
+  const page = await h.call('/admin', { headers: { cookie } });
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain('admin@example.com');
+});

@@ -20,7 +20,6 @@ export async function linkIdentity(
   dir: Directory,
   current: Person | null,
   identity: VerifiedIdentity,
-  refreshTokenEnc: string | null = null,
 ): Promise<LinkResult> {
   const ownerId = await dir.identityOwner(identity.provider, identity.subject);
   let person: Person;
@@ -30,15 +29,14 @@ export async function linkIdentity(
         return { ok: false, error: 'identity_in_use' };
       await dir.mergeInto(current.id, ownerId);
     }
-    if (refreshTokenEnc) await dir.setRefreshToken(identity, refreshTokenEnc);
     person = (await dir.person(ownerId))!;
   } else if (current) {
     if ((await dir.identities(current.id)).some((i) => i.provider === identity.provider))
       return { ok: false, error: 'provider_linked' };
-    person = await dir.addIdentity(current.id, identity, refreshTokenEnc);
+    person = await dir.addIdentity(current.id, identity);
   } else {
     const fresh = await dir.createDevicePerson();
-    person = await dir.addIdentity(fresh.id, identity, refreshTokenEnc);
+    person = await dir.addIdentity(fresh.id, identity);
   }
   if (identity.emailVerified && identity.email)
     for (const invite of await dir.emailInvites(normalizeEmail(identity.email)))
