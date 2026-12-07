@@ -63,6 +63,52 @@ final class ScreenTourTests: XCTestCase {
         if proceed.waitForExistence(timeout: 10) { proceed.tap() }
     }
 
+    /// Signs in from Welcome, makes a team there and lands on its page.
+    private func createTeam(_ app: XCUIApplication, _ name: String) {
+        XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 15))
+        signIn(app)
+        XCTAssertTrue(app.buttons["welcome.account"].waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 1) // the sign-in sheet is still closing
+        app.buttons["welcome.createTeam"].tap()
+        let field = app.textFields["createTeam.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap(); field.typeText(name)
+        // The keyboard moves the button as it slides in.
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
+        Thread.sleep(forTimeInterval: 1)
+        app.buttons["createTeam.submit"].tap()
+        XCTAssertTrue(app.buttons["team.invite"].waitForExistence(timeout: 15))
+    }
+
+    /// From the team page: a team code from a new invite link.
+    private func inviteCode(_ app: XCUIApplication) -> String {
+        app.buttons["team.invite"].tap()
+        XCTAssertTrue(app.buttons["invite.createLink"].waitForExistence(timeout: 5))
+        app.buttons["invite.createLink"].tap()
+        let code = app.staticTexts["invite.teamCode"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        let value = code.label.replacingOccurrences(of: "Code ", with: "").replacingOccurrences(of: " ", with: "")
+        app.buttons["Done"].tap()
+        return value
+    }
+
+    /// The team the Schedule shows, from its Team button.
+    private func shownTeamId(_ app: XCUIApplication) throws -> String {
+        let button = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.team.'")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        return String(button.identifier.dropFirst("home.team.".count))
+    }
+
+    /// The Schedule's team menu: switch team, join with a code, new team.
+    private func teamMenu(_ app: XCUIApplication, _ item: String) {
+        app.buttons["schedule.teamMenu"].tap()
+        let button = app.buttons[item].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "no \(item) in the team menu")
+        button.tap()
+    }
+
+    // MARK: Tours
+
     func testHostedTour() throws {
         // JD: a new account, no team yet.
         try identity("jd@example.com", name: "JD Conley")
@@ -75,6 +121,7 @@ final class ScreenTourTests: XCTestCase {
         signIn(app, button: "signIn.google")
         XCTAssertTrue(app.buttons["welcome.account"].waitForExistence(timeout: 20))
         shot(app, "03-welcome-signed-in")
+        Thread.sleep(forTimeInterval: 1)
         app.buttons["welcome.createTeam"].tap()
         let name = app.textFields["createTeam.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -114,46 +161,46 @@ final class ScreenTourTests: XCTestCase {
         _ = try call("PATCH", "/v1/teams/\(summitId)", token: coach, body: ["color": "#DC2626"])
         let summitInvite = try call("POST", "/v1/teams/\(summitId)/invites", token: coach, body: [:])
         let summitCode = try XCTUnwrap(summitInvite["code"] as? String)
-        _ = try call("POST", "/v1/teams/\(summitId)/matches", token: coach, body: [
-            "id": "tour-\(Int(Date().timeIntervalSince1970))", "deviceId": "coach-phone",
-            "teams": ["home": ["name": "Summit 14 Red", "shortName": "SUMMIT", "color": "#dc2626"],
-                      "away": ["name": "Cascade 14 Black", "shortName": "CASCADE", "color": "#2563eb"]],
-            "rules": ["bestOf": 3, "pointsToWin": 25, "decidingPointsToWin": 15, "winBy": 2, "pointCap": NSNull()],
-            "recordOnly": true,
-        ])
+        let match = try createMatch(team: summitId, token: coach, home: ("Summit 14 Red", "SUMMIT", "#dc2626"),
+                                    away: ("Cascade 14 Black", "CASCADE", "#2563eb"), start: true)
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        let cascadeId = try shownTeamId(app)
 
-        // Join the coach's team with its code.
-        XCTAssertTrue(app.buttons["home.join"].waitForExistence(timeout: 10))
-        app.buttons["home.join"].tap()
+        // Join the coach's team with its code; Home shows its day.
+        teamMenu(app, "home.join")
         let field = app.textFields["join.code"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText(summitCode)
         shot(app, "08-join-team-code")
         app.buttons["join.submit"].tap()
-        XCTAssertTrue(app.buttons["home.match.score"].waitForExistence(timeout: 20))
+        let row = app.buttons["schedule.match.\(match.id)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 1)
-        shot(app, "09-home-two-teams")
-
-        // JD's own team now has members.
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.team.'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Riley Coach"].waitForExistence(timeout: 10))
-        shot(app, "10-team-owner-members")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        shot(app, "09-schedule-joined-team")
 
         // A member's view of the coach's team.
-        app.buttons.matching(NSPredicate(format: "identifier == %@", "home.team.\(summitId)")).firstMatch.tap()
+        app.buttons["home.team.\(summitId)"].tap()
         XCTAssertTrue(app.buttons["team.leave"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
         shot(app, "11-team-member-view")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Score the coach's match.
-        XCTAssertTrue(app.buttons["home.match.score"].waitForExistence(timeout: 10))
-        app.buttons["home.match.score"].tap()
+        // JD's own team now has members.
+        teamMenu(app, "Cascade 14 Black")
+        XCTAssertTrue(app.buttons["home.team.\(cascadeId)"].waitForExistence(timeout: 10))
+        app.buttons["home.team.\(cascadeId)"].tap()
+        XCTAssertTrue(app.staticTexts["Riley Coach"].waitForExistence(timeout: 10))
+        shot(app, "10-team-owner-members")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // Score the coach's match from its row.
+        teamMenu(app, "Summit 14 Red")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
         XCTAssertTrue(app.buttons["score.left"].waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 3)
+        if app.buttons["scorer.takeOver"].exists { app.buttons["scorer.takeOver"].tap(); Thread.sleep(forTimeInterval: 2) }
         app.buttons["score.left"].tap()
         Thread.sleep(forTimeInterval: 2)
         shot(app, "12-scoring-team-match")
@@ -180,93 +227,278 @@ final class ScreenTourTests: XCTestCase {
         shot(app, "14b-delete-account")
         app.alerts.buttons["Cancel"].tap()
         app.buttons["Done"].tap()
-        let newMatch = app.buttons["home.newMatch"].firstMatch
-        XCTAssertTrue(newMatch.waitForExistence(timeout: 10))
-        newMatch.tap()
+
+        // JD's own team: start the day's stream, then a match now.
+        teamMenu(app, "Cascade 14 Black")
+        let startStream = app.buttons["schedule.startStream"]
+        XCTAssertTrue(startStream.waitForExistence(timeout: 10))
+        startStream.tap()
+        XCTAssertTrue(app.buttons["schedule.share"].waitForExistence(timeout: 30), "the stream has a YouTube link")
+        app.buttons["schedule.addMatch"].firstMatch.tap()
         let team2 = app.textFields["newMatch.team2.name"]
         XCTAssertTrue(team2.waitForExistence(timeout: 5))
         team2.tap(); team2.typeText("Summit 14 Red\n")
         shot(app, "15-new-match")
         app.swipeUp()
-        shot(app, "16-new-match-go-live")
-        let start = app.buttons["newMatch.start"]
-        if start.exists, start.isEnabled {
-            start.tap()
-            // The camera, with the first-time tutorial over it and nothing recording.
-            let tutorial = app.buttons["live.tutorial"]
-            XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
-            shot(app, "17-tutorial")
-            tutorial.tap()
-            let shutter = app.buttons["live.shutter"]
-            XCTAssertTrue(shutter.waitForExistence(timeout: 5))
-            XCTAssertEqual(shutter.value as? String, "Ready")
-            XCTAssertFalse(app.buttons["live.tap.left"].exists, "taps focus until filming starts")
-            shot(app, "17b-camera")
-            app.buttons["camera.lens..5"].tap()
-            app.buttons["live.format"].tap()
-            XCTAssertTrue(app.buttons["60"].waitForExistence(timeout: 5))
-            app.buttons["60"].tap()
-            shot(app, "17c-camera-options")
-            app.buttons["30"].tap() // the Simulator's camera has one frame rate
-            app.buttons["camera.panel.close"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
-            shutter.tap()
-            XCTAssertTrue(app.buttons["live.tap.left"].waitForExistence(timeout: 10))
-            app.buttons["live.tap.left"].tap()
-            Thread.sleep(forTimeInterval: 8)
-            shot(app, "17d-live")
-            app.buttons["live.menu"].tap()
-            let watchLink = app.buttons["Share watch link"]
-            XCTAssertTrue(watchLink.waitForExistence(timeout: 20))
-            shot(app, "17e-menu")
-            watchLink.tap()
-            Thread.sleep(forTimeInterval: 2)
-            shot(app, "18-share-watch-link")
-            // Close the share sheet, then end the match.
-            XCUIApplication().swipeDown(velocity: .fast)
-            Thread.sleep(forTimeInterval: 1)
-            if app.buttons["Close"].exists { app.buttons["Close"].tap() }
-            shutter.tap()
-            app.buttons["End match"].firstMatch.tap()
-            XCTAssertTrue(app.buttons["matchOver.done"].waitForExistence(timeout: 30))
-            let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: app.buttons["matchOver.done"])
-            wait(for: [enabled], timeout: 60)
-            app.buttons["matchOver.done"].tap()
+        shot(app, "16-new-match-actions")
+        app.buttons["newMatch.start"].tap()
+        XCTAssertTrue(app.buttons["score.left"].waitForExistence(timeout: 20), "Start now opens the scorer")
+        shot(app, "16b-scorer-new-match")
+        app.buttons["scorer.leave"].tap()
+        app.buttons["Stop scoring"].firstMatch.tap()
 
-            // The video just filmed is in Photos and plays from there, in any orientation.
-            let recordings = app.buttons["home.recordings"]
-            XCTAssertTrue(recordings.waitForExistence(timeout: 10))
-            recordings.tap()
-            allowPhotos()
-            XCTAssertTrue(app.staticTexts["In Photos"].firstMatch.waitForExistence(timeout: 20))
-            let play = app.buttons["recordings.play"].firstMatch
-            XCTAssertTrue(play.waitForExistence(timeout: 3))
-            shot(app, "19-recordings")
-            play.tap()
-            allowPhotos()
-            let close = app.buttons["recordings.closePlayer"]
-            XCTAssertTrue(close.waitForExistence(timeout: 5))
-            XCUIDevice.shared.orientation = .landscapeLeft
-            Thread.sleep(forTimeInterval: 2)
-            XCTAssertGreaterThan(app.frame.width, app.frame.height, "The player turns with the phone")
-            shot(app, "20-player-landscape")
-            XCUIDevice.shared.orientation = .portrait
-            Thread.sleep(forTimeInterval: 1)
-            close.tap()
-            XCTAssertTrue(play.waitForExistence(timeout: 5))
-            // Share hands over the file Photos keeps.
-            app.buttons["recordings.share"].firstMatch.tap()
-            XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
-            shot(app, "20b-share")
-            if app.buttons["Close"].exists { app.buttons["Close"].tap() } else { app.swipeDown(velocity: .fast) }
-            XCTAssertTrue(play.waitForExistence(timeout: 5))
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-        } else {
-            app.buttons["Cancel"].tap()
-        }
-        XCTAssertTrue(app.buttons["home.settings"].waitForExistence(timeout: 15))
+        // The camera, with the first-time tutorial over it and nothing recording.
+        XCTAssertTrue(app.buttons["schedule.camera"].waitForExistence(timeout: 10))
+        app.buttons["schedule.camera"].tap()
+        let tutorial = app.buttons["live.tutorial"]
+        XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
+        shot(app, "17-tutorial")
+        tutorial.tap()
+        let shutter = app.buttons["live.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        XCTAssertEqual(shutter.value as? String, "Ready")
+        shot(app, "17b-camera")
+        app.buttons["camera.lens..5"].tap()
+        app.buttons["live.format"].tap()
+        XCTAssertTrue(app.buttons["60"].waitForExistence(timeout: 5))
+        app.buttons["60"].tap()
+        shot(app, "17c-camera-options")
+        app.buttons["30"].tap() // the Simulator's camera has one frame rate
+        app.buttons["camera.panel.close"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+        shutter.tap()
+        XCTAssertTrue(app.buttons["live.tap.left"].waitForExistence(timeout: 10))
+        app.buttons["live.tap.left"].tap()
+        Thread.sleep(forTimeInterval: 8)
+        shot(app, "17d-live")
+        app.buttons["live.menu"].tap()
+        let watchLink = app.buttons["Share watch link"]
+        XCTAssertTrue(watchLink.waitForExistence(timeout: 20))
+        shot(app, "17e-menu")
+        watchLink.tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot(app, "18-share-watch-link")
+        // Close the share sheet, then stop recording and leave the camera.
+        XCUIApplication().swipeDown(velocity: .fast)
+        Thread.sleep(forTimeInterval: 1)
+        if app.buttons["Close"].exists { app.buttons["Close"].tap() }
+        shutter.tap()
+        app.buttons["Stop recording"].firstMatch.tap()
+        let leave = app.buttons["live.leave"]
+        XCTAssertTrue(leave.waitForExistence(timeout: 30))
+        leave.tap()
+        app.buttons["Leave"].firstMatch.tap()
+
+        // The video just filmed is in Photos and plays from there, in any orientation.
+        let recordings = app.buttons["home.recordings"]
+        XCTAssertTrue(recordings.waitForExistence(timeout: 10))
+        recordings.tap()
+        allowPhotos()
+        XCTAssertTrue(app.staticTexts["In Photos"].firstMatch.waitForExistence(timeout: 20))
+        let play = app.buttons["recordings.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 3))
+        shot(app, "19-recordings")
+        play.tap()
+        allowPhotos()
+        let close = app.buttons["recordings.closePlayer"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "The player turns with the phone")
+        shot(app, "20-player-landscape")
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 1)
+        close.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        // Share hands over the file Photos keeps.
+        app.buttons["recordings.share"].firstMatch.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
+        shot(app, "20b-share")
+        if app.buttons["Close"].exists { app.buttons["Close"].tap() } else { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // An owner ends the day's stream.
+        let end = app.buttons["schedule.endStream"]
+        XCTAssertTrue(end.waitForExistence(timeout: 10))
+        end.tap()
+        app.buttons["schedule.endStream.confirm"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
         app.buttons["home.settings"].tap()
         app.buttons["settings.signOut"].tap()
         app.sheets.buttons["Sign out"].firstMatch.tap()
         XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 10))
+    }
+
+    /// The Schedule on its own, for design review: an empty day, the match editor, and a live
+    /// day with a match on air, the next one, two more and one ended, with a healthy stream.
+    /// Each run uses new accounts, so it can repeat against one Worker (light, dark, each phone).
+    func testScheduleTour() throws {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        try identity("jd+\(stamp)@example.com", name: "JD Conley")
+        let app = launch(reset: true)
+        createTeam(app, "Cascade 14 Black")
+        if app.buttons["team.channel.connect"].waitForExistence(timeout: 5) {
+            signIn(app, button: "team.channel.connect")
+            XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
+        }
+        let code = inviteCode(app)
+        let coach = try apiSignIn("riley+\(stamp)@example.com", name: "Riley Martinez", invite: code)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let teamId = try shownTeamId(app)
+
+        // An empty day.
+        XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["schedule.addMatch"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "schedule-empty")
+
+        // The editor: a match with a time, a court and a tournament.
+        let add = app.buttons["schedule.addMatch"]
+        if !add.isHittable { app.swipeUp() }
+        add.tap()
+        let team2 = app.textFields["newMatch.team2.name"]
+        XCTAssertTrue(team2.waitForExistence(timeout: 5))
+        team2.tap(); team2.typeText("Rainier 14 Blue\n")
+        app.swipeUp()
+        app.buttons["newMatch.addTime"].tap()
+        let court = app.textFields["newMatch.court"]
+        court.tap(); court.typeText("Court 4\n")
+        let tournament = app.textFields["newMatch.tournament"]
+        tournament.tap(); tournament.typeText("Pacific NW Qualifier\n")
+        app.swipeDown()
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "editor")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "editor-actions")
+        app.buttons["newMatch.schedule"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.match.'")).firstMatch
+            .waitForExistence(timeout: 10))
+
+        // The rest of the day, from Riley's phone: one match over, one on air, two later.
+        let cascade = ("Cascade 14 Black", "CASCADE", "#2563eb")
+        var ended = try createMatch(team: teamId, token: coach, home: cascade, away: ("Summit 14 Red", "SUMMIT", "#dc2626"),
+                                    start: true, court: "Court 4", tournament: "Pacific NW Qualifier")
+        try playSet(&ended, home: 25, away: 19)
+        try playSet(&ended, home: 25, away: 22)
+        if ended.status != "ended" { try send(&ended, ["type": "end_match", "reason": "Final"]) }
+        var onAir = try createMatch(team: teamId, token: coach, home: cascade, away: ("Evergreen 14 Green", "EVERGRN", "#16a34a"),
+                                    start: true, court: "Court 4", tournament: "Pacific NW Qualifier")
+        try playSet(&onAir, home: 25, away: 21)
+        try points(&onAir, home: 18, away: 15)
+        let later = Date().addingTimeInterval(3 * 3600)
+        _ = try createMatch(team: teamId, token: coach, home: cascade, away: ("Olympic 14 Gold", "OLYMPIC", "#eab308"),
+                            start: false, at: later, court: "Court 2", tournament: "Pacific NW Qualifier")
+        _ = try createMatch(team: teamId, token: coach, home: cascade, away: ("Puget Sound 14", "PUGET", "#7c3aed"),
+                            start: false, at: later.addingTimeInterval(5400), court: "Court 7", tournament: "Pacific NW Qualifier")
+
+        // The stream, live with Riley's phone as the camera and the container sending video.
+        let started = try call("POST", "/v1/teams/\(teamId)/stream/start", token: coach, body: [:])
+        let streamId = try XCTUnwrap((started["stream"] as? [String: Any])?["id"] as? String)
+        let claim = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
+                             body: ["deviceId": "riley-phone-\(stamp)", "deviceName": "Riley's iPhone"])
+        let epoch = try XCTUnwrap(claim["epoch"] as? Int)
+        let attempt = UUID().uuidString.lowercased()
+        func healthy() throws {
+            _ = try request("POST", "/dev/teams/\(teamId)/worker-status",
+                            body: ["streamId": streamId, "output": "live", "camera": "connected", "frames": 900])
+            _ = try call("POST", "/v1/teams/\(teamId)/camera/heartbeat", token: coach, body: [
+                "deviceId": "riley-phone-\(stamp)", "epoch": epoch,
+                "stats": ["publishingAttemptId": attempt, "rung": "1080p", "thermal": "nominal", "rttMs": 42,
+                          "sendRateMbps": 5.8, "senderBufferMs": 120, "sentPackets": 48_000, "retransmittedPackets": 12,
+                          "droppedPackets": 0, "queueDropped": 0],
+            ])
+        }
+        try healthy()
+        try healthy()
+        let live = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Stream live'")).firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2.5)
+        try healthy()
+        Thread.sleep(forTimeInterval: 2.5)
+        shot(app, "schedule-live")
+        app.swipeUp()
+        try healthy()
+        Thread.sleep(forTimeInterval: 2.5)
+        shot(app, "schedule-live-lower")
+
+        // JD owns the team: End stream asks first, then the stream is off (and frees its slot).
+        app.swipeDown()
+        let end = app.buttons["schedule.endStream"]
+        XCTAssertTrue(end.waitForExistence(timeout: 5))
+        end.tap()
+        let confirm = app.buttons["schedule.endStream.confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        shot(app, "end-stream-confirm")
+        confirm.tap()
+        XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
+    }
+
+    // MARK: Matches through the API
+
+    private struct APIMatch {
+        let id: String
+        let token: String
+        let deviceId: String
+        var revision: Int
+        var epoch: Int
+        var status: String
+        var pendingSetEnd: Bool
+    }
+
+    private func createMatch(team: String, token: String, home: (String, String, String), away: (String, String, String),
+                             start: Bool, at: Date? = nil, court: String? = nil, tournament: String? = nil) throws -> APIMatch {
+        let id = "tour-\(UUID().uuidString.lowercased().prefix(13))"
+        let deviceId = "riley-phone"
+        var body: [String: Any] = [
+            "id": id, "deviceId": deviceId, "start": start,
+            "teams": ["home": ["name": home.0, "shortName": home.1, "color": home.2],
+                      "away": ["name": away.0, "shortName": away.1, "color": away.2]],
+            "rules": ["bestOf": 3, "pointsToWin": 25, "decidingPointsToWin": 15, "winBy": 2, "pointCap": NSNull()],
+        ]
+        if let at { body["scheduledAt"] = ISO8601DateFormatter().string(from: at) }
+        if let court { body["court"] = court }
+        if let tournament { body["tournament"] = tournament }
+        let created = try call("POST", "/v1/teams/\(team)/matches", token: token, body: body)
+        let credential = try XCTUnwrap(created["credential"] as? [String: Any])
+        let snapshot = try XCTUnwrap(created["snapshot"] as? [String: Any])
+        var match = APIMatch(id: id, token: try XCTUnwrap(credential["token"] as? String), deviceId: deviceId,
+                             revision: 0, epoch: 0, status: "", pendingSetEnd: false)
+        apply(snapshot, to: &match)
+        return match
+    }
+
+    private func apply(_ snapshot: [String: Any], to match: inout APIMatch) {
+        match.revision = snapshot["revision"] as? Int ?? match.revision
+        match.epoch = (snapshot["scorer"] as? [String: Any])?["epoch"] as? Int ?? match.epoch
+        match.status = snapshot["status"] as? String ?? match.status
+        match.pendingSetEnd = !(snapshot["pendingSetEnd"] is NSNull) && snapshot["pendingSetEnd"] != nil
+    }
+
+    private func send(_ match: inout APIMatch, _ operation: [String: Any]) throws {
+        let outcome = try call("POST", "/v1/matches/\(match.id)/commands", token: match.token, body: [
+            "commandId": UUID().uuidString.lowercased(), "gameId": match.id, "deviceId": match.deviceId,
+            "expectedRevision": match.revision, "scorerEpoch": match.epoch,
+            "issuedAt": ISO8601DateFormatter().string(from: Date()), "operation": operation,
+        ])
+        XCTAssertEqual(outcome["accepted"] as? Bool, true, "\(operation): \(outcome["error"] ?? "")")
+        if let snapshot = outcome["snapshot"] as? [String: Any] { apply(snapshot, to: &match) }
+    }
+
+    /// Points in a natural order: the trailing side scores until it catches up.
+    private func points(_ match: inout APIMatch, home: Int, away: Int) throws {
+        var h = 0, a = 0
+        while h < home || a < away {
+            let homeNext = a >= away || (h < home && h * away <= a * home)
+            try send(&match, ["type": "award_point", "side": homeNext ? "home" : "away"])
+            if homeNext { h += 1 } else { a += 1 }
+        }
+    }
+
+    /// A whole set the home team wins with its last point, confirmed.
+    private func playSet(_ match: inout APIMatch, home: Int, away: Int) throws {
+        try points(&match, home: home - 1, away: away)
+        try send(&match, ["type": "award_point", "side": "home"])
+        if match.pendingSetEnd { try send(&match, ["type": "end_set"]) }
     }
 }

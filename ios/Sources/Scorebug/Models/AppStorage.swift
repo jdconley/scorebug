@@ -174,6 +174,11 @@ final class AppPreferences {
         get { defaults.bool(forKey: "scorebug.hasTeams") }
         set { defaults.set(newValue, forKey: "scorebug.hasTeams") }
     }
+    /// The team Home showed last, for a person on more than one.
+    var scheduleTeamId: String? {
+        get { defaults.string(forKey: "scorebug.scheduleTeamId") }
+        set { defaults.set(newValue, forKey: "scorebug.scheduleTeamId") }
+    }
     /// The live screen has shown how it works once.
     var sawLiveTutorial: Bool {
         get { defaults.bool(forKey: "scorebug.sawLiveTutorial") }

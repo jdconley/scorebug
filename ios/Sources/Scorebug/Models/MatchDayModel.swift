@@ -38,6 +38,9 @@ import ScorebugCore
 
     private let clientFactory: AppModel.ClientFactory
     private let outbox: MatchOutbox
+    /// False for the Schedule: it reads the day and starts or edits matches, but never joins one
+    /// to keep a board (the scorer does).
+    private let boards: Bool
     private let newID: () -> String
     private var credentials: [String: MatchCredential] = [:]
     private var layout: CourtLayout
@@ -53,11 +56,12 @@ import ScorebugCore
     private var settling: Task<Void, Never>?
 
     init(source: Source, clientFactory: @escaping AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0) },
-         outbox: MatchOutbox = .standard,
+         outbox: MatchOutbox = .standard, boards: Bool = true,
          newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.source = source
         self.clientFactory = clientFactory
         self.outbox = outbox
+        self.boards = boards
         self.newID = newID
         if case .guest(let session) = source {
             layout = session.layout
@@ -171,7 +175,7 @@ import ScorebugCore
     /// stays selected, a new one (joining first) when another started match is picked.
     private func settleBoard() async {
         let generation = selectionGeneration
-        guard let match = selected, match.status != .upcoming else { board = nil; return }
+        guard boards, let match = selected, match.status != .upcoming else { board = nil; return }
         if let board, board.session.credential.gameId == match.id {
             board.stream = stream
             await board.start()
@@ -205,19 +209,18 @@ import ScorebugCore
     }
 
     /// "Start now": a new match, created started on this phone.
-    @discardableResult func newMatchNow(_ draft: NewMatchDraft) async -> Bool {
+    @discardableResult func newMatchNow(_ draft: NewMatchDraft, court: String? = nil, tournament: String? = nil) async -> Bool {
         guard case .team(let access, _, _) = source, !busy else { return false }
         guard draft.isValid else { problem = draft.issues.first?.message; return false }
         busy = true; problem = nil; problemIsConnection = false
         defer { busy = false }
-        guard let created = await create(draft, access: access, start: true) else { return false }
+        guard let created = await create(draft, access: access, start: true, court: court, tournament: tournament) else { return false }
         credentials[created.snapshot.id] = created.credential
         selectedID = nil
         selectionGeneration += 1
         matches.removeAll { $0.id == created.snapshot.id }
         matches.insert(created.snapshot, at: 0)
-        let board = makeBoard(created.credential)
-        self.board = board
+        if boards { board = makeBoard(created.credential) }
         await afterStarting(created.snapshot.id)
         return true
     }

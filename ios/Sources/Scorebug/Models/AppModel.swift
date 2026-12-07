@@ -45,6 +45,8 @@ import ScorebugCore
     @Published var pendingLink: PendingLink?
     /// A first team just made on Welcome: Home opens its page once.
     var teamToOpen: String?
+    /// A match tapped on the Schedule: the scorer opens on it once, rather than following the stream.
+    var matchToScore: String?
     @Published private(set) var busy = false
     @Published var error: String?
     /// The server everything goes to: scorebug.live, or the Debug override.

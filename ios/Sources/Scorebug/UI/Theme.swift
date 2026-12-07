@@ -45,7 +45,8 @@ struct SectionLabel: View {
     }
 }
 
-enum ButtonKind { case primary, live, surface }
+/// `destructive`: a surface button with live-red text (End stream, Delete match).
+enum ButtonKind { case primary, live, surface, destructive }
 
 struct BigButtonStyle: ButtonStyle {
     var kind: ButtonKind = .primary
@@ -53,19 +54,26 @@ struct BigButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: kind == .surface ? 16 : 18, weight: kind == .surface ? .semibold : .bold))
+            .font(.system(size: kind == .primary || kind == .live ? 18 : 16, weight: kind == .primary || kind == .live ? .bold : .semibold))
             .frame(maxWidth: .infinity, minHeight: height)
             .foregroundStyle(foreground)
             .background(background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
             .contentShape(Rectangle())
     }
-    private var foreground: Color { kind == .primary ? Theme.ground : Theme.text }
+    private var foreground: Color {
+        switch kind {
+        case .primary: Theme.ground
+        case .live, .surface: Theme.text
+        case .destructive: Theme.live
+        }
+    }
     private var background: Color {
         switch kind {
         case .primary: Theme.text
         case .live: Theme.live
         case .surface: Theme.surface
+        case .destructive: Theme.raised
         }
     }
 }

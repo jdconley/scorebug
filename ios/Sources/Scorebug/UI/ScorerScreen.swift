@@ -50,6 +50,8 @@ struct ScorerScreen: View {
             day.feedback = { Haptics.play($0) }
             day.onLayoutChange = { app.saveLayout($0) }
             updateTeam()
+            // A match tapped on the Schedule, rather than the one the stream follows.
+            if let id = app.matchToScore { app.matchToScore = nil; day.select(id) }
             watch.follow(day)
             await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
         }

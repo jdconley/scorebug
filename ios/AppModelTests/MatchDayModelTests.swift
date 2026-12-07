@@ -29,11 +29,11 @@ import XCTest
     }
 
     private func makeDay(_ source: MatchDayModel.Source? = nil, ids: [String] = ["n1", "n2", "n3"],
-                         holding held: HeldReply? = nil) -> MatchDayModel {
+                         holding held: HeldReply? = nil, boards: Bool = true) -> MatchDayModel {
         var ids = ids
         return MatchDayModel(source: source ?? .team(owner, teamName: "Cascade 14 Black", role: .owner),
                              clientFactory: factory(holding: held), outbox: MatchOutbox(directory: outboxDirectory),
-                             newID: { ids.removeFirst() })
+                             boards: boards, newID: { ids.removeFirst() })
     }
 
     private func makeMemberDay() -> MatchDayModel { makeDay(.team(member, teamName: "Cascade 14 Black", role: .member)) }
@@ -81,6 +81,35 @@ import XCTest
     }
 
     // MARK: Polls racing local changes
+
+    func testTheScheduleReadsTheDayWithoutJoining() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, teams: ("Eagles", "Hawks"), order: 1), team: "t1")
+        await server.startMatch("m1")
+        let day = makeDay(boards: false)
+        await day.refresh()
+        await day.refresh()
+        XCTAssertEqual(day.onAir?.id, "m1")
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertNil(day.board, "the Schedule never keeps a board")
+        let joins = await server.requests.filter { $0.path.hasSuffix("/join") }
+        XCTAssertTrue(joins.isEmpty, "the Schedule never joins a match to show it")
+    }
+
+    func testStartNowFromTheScheduleKeepsWhereAndMakesNoBoard() async throws {
+        let day = makeDay(ids: ["n1"], boards: false)
+        await day.refresh()
+        var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: nil)
+        draft.team2.setName("Summit 14 Red")
+        let started = await day.newMatchNow(draft, court: " Court 4 ", tournament: "Spring Classic")
+        XCTAssertTrue(started, String(describing: day.problem))
+        let bodies = await server.creationBodies
+        let body = try XCTUnwrap(bodies.last)
+        XCTAssertEqual(body["start"] as? Bool, true)
+        XCTAssertEqual(body["court"] as? String, "Court 4")
+        XCTAssertEqual(body["tournament"] as? String, "Spring Classic")
+        XCTAssertEqual(day.onAir?.id, "n1")
+        XCTAssertNil(day.board, "the scorer scores it, not the Schedule")
+    }
 
     func testAPollFromBeforeTheStartNeverDropsTheNewBoard() async throws {
         await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, teams: ("Eagles", "Hawks")), team: "t1")

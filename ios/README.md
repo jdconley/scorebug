@@ -22,7 +22,7 @@ Swift packages in `Packages/`:
 ## What the app does
 
 The app talks to the hosted service at `https://scorebug.live`, the Worker in
-`apps/control-plane/src/worker`. The app never says home or away: the New match sheet and the
+`apps/control-plane/src/worker`. The app never says home or away: the match editor and the
 scoring screens use Team 1, Team 2 and the team names.
 
 1. **Welcome.** No sign-in wall. The first time, the app makes a device account for this phone: App
@@ -33,9 +33,16 @@ scoring screens use Team 1, Team 2 and the team names.
    keep these: it links to this phone's account or, when that Apple ID or Google account already
    has an account, signs in to it and moves this phone's teams there. An account with no team comes
    back to Welcome.
-2. **Home.** Each of your teams, with its open match (**Film** or **Score**) and **New match**. Below
-   them: **Join with a code**, the last match, **Recordings** and **New team**. The gear opens
-   Settings.
+2. **Home (the Schedule).** One team's day; tap the team name to switch teams, **Join with a code**
+   or make a **New team**. The people button opens Team and the gear opens Settings. At the top, the
+   team's one stream: **Start stream** (any member), then LIVE with its health (`Good · 1080p`),
+   when it ends (`Ends 10:45 PM`; within 30 minutes, `Ends in 25 min` and **Extend** for owners),
+   the camera phone or **No camera**, the YouTube link to share, **Show camera between matches**
+   and **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
+   court, tournament) and those ended in the last day with their final score. Tap a match to score
+   it; swipe or hold an upcoming one to edit or delete it; **Reorder** drags them. **Add match**
+   opens the match editor. **Recordings** is at the end. **Score** and **Camera** stay at the
+   bottom edge.
 3. **Team.** Tap a team on Home. The owner connects the team's YouTube channel once with **Connect a
    YouTube channel**, and can switch channels, **Reconnect YouTube**, or **Check again** while a new
    channel waits out YouTube's 24 hours before it can stream. Members go live on that channel with no
@@ -45,11 +52,12 @@ scoring screens use Team 1, Team 2 and the team names.
 4. **Links.** `https://scorebug.live/invite/<code>` opens a team invite and
    `https://scorebug.live/join/<code>` joins one match as a scorer. The app always asks before it
    joins. The Worker serves the `apple-app-site-association` file for these universal links.
-5. **New match.** Team 1 starts as your team. Set each team's name, short name (up to 8 characters,
-   filled in from the name) and color, the format (best of 3 or best of 5), the scorebug style on the
-   stream (Bar, Lower third or Set card) and **Stream to** (the team's channel or Record only). The
-   sheet remembers the last opponent. Streaming is off, with the reason, when the team has no channel
-   or the channel needs attention. **Open camera** creates the match; nothing records yet.
+5. **Match editor.** Team 1 starts as your team. Set each team's name, short name (up to 8
+   characters, filled in from the name) and color, an optional time, court and tournament (the
+   latest match's tournament to start), the format (best of 3 or best of 5, starting from the team's
+   latest) and the scorebug style on the stream (Bar, Lower third or Set card). **Add to schedule**
+   or **Start now** (scores it on this phone and puts it on air). An upcoming match opens the same
+   editor with **Save changes** and **Delete match**.
 6. **Live (landscape).** Opens on the camera preview. The lens buttons (or a pinch, or a drag on
    them) zoom across the back cameras, before and during filming. Tap to focus, hold to lock, drag
    up or down for exposure. The format chip (`1080p · 30`) sets resolution, frame rate (24 to 120,
@@ -142,8 +150,11 @@ the phone.
 `AppUITests/AccountScreensTests.swift` walks Welcome, the sign-in sheet, Create a team, joining by
 team code and Settings before and after signing in. `AppUITests/ScreenTourTests.swift` signs in with
 a new account, creates a team, connects
-YouTube, invites a member, joins a second team by code, scores its match and goes live. It saves a
-screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
+YouTube, invites a member, joins a second team by code, scores its match and goes live. Its
+`testScheduleTour` shows the Schedule on its own: an empty day, the match editor, and a live day with
+a healthy stream (the local Worker's `POST /dev/teams/<teamId>/worker-status` stands in for the
+stream container). It uses new accounts each run, so it can repeat in light and dark on each phone.
+It saves a screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and
 the Worker tests' in-memory YouTube, Stream and match container. Go live returns a watch link, but
 the SRT stream goes nowhere. Use `127.0.0.1`, not `localhost`.
