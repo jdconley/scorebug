@@ -10,19 +10,36 @@ public enum ScorebugService {
     public static let callbackScheme = "scorebug"
 }
 
-/// A signed-in person (`/v1/me`, `/v1/auth/session`).
+/// The person behind a session (`/v1/me`, `/v1/auth/…`). A device account starts with no
+/// name and no email; signing in with Apple or Google fills them in.
 public struct Person: Codable, Equatable, Sendable {
     public var id: String
-    public var email: String
+    public var email: String?
     public var name: String?
     public var picture: String?
 
-    public init(id: String, email: String, name: String?, picture: String?) {
+    public init(id: String, email: String?, name: String?, picture: String?) {
         self.id = id; self.email = email; self.name = name; self.picture = picture
     }
 
-    /// "Jordan" for greetings, or the email when Google sent no name.
-    public var displayName: String { name?.isEmpty == false ? name! : email }
+    /// Their name, else their email; nil for a device account no one has named yet.
+    public var displayName: String? {
+        if let name, !name.isEmpty { return name }
+        if let email, !email.isEmpty { return email }
+        return nil
+    }
+}
+
+public enum IdentityProvider: String, Codable, Equatable, Sendable, CaseIterable { case apple, google }
+
+/// A sign-in linked to the person. Apple's email may be a private relay address, or missing.
+public struct LinkedIdentity: Codable, Equatable, Sendable {
+    public var provider: IdentityProvider
+    public var email: String?
+
+    public init(provider: IdentityProvider, email: String?) {
+        self.provider = provider; self.email = email
+    }
 }
 
 public enum TeamRole: String, Codable, Equatable, Sendable { case owner, member }
@@ -59,14 +76,22 @@ public struct TeamMembership: Codable, Equatable, Sendable, Identifiable {
 /// `GET /v1/me`.
 public struct Me: Codable, Equatable, Sendable {
     public var person: Person
+    public var identities: [LinkedIdentity]
     public var teams: [TeamMembership]
 
-    public init(person: Person, teams: [TeamMembership]) {
-        self.person = person; self.teams = teams
+    public init(person: Person, identities: [LinkedIdentity] = [], teams: [TeamMembership]) {
+        self.person = person; self.identities = identities; self.teams = teams
+    }
+
+    /// Only this phone's device account: nothing to sign back in with elsewhere.
+    public var isDeviceOnly: Bool { identities.isEmpty }
+    public func identity(_ provider: IdentityProvider) -> LinkedIdentity? {
+        identities.first { $0.provider == provider }
     }
 }
 
-/// `POST /v1/auth/session`: a long-lived, revocable session token for this phone.
+/// A long-lived, revocable session token for this phone, from `POST /v1/auth/device`,
+/// `/v1/auth/apple` or `/v1/auth/session`.
 public struct SignedIn: Codable, Equatable, Sendable {
     public var token: String
     public var person: Person
@@ -75,12 +100,16 @@ public struct SignedIn: Codable, Equatable, Sendable {
 public struct TeamMember: Codable, Equatable, Sendable, Identifiable {
     public var personId: String
     public var name: String?
-    public var email: String
+    public var email: String?
     public var role: TeamRole
     public var id: String { personId }
-    public var displayName: String { name?.isEmpty == false ? name! : email }
+    public var displayName: String {
+        if let name, !name.isEmpty { return name }
+        if let email, !email.isEmpty { return email }
+        return "Unnamed"
+    }
 
-    public init(personId: String, name: String?, email: String, role: TeamRole) {
+    public init(personId: String, name: String?, email: String?, role: TeamRole) {
         self.personId = personId; self.name = name; self.email = email; self.role = role
     }
 }
@@ -170,6 +199,33 @@ public struct PKCE: Equatable, Sendable {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// The nonce Sign in with Apple binds into its identity token. Apple gets the SHA-256
+/// hex; the server gets the raw value and checks the token's claim against its hash.
+public enum AppleNonce {
+    public static func make() -> (raw: String, hashed: String) {
+        let raw = PKCE.make().verifier
+        return (raw, hash(raw))
+    }
+
+    public static func hash(_ raw: String) -> String {
+        SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// What the app passes on from `ASAuthorizationAppleIDCredential`. Apple sends the name
+/// only the first time someone signs in to the app.
+public struct AppleCredential: Equatable, Sendable {
+    public var identityToken: String
+    public var authorizationCode: String?
+    public var givenName: String?
+    public var familyName: String?
+
+    public init(identityToken: String, authorizationCode: String?, givenName: String?, familyName: String?) {
+        self.identityToken = identityToken; self.authorizationCode = authorizationCode
+        self.givenName = givenName; self.familyName = familyName
     }
 }
 
