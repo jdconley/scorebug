@@ -32,6 +32,45 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         await model.stop()
     }
 
+    private func savingFilm() -> (FilmModel, FakeImporter) {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
+                             sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
+        return (film, importer)
+    }
+
+    func testStoppingARecordingSavesItToPhotosWithItsMatchName() async throws {
+        let (film, importer) = savingFilm()
+        film.recordingTitle = { _ in "Eagles vs Hawks" }
+        await film.start()
+        await film.stop()
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
+        await eventually { film.savingIDs.isEmpty }
+        XCTAssertEqual(film.message, "Saved to Photos: Eagles vs Hawks")
+        XCTAssertEqual(film.recordings.first?.status, .inPhotos)
+    }
+
+    func testRefusedPhotosAccessLeavesASaveButton() async throws {
+        let (film, importer) = savingFilm()
+        await importer.refuse()
+        await film.start()
+        await film.stop()
+        await eventually { film.savingIDs.isEmpty && film.recordings.first?.status == .completed }
+        XCTAssertEqual(film.message, "Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save.")
+        // Allowing access and tapping Save puts it in Photos, named "Scorebug" with no match.
+        await importer.allow()
+        let id = try XCTUnwrap(film.recordings.first?.id)
+        await film.save(id: id)
+        XCTAssertEqual(film.message, "Saved to Photos: Scorebug")
+        XCTAssertEqual(film.recordings.first?.status, .inPhotos)
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Scorebug.mp4") == true, String(describing: name))
+    }
+
     func testSourceFactoryFailureCancelsUnusedSinkAndAllowsRetry() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }

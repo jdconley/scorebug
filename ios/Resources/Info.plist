@@ -47,7 +47,9 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Scorebug records the gym's sound with your video.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Scorebug saves your match videos to Photos when you ask it to.</string>
+	<string>Scorebug saves each match video to Photos when you stop recording.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Scorebug plays and shares match videos it saved to Photos.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>BarlowCondensed-Bold.ttf</string>
