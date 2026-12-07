@@ -23,6 +23,7 @@ it('applies the D1 schema', async () => {
     'people',
     'sessions',
     'team_invites',
+    'team_links',
     'teams',
     'youtube_connections',
     'youtube_grants',

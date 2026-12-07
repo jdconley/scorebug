@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { INVITE_CODE_ALPHABET } from '@scorebug/protocol';
 import { teamColor, teamName, teamShortName } from '../routes/matches.js';
 import { defaultShortName } from '../scoring.js';
+import { validSlug } from './slug.js';
 import { requirePerson } from './auth-routes.js';
 import type { Team, TeamRole } from './directory.js';
 import type { PersonEnv } from './env.js';
@@ -93,13 +94,18 @@ export function teamRoutes() {
       name: teamName.optional(),
       shortName: teamShortName.optional(),
       color: teamColor.optional(),
+      slug: z.string().refine(validSlug).optional(),
     })
     .strict()
     .refine((value) => Object.values(value).some((v) => v !== undefined));
   app.patch('/:teamId', requireMember('owner'), async (c) => {
     const input = await readJson(c, patch);
     if (!input) return invalid(c);
-    const team = await c.var.directory.updateTeam(c.var.team.id, input);
+    const { slug, ...fields } = input;
+    const dir = c.var.directory;
+    if (slug !== undefined && (await dir.setSlug(c.var.team.id, slug)) === 'taken')
+      return c.json({ error: 'slug_taken' }, 409);
+    const team = await dir.updateTeam(c.var.team.id, fields);
     return c.json({ team, serverTime: serverTime() });
   });
 

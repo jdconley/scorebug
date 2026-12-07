@@ -284,11 +284,12 @@ export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
     return c.json({
       person,
       identities,
-      teams: teams.map(({ id, name, shortName, color, role }) => ({
+      teams: teams.map(({ id, name, shortName, color, slug, role }) => ({
         id,
         name,
         shortName,
         color,
+        slug,
         role,
       })),
       serverTime: serverTime(),

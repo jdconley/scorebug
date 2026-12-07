@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { newSlug } from './slug.js';
 import { normalizeEmail, randomToken, sha256Hex } from './state.js';
 
 /** D1: everything that crosses teams. Emails are stored and compared normalized. */
@@ -27,6 +28,8 @@ export type Team = {
   name: string;
   shortName: string;
   color: string;
+  /** The permanent path of the team's watch page: scorebug.live/<slug>. */
+  slug: string;
   createdAt: string;
 };
 export type TeamInvite = {
@@ -43,7 +46,14 @@ type PersonRow = {
   name: string | null;
   picture: string | null;
 };
-type TeamRow = { id: string; name: string; short_name: string; color: string; created_at: number };
+type TeamRow = {
+  id: string;
+  name: string;
+  short_name: string;
+  color: string;
+  slug: string | null;
+  created_at: number;
+};
 export type TeamInviteRow = {
   id: string;
   team_id: string;
@@ -58,6 +68,8 @@ export type TeamInviteRow = {
 export const TICKET_TTL_MS = 2 * 60 * 1000;
 export const ADMIN_DEVICE_NAME = 'admin web';
 const LAST_USED_RESOLUTION_MS = 60 * 1000;
+const SLUG_ATTEMPTS = 5;
+const isUniqueConflict = (error: unknown) => /UNIQUE|constraint/i.test(String(error));
 const iso = (ms: number) => new Date(ms).toISOString();
 
 export const personView = (row: PersonRow): Person => ({
@@ -66,11 +78,12 @@ export const personView = (row: PersonRow): Person => ({
   name: row.name,
   picture: row.picture,
 });
-export const teamView = (row: TeamRow): Team => ({
+export const teamView = (row: TeamRow & { slug: string }): Team => ({
   id: row.id,
   name: row.name,
   shortName: row.short_name,
   color: row.color,
+  slug: row.slug,
   createdAt: iso(row.created_at),
 });
 export const inviteView = (row: TeamInviteRow): TeamInvite => ({
@@ -333,7 +346,9 @@ export class Directory {
       )
       .bind(personId)
       .all<TeamRow & { role: TeamRole }>();
-    return results.map((row) => ({ ...teamView(row), role: row.role }));
+    return Promise.all(
+      results.map(async (row) => ({ ...teamView(await this.withSlug(row)), role: row.role })),
+    );
   }
 
   async createTeam(
@@ -342,20 +357,93 @@ export class Directory {
   ): Promise<Team> {
     const id = randomUUID();
     const now = this.now();
-    await this.db.batch([
-      this.db
-        .prepare('INSERT INTO teams(id,name,short_name,color,created_at) VALUES(?,?,?,?,?)')
-        .bind(id, fields.name, fields.shortName, fields.color, now),
-      this.db
-        .prepare("INSERT INTO memberships(team_id,person_id,role,created_at) VALUES(?,?,'owner',?)")
-        .bind(id, personId, now),
-    ]);
+    for (let attempt = 0; ; attempt++) {
+      const slug = newSlug(fields.name);
+      try {
+        await this.db.batch([
+          this.db
+            .prepare(
+              'INSERT INTO teams(id,name,short_name,color,slug,created_at) VALUES(?,?,?,?,?,?)',
+            )
+            .bind(id, fields.name, fields.shortName, fields.color, slug, now),
+          this.db
+            .prepare('INSERT INTO team_links(slug,team_id,created_at) VALUES(?,?,?)')
+            .bind(slug, id, now),
+          this.db
+            .prepare(
+              "INSERT INTO memberships(team_id,person_id,role,created_at) VALUES(?,?,'owner',?)",
+            )
+            .bind(id, personId, now),
+        ]);
+        break;
+      } catch (error) {
+        if (attempt >= SLUG_ATTEMPTS - 1 || !isUniqueConflict(error)) throw error;
+      }
+    }
     return (await this.team(id))!;
   }
 
   async team(id: string): Promise<Team | null> {
     const row = await this.db.prepare('SELECT * FROM teams WHERE id=?').bind(id).first<TeamRow>();
-    return row ? teamView(row) : null;
+    return row ? teamView(await this.withSlug(row)) : null;
+  }
+
+  /** The team a slug leads to, and whether it is the team's current slug or an old one. */
+  async teamBySlug(slug: string): Promise<{ team: Team; current: boolean } | null> {
+    const link = await this.db
+      .prepare('SELECT team_id FROM team_links WHERE slug=?')
+      .bind(slug)
+      .first<{ team_id: string }>();
+    const team = link ? await this.team(link.team_id) : null;
+    return team ? { team, current: team.slug === slug } : null;
+  }
+
+  /** Changes a team's slug. Every slug a team has had stays in team_links, so only the team
+   * itself may take one back. */
+  async setSlug(teamId: string, slug: string): Promise<'ok' | 'taken'> {
+    const owner = await this.db
+      .prepare('SELECT team_id FROM team_links WHERE slug=?')
+      .bind(slug)
+      .first<{ team_id: string }>();
+    if (owner && owner.team_id !== teamId) return 'taken';
+    try {
+      await this.db.batch([
+        this.db
+          .prepare('INSERT OR IGNORE INTO team_links(slug,team_id,created_at) VALUES(?,?,?)')
+          .bind(slug, teamId, this.now()),
+        this.db.prepare('UPDATE teams SET slug=? WHERE id=?').bind(slug, teamId),
+      ]);
+    } catch (error) {
+      if (isUniqueConflict(error)) return 'taken';
+      throw error;
+    }
+    return 'ok';
+  }
+
+  /** Teams from before slugs get theirs on first read. */
+  private async withSlug(row: TeamRow): Promise<TeamRow & { slug: string }> {
+    if (row.slug !== null) return { ...row, slug: row.slug };
+    for (let attempt = 0; attempt < SLUG_ATTEMPTS; attempt++) {
+      const slug = newSlug(row.name);
+      try {
+        await this.db.batch([
+          this.db
+            .prepare('INSERT INTO team_links(slug,team_id,created_at) VALUES(?,?,?)')
+            .bind(slug, row.id, this.now()),
+          this.db.prepare('UPDATE teams SET slug=? WHERE id=? AND slug IS NULL').bind(slug, row.id),
+        ]);
+      } catch (error) {
+        if (!isUniqueConflict(error)) throw error;
+        continue;
+      }
+      break;
+    }
+    const current = await this.db
+      .prepare('SELECT slug FROM teams WHERE id=?')
+      .bind(row.id)
+      .first<{ slug: string | null }>();
+    if (!current?.slug) throw new Error('team_slug_unavailable');
+    return { ...row, slug: current.slug };
   }
 
   async updateTeam(
@@ -463,6 +551,7 @@ export class Directory {
       db.prepare('DELETE FROM match_index WHERE team_id=?').bind(teamId),
       db.prepare('DELETE FROM live_slots WHERE team_id=?').bind(teamId),
       db.prepare('DELETE FROM memberships WHERE team_id=?').bind(teamId),
+      db.prepare('DELETE FROM team_links WHERE team_id=?').bind(teamId),
       db.prepare('DELETE FROM teams WHERE id=?').bind(teamId),
     ]);
     await db.batch([
@@ -513,7 +602,13 @@ export class Directory {
         GROUP BY teams.id ORDER BY teams.created_at, teams.id`,
       )
       .all<TeamRow & { members: number; owners: number }>();
-    return results.map((row) => ({ ...teamView(row), members: row.members, owners: row.owners }));
+    return Promise.all(
+      results.map(async (row) => ({
+        ...teamView(await this.withSlug(row)),
+        members: row.members,
+        owners: row.owners,
+      })),
+    );
   }
 
   // ----------------------------------------------------------- team invites
