@@ -21,12 +21,12 @@ final class OperationLogTests: XCTestCase {
         _ = await log.sync()
         await server.setNetwork(.offline)
 
-        var state = try await log.submit(.awardPoint(side: .home))
+        var state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.match?.score, MatchScore(home: 24, away: 20, set: 1, homeSets: 0, awaySets: 0))
         XCTAssertNil(state.match?.pendingSetEnd)
-        state = try await log.submit(.awardPoint(side: .home))
+        state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.match?.pendingSetEnd, PendingSetEnd(winner: .home))
-        state = try await log.submit(.endSet(winner: nil, overrideReason: nil))
+        state = try await log.submitAndFlush(.endSet(winner: nil, overrideReason: nil))
         XCTAssertEqual(state.match?.score, MatchScore(home: 0, away: 0, set: 2, homeSets: 1, awaySets: 0))
         XCTAssertEqual(state.match?.completedSets, [MatchSetResult(set: 1, home: 25, away: 20, winner: .home, overrideReason: nil)])
         XCTAssertNil(state.match?.pendingSetEnd)
@@ -36,11 +36,11 @@ final class OperationLogTests: XCTestCase {
         XCTAssertTrue(state.canUndo)
         XCTAssertEqual(state.match?.canUndo, true)
 
-        state = try await log.submit(.undo)
+        state = try await log.submitAndFlush(.undo)
         XCTAssertEqual(state.match?.score, MatchScore(home: 25, away: 20, set: 1, homeSets: 0, awaySets: 0))
         XCTAssertEqual(state.match?.completedSets, [])
         XCTAssertEqual(state.match?.revision, 47)
-        state = try await log.submit(.endMatch(reason: "Rain"))
+        state = try await log.submitAndFlush(.endMatch(reason: "Rain"))
         XCTAssertEqual(state.match?.status, .ended)
         XCTAssertEqual(state.match?.endReason, "Rain")
         XCTAssertFalse(state.canUndo)
@@ -51,7 +51,7 @@ final class OperationLogTests: XCTestCase {
     func testSubmitBeforeAnySyncThrowsNotSynced() async throws {
         let server = try server()
         let log = log(server, store: MemoryLogStore())
-        do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Needs a base") }
+        do { _ = try await log.submitAndFlush(.awardPoint(side: .home)); XCTFail("Needs a base") }
         catch let error as ScoringError { XCTAssertEqual(error.code, "not_synced") }
         let sent = await server.sent
         XCTAssertTrue(sent.isEmpty)
@@ -63,7 +63,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         for (operation, code) in [(MatchOperation.undo, "nothing_to_undo"), (.endSet(winner: nil, overrideReason: nil), "tied_set")] {
-            do { _ = try await log.submit(operation); XCTFail("Must reject \(operation)") }
+            do { _ = try await log.submitAndFlush(operation); XCTFail("Must reject \(operation)") }
             catch let error as ScoringError { XCTAssertEqual(error.code, code) }
         }
         let state = await log.state()
@@ -78,15 +78,15 @@ final class OperationLogTests: XCTestCase {
         await server.otherDeviceTakesOver()
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
-        do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Not the scorer") }
+        do { _ = try await log.submitAndFlush(.awardPoint(side: .home)); XCTFail("Not the scorer") }
         catch let error as ScoringError { XCTAssertEqual(error.code, "scorer_changed") }
 
         await server.setNetwork(.offline)
-        var state = try await log.submit(.takeOver)
+        var state = try await log.submitAndFlush(.takeOver)
         XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "fixture-phone", epoch: 3))
         XCTAssertEqual(state.match?.revision, 2)
         XCTAssertEqual(state.match?.score.home, 0)
-        state = try await log.submit(.awardPoint(side: .home))
+        state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.match?.score.home, 1)
         XCTAssertEqual(state.match?.revision, 3)
 
@@ -106,7 +106,7 @@ final class OperationLogTests: XCTestCase {
         await server.observeExecute { command in store.value?.pending.contains(command) == true }
         let log = log(server, store: store)
         _ = await log.sync()
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         let observations = await server.observations
         XCTAssertEqual(observations, [true])
         let sent = await server.sent
@@ -125,7 +125,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         store.failSave = true
-        do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Must report storage failure") }
+        do { _ = try await log.submitAndFlush(.awardPoint(side: .home)); XCTFail("Must report storage failure") }
         catch let error as OperationLogError { XCTAssertEqual(error, .storageFailure) }
         let state = await log.state()
         XCTAssertEqual(state.queued, 0)
@@ -140,7 +140,7 @@ final class OperationLogTests: XCTestCase {
         let store = MemoryLogStore()
         let log = log(server, store: store)
         _ = await log.sync()
-        var state = try await log.submit(.awardPoint(side: .home))
+        var state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.queued, 0)
         XCTAssertEqual(state.connection, .online)
         XCTAssertEqual(state.match?.score.home, 1)
@@ -148,7 +148,7 @@ final class OperationLogTests: XCTestCase {
         XCTAssertTrue(state.canUndo)
         XCTAssertEqual(store.value?.base?.scoring.history.count, 1)
         XCTAssertEqual(store.value?.base?.snapshot.revision, 1)
-        state = try await log.submit(.undo)
+        state = try await log.submitAndFlush(.undo)
         XCTAssertEqual(state.match?.score.home, 0)
         XCTAssertFalse(state.canUndo)
         let scoringRequests = await server.scoringRequests
@@ -161,7 +161,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         await server.setNetwork(.offline)
-        var state = try await log.submit(.awardPoint(side: .home))
+        var state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.connection, .offline)
         XCTAssertEqual(state.queued, 1)
         XCTAssertEqual(store.value?.pending.count, 1)
@@ -186,7 +186,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
         await server.loseNextReply()
-        var state = try await log.submit(.awardPoint(side: .home))
+        var state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.connection, .offline)
         XCTAssertEqual(state.queued, 1)
         state = await log.sync()
@@ -207,14 +207,14 @@ final class OperationLogTests: XCTestCase {
         _ = await log.sync()
 
         await server.setSkipRevision(true)
-        var state = try await log.submit(.awardPoint(side: .home))
+        var state = try await log.submitAndFlush(.awardPoint(side: .home))
         var scoringRequests = await server.scoringRequests
         XCTAssertEqual(scoringRequests, 2, "A revision gap refetches")
         XCTAssertEqual(state.match?.revision, 2)
         await server.setSkipRevision(false)
 
         await server.driftNextApply()
-        state = try await log.submit(.awardPoint(side: .home))
+        state = try await log.submitAndFlush(.awardPoint(side: .home))
         scoringRequests = await server.scoringRequests
         XCTAssertEqual(scoringRequests, 3, "A score disagreement refetches")
         XCTAssertEqual(state.match?.score, MatchScore(home: 2, away: 1, set: 1, homeSets: 0, awaySets: 0))
@@ -223,12 +223,43 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(store.value?.base?.scoring, serverScoring)
     }
 
+    func testSubmitReturnsAtOnceWhileTheTransportIsBlocked() async throws {
+        let server = try server()
+        let store = MemoryLogStore()
+        let log = log(server, store: store)
+        _ = await log.sync()
+        await server.holdNextExecute()
+        // Guards the test from hanging: releases the transport if submit waits on it.
+        let watchdog = Task<Bool, Error> {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            await server.releaseHeldExecute()
+            return true
+        }
+        var state = try await log.submit(.awardPoint(side: .home))
+        watchdog.cancel()
+        let waited = (try? await watchdog.value) ?? false
+        XCTAssertFalse(waited, "submit waited on the network")
+        XCTAssertEqual(state.queued, 1)
+        XCTAssertEqual(state.match?.score.home, 1)
+        XCTAssertEqual(store.value?.pending.count, 1, "Committed before it returned")
+        guard !waited else { return }
+
+        await server.waitForHeldExecute()
+        await server.releaseHeldExecute()
+        await log.flushed()
+        state = await log.state()
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.connection, .online)
+        let applied = await server.applied
+        XCTAssertEqual(applied.count, 1)
+    }
+
     func testASecondSubmitWaitsBehindTheUnconfirmedFirst() async throws {
         let server = try server()
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
         await server.holdNextExecute()
-        let first = Task { try await log.submit(.awardPoint(side: .home)) }
+        _ = try await log.submit(.awardPoint(side: .home))
         await server.waitForHeldExecute()
         let second = try await log.submit(.awardPoint(side: .away))
         XCTAssertEqual(second.queued, 2)
@@ -236,11 +267,28 @@ final class OperationLogTests: XCTestCase {
         var sent = await server.sent
         XCTAssertEqual(sent.count, 1, "Command 2 never leaves before command 1 is confirmed")
         await server.releaseHeldExecute()
-        let state = try await first.value
+        await log.flushed()
+        let state = await log.state()
         XCTAssertEqual(state.queued, 0)
         sent = await server.sent
         XCTAssertEqual(sent.map(\.operation), [.awardPoint(side: .home), .awardPoint(side: .away)])
         XCTAssertEqual(sent.map(\.expectedRevision), [0, 1])
+    }
+
+    func testSyncWaitsForTheBackgroundFlush() async throws {
+        let server = try server()
+        let log = log(server, store: MemoryLogStore())
+        _ = await log.sync()
+        await server.holdNextExecute()
+        _ = try await log.submit(.awardPoint(side: .home))
+        await server.waitForHeldExecute()
+        let syncing = Task { await log.sync() }
+        await server.releaseHeldExecute()
+        let state = await syncing.value
+        XCTAssertEqual(state.queued, 0)
+        XCTAssertEqual(state.connection, .online)
+        let sent = await server.sent
+        XCTAssertEqual(sent.count, 1, "Never sent twice")
     }
 
     // MARK: Rejection
@@ -251,8 +299,8 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .home))
-        _ = try await log.submit(.awardPoint(side: .away))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .away))
         let originals = try XCTUnwrap(store.value?.pending)
         await server.editMetadata()
         await server.setNetwork(.online)
@@ -281,8 +329,8 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .home))
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.otherDeviceTakesOver()
         await server.otherDeviceScores(.away)
         await server.setNetwork(.online)
@@ -314,7 +362,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.advance(seconds: 11)
         await server.setNetwork(.online)
         let state = await log.sync()
@@ -333,8 +381,8 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.takeOver)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.takeOver)
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         // A third device claimed the seat from the same epoch first, scored, and undid: the
         // scoring fields match the base, so only the epoch shows the seat was taken.
         await server.otherDeviceTakesOver("third-phone")
@@ -359,16 +407,16 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.otherDeviceTakesOver()
         await server.setNetwork(.online)
         var state = await log.sync()
         XCTAssertEqual(state.discarded?.reason, .scoredElsewhere)
 
         // Take the seat back, then lose an expired point without acknowledging the first notice.
-        _ = try await log.submit(.takeOver)
+        _ = try await log.submitAndFlush(.takeOver)
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .away))
+        _ = try await log.submitAndFlush(.awardPoint(side: .away))
         await server.advance(seconds: 11)
         await server.setNetwork(.online)
         state = await log.sync()
@@ -423,8 +471,8 @@ final class OperationLogTests: XCTestCase {
         let store = MemoryLogStore()
         let log = log(server, store: store)
         _ = await log.sync()
-        _ = try await log.submit(.awardPoint(side: .home))
-        _ = try await log.submit(.awardPoint(side: .away))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .away))
         // Another device rewinds and replays to the same 1-1 by the other order.
         await server.otherDeviceTakesOver()
         for operation in [MatchOperation.undo, .undo, .awardPoint(side: .away), .awardPoint(side: .home)] {
@@ -436,8 +484,8 @@ final class OperationLogTests: XCTestCase {
 
         _ = await log.sync()
         XCTAssertEqual(store.value?.base?.scoring, serverScoring)
-        _ = try await log.submit(.takeOver)
-        let state = try await log.submit(.undo)
+        _ = try await log.submitAndFlush(.takeOver)
+        let state = try await log.submitAndFlush(.undo)
         XCTAssertEqual(state.match?.score, MatchScore(home: 0, away: 1, set: 1, homeSets: 0, awaySets: 0),
                        "Undo restores the server's history, not the local one")
         XCTAssertEqual(state.queued, 0)
@@ -449,7 +497,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.otherDeviceTakesOver()
         await server.otherDeviceScores(.away)
         await server.setNetwork(.online)
@@ -471,7 +519,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
         await server.setNetwork(.offline)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.setNetwork(.online)
         await server.setFailExecute(true)
         await server.editMetadata()
@@ -490,9 +538,9 @@ final class OperationLogTests: XCTestCase {
         let first = log(server, store: JSONFileOperationLogStore(url: url))
         _ = await first.sync()
         await server.setNetwork(.offline)
-        _ = try await first.submit(.awardPoint(side: .home))
-        _ = try await first.submit(.awardPoint(side: .away))
-        _ = try await first.submit(.undo)
+        _ = try await first.submitAndFlush(.awardPoint(side: .home))
+        _ = try await first.submitAndFlush(.awardPoint(side: .away))
+        _ = try await first.submitAndFlush(.undo)
         let stored = try XCTUnwrap(JSONFileOperationLogStore(url: url).load()).pending
         XCTAssertEqual(stored.count, 3)
         let tokens = await server.issuedTokens
@@ -522,7 +570,7 @@ final class OperationLogTests: XCTestCase {
         let first = log(server, store: store)
         _ = await first.sync()
         await server.setNetwork(.offline)
-        _ = try await first.submit(.awardPoint(side: .home))
+        _ = try await first.submitAndFlush(.awardPoint(side: .home))
         let saved = store.value
         await server.setNetwork(.online)
         let before = await server.requests
@@ -530,7 +578,7 @@ final class OperationLogTests: XCTestCase {
             let log = log(server, store: store, scope: mismatch == "scope" ? "other-account" : "server/account",
                           gameId: mismatch == "game" ? "other-game" : gameId,
                           deviceId: mismatch == "device" ? "other-device" : deviceId)
-            do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Must block \(mismatch)") }
+            do { _ = try await log.submitAndFlush(.awardPoint(side: .home)); XCTFail("Must block \(mismatch)") }
             catch let error as OperationLogError { XCTAssertEqual(error, .scopeMismatch) }
             let state = await log.sync()
             XCTAssertNil(state.match)
@@ -574,23 +622,23 @@ final class OperationLogTests: XCTestCase {
         _ = await log.sync()
         await server.setNetwork(.offline)
 
-        var state = try await log.submit(.takeOver)
+        var state = try await log.submitAndFlush(.takeOver)
         XCTAssertEqual(state.match?.status, .upcoming, "A take-over does not start it")
         XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "fixture-phone", epoch: 2))
         XCTAssertNil(state.match?.startedAt)
-        state = try await log.submit(.awardPoint(side: .home))
+        state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.match?.status, .active, "Its first point starts it")
         XCTAssertEqual(state.match?.startedAt, date, "At the command's time")
         XCTAssertEqual(state.match?.scorer.epoch, 2)
         XCTAssertTrue(state.canUndo)
-        state = try await log.submit(.startMatch)
+        state = try await log.submitAndFlush(.startMatch)
         XCTAssertEqual(state.match?.scorer.epoch, 2, "Starting an active match takes no seat")
         XCTAssertEqual(state.match?.revision, 3)
-        state = try await log.submit(.endMatch(reason: "Rain"))
+        state = try await log.submitAndFlush(.endMatch(reason: "Rain"))
         XCTAssertEqual(state.match?.status, .ended)
         XCTAssertEqual(state.match?.endedAt, date)
         XCTAssertFalse(state.canUndo)
-        do { _ = try await log.submit(.startMatch); XCTFail("Ended") }
+        do { _ = try await log.submitAndFlush(.startMatch); XCTFail("Ended") }
         catch let error as ScoringError { XCTAssertEqual(error.code, "match_ended") }
 
         await server.setNetwork(.online)
@@ -614,15 +662,15 @@ final class OperationLogTests: XCTestCase {
         var state = try await log.seed(cached, serverOffset: offset)
         XCTAssertEqual(state.match, cached)
         XCTAssertEqual(store.value?.base?.scoring, .initial)
-        do { _ = try await log.submit(.awardPoint(side: .home)); XCTFail("Its creator holds the seat until it starts") }
+        do { _ = try await log.submitAndFlush(.awardPoint(side: .home)); XCTFail("Its creator holds the seat until it starts") }
         catch let error as ScoringError { XCTAssertEqual(error.code, "scorer_changed") }
 
-        state = try await log.submit(.startMatch)
+        state = try await log.submitAndFlush(.startMatch)
         XCTAssertEqual(state.match?.status, .active)
         XCTAssertEqual(state.match?.scorer, MatchScorer(deviceId: "fixture-phone", epoch: 2))
         XCTAssertEqual(state.match?.startedAt, date)
         XCTAssertEqual(state.match?.revision, 1)
-        state = try await log.submit(.awardPoint(side: .home))
+        state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.match?.score.home, 1)
         XCTAssertTrue(state.canUndo)
         XCTAssertEqual(state.queued, 2)
@@ -652,11 +700,11 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(state.match?.score, MatchScore(home: 2, away: 1, set: 1, homeSets: 0, awaySets: 0))
         XCTAssertEqual(store.value?.base?.scoring.history, [])
         XCTAssertFalse(state.canUndo, "No history offline")
-        _ = try await log.submit(.awardPoint(side: .away))
-        state = try await log.submit(.undo)
+        _ = try await log.submitAndFlush(.awardPoint(side: .away))
+        state = try await log.submitAndFlush(.undo)
         XCTAssertEqual(state.match?.score, MatchScore(home: 2, away: 1, set: 1, homeSets: 0, awaySets: 0))
         XCTAssertFalse(state.canUndo)
-        do { _ = try await log.submit(.undo); XCTFail("Undo reaches only this device's points") }
+        do { _ = try await log.submitAndFlush(.undo); XCTFail("Undo reaches only this device's points") }
         catch let error as ScoringError { XCTAssertEqual(error.code, "nothing_to_undo") }
 
         await server.setNetwork(.online)
@@ -685,7 +733,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         await server.setNetwork(.offline)
         _ = try await log.seed(await server.currentSnapshot(), serverOffset: offset)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(store.value?.pending.first?.issuedAt, iso(date), "Stamped in server time")
         await server.advance(seconds: 30)
         await server.setNetwork(.online)
@@ -698,7 +746,7 @@ final class OperationLogTests: XCTestCase {
         let unsynced = MemoryLogStore()
         let skewed = self.log(server, store: unsynced)
         _ = try await skewed.seed(await server.currentSnapshot(), serverOffset: nil)
-        _ = try await skewed.submit(.awardPoint(side: .home))
+        _ = try await skewed.submitAndFlush(.awardPoint(side: .home))
         let skewedState = await skewed.state()
         XCTAssertEqual(skewedState.discarded?.reason, .rejected(code: "clock_skew"))
     }
@@ -743,7 +791,7 @@ final class OperationLogTests: XCTestCase {
                                               pending: [], serverOffset: nil, discarded: nil))
             let log = log(server, store: store)
             for operation in [MatchOperation.startMatch, .takeOver, .awardPoint(side: .home)] {
-                do { _ = try await log.submit(operation); XCTFail("\(status) refuses \(operation)") }
+                do { _ = try await log.submitAndFlush(operation); XCTFail("\(status) refuses \(operation)") }
                 catch let error as ScoringError { XCTAssertEqual(error.code, code) }
             }
             let state = await log.state()
@@ -763,8 +811,8 @@ final class OperationLogTests: XCTestCase {
         let scoringRequests = await server.scoringRequests
         XCTAssertEqual(scoringRequests, 1, "An upcoming match agrees with its scoring state")
         await server.setNetwork(.offline)
-        _ = try await log.submit(.startMatch)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.startMatch)
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.editMetadata()
         await server.setNetwork(.online)
 
@@ -786,10 +834,10 @@ final class OperationLogTests: XCTestCase {
         await server.setNetwork(.offline)
         for log in [first, second] {
             _ = try await log.seed(cached, serverOffset: offset)
-            _ = try await log.submit(.startMatch)
-            _ = try await log.submit(.awardPoint(side: .home))
+            _ = try await log.submitAndFlush(.startMatch)
+            _ = try await log.submitAndFlush(.awardPoint(side: .home))
         }
-        _ = try await second.submit(.awardPoint(side: .away))
+        _ = try await second.submitAndFlush(.awardPoint(side: .away))
         await server.setNetwork(.online)
 
         var state = await first.sync()
@@ -813,7 +861,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         await server.setNetwork(.offline)
         _ = try await log.seed(await server.currentSnapshot(), serverOffset: offset)
-        _ = try await log.submit(.startMatch)
+        _ = try await log.submitAndFlush(.startMatch)
         await server.advance(seconds: 11)
         await server.setNetwork(.online)
         let state = await log.sync()
@@ -828,8 +876,8 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         await server.setNetwork(.offline)
         _ = try await log.seed(await server.currentSnapshot(), serverOffset: offset)
-        _ = try await log.submit(.startMatch)
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.startMatch)
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.otherDeviceScores(.away)
         await server.setNetwork(.online)
         let state = await log.sync()
@@ -855,8 +903,8 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(state.match?.startedAt, date)
         XCTAssertEqual(state.match?.teams, creation.teams)
         XCTAssertEqual(state.match?.rules, creation.rules)
-        _ = try await first.submit(.awardPoint(side: .home))
-        state = try await first.submit(.awardPoint(side: .home))
+        _ = try await first.submitAndFlush(.awardPoint(side: .home))
+        state = try await first.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.queued, 2)
         XCTAssertEqual(state.connection, .offline)
         state = await first.sync()
@@ -910,8 +958,8 @@ final class OperationLogTests: XCTestCase {
         let first = log(server, store: JSONFileOperationLogStore(url: url))
         // Finer than the wire's milliseconds: the resend after relaunch must still be identical.
         _ = try await first.create(try fixtureCreation(), createdAt: local.addingTimeInterval(0.1234567), serverOffset: offset)
-        _ = try await first.submit(.awardPoint(side: .home))
-        _ = try await first.submit(.awardPoint(side: .away))
+        _ = try await first.submitAndFlush(.awardPoint(side: .home))
+        _ = try await first.submitAndFlush(.awardPoint(side: .away))
         await server.setNetwork(.online)
         await server.loseNextIssueReply()
         var state = await first.sync()
@@ -941,8 +989,8 @@ final class OperationLogTests: XCTestCase {
         let store = MemoryLogStore()
         let log = log(server, store: store)
         _ = try await log.create(try fixtureCreation(), createdAt: local, serverOffset: offset)
-        _ = try await log.submit(.awardPoint(side: .home))
-        _ = try await log.submit(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
+        _ = try await log.submitAndFlush(.awardPoint(side: .home))
         await server.setNetwork(.online)
 
         await server.refuseCreation(.http(status: 503, code: nil))
@@ -969,7 +1017,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: MemoryLogStore())
         _ = await log.sync()
         await server.refuseExecute(.http(status: 404, code: "not_found"))
-        let state = try await log.submit(.awardPoint(side: .home))
+        let state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.discarded, DiscardedOperations(reason: .rejected(code: "not_found"),
                                                             operations: [.awardPoint(side: .home)]))
         XCTAssertEqual(state.match?.id, gameId, "Only match_not_found means the match is gone")
@@ -981,7 +1029,7 @@ final class OperationLogTests: XCTestCase {
         let log = log(server, store: store)
         _ = await log.sync()
         await server.removeMatch()
-        let state = try await log.submit(.awardPoint(side: .home))
+        let state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.discarded, DiscardedOperations(reason: .rejected(code: "match_not_found"),
                                                             operations: [.awardPoint(side: .home)]))
         XCTAssertEqual(state.queued, 0)
@@ -1027,7 +1075,7 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(requests, 1, "Asked once, then held")
 
         await server.revokeTokens()
-        var state = try await log.submit(.awardPoint(side: .home))
+        var state = try await log.submitAndFlush(.awardPoint(side: .home))
         XCTAssertEqual(state.queued, 0)
         XCTAssertEqual(state.connection, .online)
         requests = await server.credentialRequests.count
@@ -1067,6 +1115,15 @@ final class OperationLogTests: XCTestCase {
 
     private func temporaryFile() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("log.json")
+    }
+}
+
+private extension OperationLog {
+    /// `submit`, then the flush it starts: the state once the network has answered.
+    func submitAndFlush(_ operation: MatchOperation) async throws -> OperationLogState {
+        _ = try submit(operation)
+        await flushed()
+        return state()
     }
 }
 
