@@ -43,27 +43,38 @@ public actor OperationLog {
     }
 
     /// Seeds a log that has no base from a cached schedule snapshot so it can score offline:
-    /// upcoming and active only (`not_scorable` otherwise). No-op if a base exists.
-    public func seed(_ snapshot: MatchSnapshot) throws -> OperationLogState {
+    /// upcoming and active only (`not_scorable` otherwise). No-op if a base exists. `serverOffset`
+    /// (server clock minus this device's, from the cached response's `serverTime`) stamps commands
+    /// in server time until a sync measures it again: a fast clock would otherwise be `clock_skew`.
+    public func seed(_ snapshot: MatchSnapshot, serverOffset: TimeInterval?) throws -> OperationLogState {
         var record = try loaded()
         guard record.base == nil else { return state() }
         guard snapshot.id == gameId else { throw OperationLogError.scopeMismatch }
         record.base = try LogProjection.seeded(snapshot)
+        record.serverOffset = serverOffset ?? record.serverOffset
         try commit(record)
         return state()
     }
 
     /// Offline "New match now": records the creation, sent before any command, and a base of the
-    /// match as the server will create it. Repeating the same creation is a no-op.
-    public func create(_ creation: MatchCreation, createdAt: Date) throws -> OperationLogState {
+    /// match as the server will create it. `createdAt` is this device's clock; with `start` it goes
+    /// to the server as `startedAt` in server time (see `seed` for `serverOffset`). Repeating the
+    /// same creation is a no-op.
+    public func create(_ creation: MatchCreation, createdAt: Date, serverOffset: TimeInterval?) throws -> OperationLogState {
         var record = try loaded()
+        let offset = serverOffset ?? record.serverOffset ?? 0
+        var creation = creation
+        // At the wire's millisecond precision, so a resend after relaunch is the identical request.
+        let startedAt = ServerDate.parse(ServerDate.format(createdAt.addingTimeInterval(offset)))
+        creation.startedAt = creation.start ? startedAt : nil
         if record.creation == creation { return state() }
         guard creation.id == gameId, creation.deviceId == deviceId else { throw OperationLogError.scopeMismatch }
         guard record.base == nil, record.pending.isEmpty else { throw ScoringError(code: "match_id_reused") }
         // The server would refuse it forever, stranding every command queued behind it.
         try ScoringEngine.validate(creation.rules)
         record.creation = creation
-        record.base = LogProjection.created(creation, at: createdAt)
+        record.base = LogProjection.created(creation, at: startedAt ?? createdAt.addingTimeInterval(offset))
+        record.serverOffset = offset
         try commit(record)
         return state()
     }
@@ -95,6 +106,7 @@ public actor OperationLog {
             try await adopt(response.snapshot, serverOffset: serverDate.timeIntervalSince(now()))
         } catch {
             connection = Self.connection(for: error)
+            discardIfRefused(error)
             return state()
         }
         await flush()
@@ -133,6 +145,7 @@ public actor OperationLog {
                 }
             } catch {
                 connection = Self.connection(for: error)
+                discardIfRefused(error)
                 return
             }
         }
@@ -183,6 +196,24 @@ public actor OperationLog {
         record.base = ConfirmedMatch(snapshot: outcome.snapshot, scoring: base.scoring)
         try commit(record)
         try await refetchScoring()
+    }
+
+    /// A refusal for good (`MatchClientError.permanentRefusal`) means nothing queued can ever go
+    /// through: the creation and every command are discarded with the server's code, never retried
+    /// forever. A refused creation, or a match the server no longer has, leaves no base. Without a
+    /// queue there is nothing to lose, so nothing changes.
+    private func discardIfRefused(_ error: Error) {
+        guard let refusal = error as? MatchClientError, let code = refusal.permanentRefusal,
+              var record, record.creation != nil || !record.pending.isEmpty else { return }
+        let reason: DiscardedOperations.Reason = record.discarded?.reason == .scoredElsewhere
+            ? .scoredElsewhere : .rejected(code: code)
+        record.discarded = DiscardedOperations(reason: reason,
+                                               operations: (record.discarded?.operations ?? []) + record.pending.map(\.operation))
+        if record.creation != nil || refusal.isNotFound { record.base = nil }
+        record.creation = nil
+        record.pending = []
+        // A failed save leaves the queue on disk and in memory: the next attempt decides again.
+        try? commit(record)
     }
 
     // MARK: Server state

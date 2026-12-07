@@ -110,6 +110,25 @@ public struct OperationLogState: Equatable, Sendable {
     }
 }
 
+extension MatchClientError {
+    /// The server's code when it refused the request for good, so the same request can never
+    /// succeed: a 4xx other than 401 (a fresh credential may help), 408 and 429 (worth retrying).
+    /// Transport failures and 5xx are nil: retry.
+    var permanentRefusal: String? {
+        switch self {
+        case .forbidden: return "forbidden"
+        case .http(let status, let code) where (400..<500).contains(status) && status != 408 && status != 429:
+            return code ?? "http_\(status)"
+        case .unauthorized, .http, .invalidResponse, .invalidIdentifier: return nil
+        }
+    }
+
+    var isNotFound: Bool {
+        if case .http(status: 404, _) = self { return true }
+        return false
+    }
+}
+
 public enum OperationLogError: Error, Equatable, Sendable {
     /// The stored log belongs to another endpoint, account, match or device. It is never used.
     case scopeMismatch
