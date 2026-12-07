@@ -93,7 +93,7 @@ export class FakeYouTube implements YouTubeApi {
 type FakeOutput = { uid: string; url: string; streamKey: string };
 
 export class FakeStream implements StreamApi {
-  readonly inputs = new Map<string, { name: string; connected: boolean; createdAt: number }>();
+  readonly inputs = new Map<string, { name: string; createdAt: number }>();
   /** Live outputs by input uid. */
   readonly liveOutputs = new Map<string, FakeOutput[]>();
   readonly deleted: string[] = [];
@@ -106,7 +106,7 @@ export class FakeStream implements StreamApi {
 
   add(name: string, createdAt = Date.now()): string {
     const uid = `input${++this.next}`;
-    this.inputs.set(uid, { name, connected: false, createdAt });
+    this.inputs.set(uid, { name, createdAt });
     return uid;
   }
   private liveInput(uid: string): LiveInput {
@@ -131,9 +131,6 @@ export class FakeStream implements StreamApi {
     this.inputs.delete(uid);
     this.liveOutputs.delete(uid);
     this.deleted.push(uid);
-  }
-  async connected(uid: string) {
-    return this.inputs.get(uid)?.connected ?? null;
   }
   async listInputs(): Promise<ListedInput[]> {
     return [...this.inputs].map(([uid, input]) => ({
@@ -170,16 +167,16 @@ export class FakeStream implements StreamApi {
 export class FakeContainer implements StreamContainer {
   running = false;
   readonly starts: Record<string, string>[] = [];
-  destroys = 0;
+  stops = 0;
   renews = 0;
-  failDestroy = false;
+  failStop = false;
   async start(env: Record<string, string>) {
     this.starts.push({ ...env });
     this.running = true;
   }
-  async destroy() {
-    if (this.failDestroy) throw new Error('container_destroy_failed');
-    this.destroys++;
+  async stop() {
+    if (this.failStop) throw new Error('container_stop_failed');
+    this.stops++;
     this.running = false;
   }
   async renew() {

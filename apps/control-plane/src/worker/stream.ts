@@ -56,8 +56,6 @@ export interface StreamApi {
   input(uid: string): Promise<LiveInput | null>;
   /** Missing inputs are fine. */
   deleteInput(uid: string): Promise<void>;
-  /** True while a publisher is connected; null when the input does not exist. */
-  connected(uid: string): Promise<boolean | null>;
   listInputs(): Promise<ListedInput[]>;
   /** Simulcasts the input to an RTMP(S) destination. Returns the output's uid. */
   addOutput(inputUid: string, url: string, streamKey: string): Promise<string>;
@@ -76,7 +74,6 @@ type InputResource = {
   srt?: SrtEndpoint;
   rtmps?: RtmpsEndpoint;
   rtmpsPlayback?: RtmpsEndpoint;
-  status?: { current?: { state?: string } } | null;
 };
 
 function rtmpsUrl(endpoint: RtmpsEndpoint | undefined): string {
@@ -152,11 +149,6 @@ export function realStream(
     },
     async deleteInput(uid) {
       await call('DELETE', `/${encodeURIComponent(uid)}`);
-    },
-    async connected(uid) {
-      const input = await call<InputResource>('GET', `/${encodeURIComponent(uid)}`);
-      if (!input) return null;
-      return input.status?.current?.state === 'connected';
     },
     async listInputs() {
       const inputs = (await call<InputResource[]>('GET', '')) ?? [];

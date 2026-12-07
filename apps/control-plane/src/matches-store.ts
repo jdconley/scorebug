@@ -185,8 +185,8 @@ export class MatchStore {
   }
   /**
    * Version 6: matches form a schedule (upcoming, active, ended) and several may be active.
-   * Per-match media (broadcasts, recordings, capture credentials) is gone. Existing matches
-   * were started when created and keep their creation order.
+   * Per-match media (broadcasts, recordings, capture credentials, the team object's hosted
+   * media) is gone. Existing matches were started when created and keep their creation order.
    */
   private migrateToSchedule(): void {
     this.db.exec(`
@@ -194,6 +194,7 @@ export class MatchStore {
       DROP TABLE IF EXISTS recordings;
       DROP TABLE IF EXISTS media_broadcasts;
       DROP TABLE IF EXISTS media_commands;
+      DROP TABLE IF EXISTS hosted_media;
     `);
     this.db.run("DELETE FROM credentials WHERE role<>'score'");
     const rows = this.db.all<{ id: string; data: string }>(

@@ -250,7 +250,7 @@ it('ending completes the broadcast, removes the output and keeps the inputs', as
   expect(fakes.stream.calls).toContain('deleteOutput');
   expect(fakes.stream.liveOutputs.get(inputNamed(owner.teamId, 'view')!)).toEqual([]);
   expect(fakes.container.running).toBe(false);
-  expect(fakes.container.destroys).toBe(1);
+  expect(fakes.container.stops).toBe(1);
   expect(await count('live_slots')).toBe(0);
   expect(fakes.stream.inputs.size).toBe(2);
   expect(fakes.stream.deleted).toEqual([]);
@@ -286,7 +286,7 @@ it('a container that fails to stop still releases the slot and completes the bro
   const owner = await liveReadyTeam(h);
   await startStream(owner);
   broadcasts()[0]!.state = 'live';
-  fakes.container.failDestroy = true;
+  fakes.container.failStop = true;
   expect((await endStream(owner)).status).toBe(200);
   expect((await streamOf(owner)).state).toBe('off');
   expect(await count('live_slots')).toBe(0);

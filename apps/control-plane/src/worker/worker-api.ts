@@ -20,9 +20,17 @@ export class WorkerApi extends WorkerEntrypoint<Env, Props> {
       request.headers.get('authorization') ?? '',
       body,
     );
-    return new Response(result.body, {
-      status: result.status,
-      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-    });
+    return workerResponse(result);
   }
+}
+
+/** The team object's answer as a response. A 204 or 304 has no body, not an empty one. */
+export function workerResponse(result: { status: number; body: string }): Response {
+  const empty = result.status === 204 || result.status === 304;
+  return new Response(empty ? null : result.body, {
+    status: result.status,
+    headers: empty
+      ? { 'cache-control': 'no-store' }
+      : { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  });
 }

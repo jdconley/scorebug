@@ -1,7 +1,10 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
 import streamFixture from '../../../packages/protocol/fixtures/team-stream-v1.json';
+import type { StreamStatsReport } from '@scorebug/protocol';
+import type { TeamObject } from '../src/worker/team-object.js';
+import { workerResponse } from '../src/worker/worker-api.js';
 import { resetFakes, type Fakes } from './fake-media.js';
 import {
   harness,
@@ -167,6 +170,46 @@ it('a second claim moves the camera', async () => {
   expect(await heartbeat(owner, { deviceId: 'phone-a', epoch: 2 })).toMatchObject({
     role: 'moved',
     movedTo: 'B phone',
+  });
+});
+
+it("a moved phone's heartbeat writes nothing", async () => {
+  const owner = await ownerWithTeam(h);
+  const member = await memberOf(owner);
+  await claim(owner, 'phone-a', 'A phone');
+  await claim(member, 'phone-b', 'B phone');
+  await runInDurableObject(env.TEAM.getByName(owner.teamId), async (instance: TeamObject) => {
+    const save = vi.spyOn(instance.stream as unknown as { save: () => void }, 'save');
+    const moved = await instance.stream.heartbeat({
+      deviceId: 'phone-a',
+      epoch: 1,
+      stats: stats() as StreamStatsReport,
+    });
+    expect(moved).toMatchObject({ role: 'moved', movedTo: 'B phone' });
+    expect(save).not.toHaveBeenCalled();
+    const current = await instance.stream.heartbeat({ deviceId: 'phone-b', epoch: 2 });
+    expect(current.role).toBe('camera');
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('of two claims in flight, the one that arrived later wins', async () => {
+  const owner = await ownerWithTeam(h);
+  await runInDurableObject(env.TEAM.getByName(owner.teamId), async (instance: TeamObject) => {
+    const stream = instance.stream as unknown as { teamName: () => Promise<string> };
+    // The first claim's team name read is the slower one.
+    vi.spyOn(stream, 'teamName')
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve('Wildcats'), 50)),
+      )
+      .mockImplementationOnce(async () => 'Wildcats');
+    const [a, b] = await Promise.all([
+      instance.stream.claimCamera('phone-a', 'A phone'),
+      instance.stream.claimCamera('phone-b', 'B phone'),
+    ]);
+    expect(b).toMatchObject({ role: 'camera', epoch: 2 });
+    expect(a).toMatchObject({ role: 'moved', movedTo: 'B phone', epoch: 2 });
+    expect(instance.stream.view().camera).toMatchObject({ deviceId: 'phone-b', epoch: 2 });
   });
 });
 
@@ -429,9 +472,17 @@ it('the first live report makes the stream live', async () => {
 
   // Reports for an ended stream are ignored.
   await post(owner, '/stream/end', {});
-  expect((await worker(owner.teamId, 'POST', '/v1/worker/status', report(stream.id))).status).toBe(
-    204,
+  const ignored = await env.TEAM.getByName(owner.teamId).workerApi(
+    'POST',
+    '/v1/worker/status',
+    WORKER_AUTH,
+    JSON.stringify(report(stream.id)),
   );
+  expect(ignored.status).toBe(204);
+  // The container hears a 204 with no body (an empty one makes workerd warn on every report).
+  const response = workerResponse(ignored);
+  expect(response.status).toBe(204);
+  expect(response.body).toBeNull();
   expect((await schedule(owner)).stream).toMatchObject({ state: 'off', health: null });
 });
 

@@ -494,6 +494,7 @@ it('migrates a version 5 database', () => {
     CREATE TABLE media_broadcasts(game_id TEXT PRIMARY KEY REFERENCES matches(id), data TEXT NOT NULL);
     CREATE TABLE media_commands(game_id TEXT NOT NULL REFERENCES matches(id), command_id TEXT NOT NULL,
       request TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(game_id, command_id));
+    CREATE TABLE hosted_media(game_id TEXT PRIMARY KEY, data TEXT NOT NULL);
   `);
   sql.run("INSERT INTO schema_meta(key,value) VALUES('version','5')");
   const scoring = (status: 'active' | 'ended') => ({
@@ -573,7 +574,7 @@ it('migrates a version 5 database', () => {
   });
   expect(
     sql.get(
-      "SELECT 1 FROM sqlite_master WHERE name IN ('recordings','media_broadcasts','media_commands','one_active_match')",
+      "SELECT 1 FROM sqlite_master WHERE name IN ('recordings','media_broadcasts','media_commands','hosted_media','one_active_match')",
     ),
   ).toBeUndefined();
   expect(sql.get("SELECT 1 FROM credentials WHERE role='capture'")).toBeUndefined();

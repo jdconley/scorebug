@@ -11,9 +11,10 @@ import { matchesRoutes, type MatchAccess } from '../routes/matches.js';
 import { durableObjectSql } from '../sql-durable.js';
 import { cameraRoutes, workerRoutes } from './device-routes.js';
 import type { Env } from './env.js';
-import { mediaAdapters, type StreamContainer } from './media-adapters.js';
+import { durableContainer } from './durable-container.js';
+import { mediaAdapters } from './media-adapters.js';
 import { routeCodeHash } from './state.js';
-import { CONTAINER_TIMEOUT_MS, TeamStream, TeamStreamError } from './team-stream.js';
+import { TeamStream, TeamStreamError } from './team-stream.js';
 
 /** Set only by the Worker, after it checked team membership. Stripped from client requests. */
 export const MEMBER_HEADER = 'x-scorebug-member';
@@ -109,46 +110,6 @@ function streamRoutes(stream: TeamStream, access: MatchAccess): Hono {
     },
   );
   return app;
-}
-
-type Exports = Record<string, (options: { props: unknown }) => Fetcher>;
-
-/** The object's own container (`containers` in wrangler.jsonc), if the runtime has one. */
-function durableContainer(
-  ctx: DurableObjectState,
-  team: () => string | null,
-): StreamContainer | null {
-  const container = ctx.container;
-  if (!container) return null;
-  return {
-    get running() {
-      return container.running;
-    },
-    async start(env) {
-      const exports = (ctx as unknown as { exports: Exports }).exports;
-      const image = container.images.base;
-      if (!image) throw new Error('container_image_missing');
-      // The only intercept: the container's control API. Stream (RTMPS) is direct, and
-      // nothing in the container holds a credential for the team object.
-      await container.interceptOutboundHttp(
-        'api.internal',
-        exports.WorkerApi!({ props: { teamId: team() } }),
-      );
-      container.start({ image, instance: 'standard-4', enableInternet: true, env });
-      await container.setInactivityTimeout(CONTAINER_TIMEOUT_MS);
-      ctx.waitUntil(
-        container
-          .monitor()
-          .catch((error: unknown) => console.warn('container_exited', String(error)))
-          // A crash is restarted by the next alarm; bring it forward.
-          .finally(() => ctx.storage.setAlarm(Date.now() + 1000)),
-      );
-    },
-    async destroy() {
-      if (container.running) await container.destroy();
-    },
-    renew: (timeoutMs) => container.setInactivityTimeout(timeoutMs),
-  };
 }
 
 /** One per team, named by the team ID: the team's schedule, scoring and team stream. */

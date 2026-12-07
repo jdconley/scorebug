@@ -76,7 +76,6 @@ export type StreamRow = {
   broadcast: StreamBroadcast | null;
   /** The Stream live output from the view input to the broadcast's YouTube stream. */
   outputUid: string | null;
-  container: 'stopped' | 'running';
   /** The team camera claim; survives the stream starting and ending. */
   camera: TeamCamera | null;
   /** The camera's latest stats, received at `at`. */
@@ -95,7 +94,6 @@ const OFF: Pick<
   | 'endsAt'
   | 'broadcast'
   | 'outputUid'
-  | 'container'
   | 'stats'
   | 'previousDropped'
   | 'workerStatus'
@@ -106,7 +104,6 @@ const OFF: Pick<
   endsAt: null,
   broadcast: null,
   outputUid: null,
-  container: 'stopped',
   stats: null,
   previousDropped: null,
   workerStatus: null,
@@ -171,10 +168,9 @@ export class TeamStream {
 
   constructor(private readonly deps: TeamStreamDeps) {
     this.now = deps.now ?? Date.now;
-    deps.sql.exec(`
-      DROP TABLE IF EXISTS hosted_media;
-      CREATE TABLE IF NOT EXISTS team_stream(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
-    `);
+    deps.sql.exec(
+      'CREATE TABLE IF NOT EXISTS team_stream(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)',
+    );
   }
 
   // -------------------------------------------------------------------- row
@@ -276,24 +272,31 @@ export class TeamStream {
 
   // ----------------------------------------------------------------- camera
 
-  /** Any member's phone takes over the camera: epoch + 1; the old camera hears `moved`. */
+  /**
+   * Any member's phone takes over the camera: epoch + 1; the old camera hears `moved`. The
+   * claim is taken as it arrives, before any await, so the later of two claims always wins.
+   */
   async claimCamera(deviceId: string, deviceName: string): Promise<CameraState> {
+    const { epoch } = this.update((next) => {
+      claimCamera(next, deviceId, deviceName, this.now());
+    }).camera!;
+    console.log('camera_claimed', epoch);
     const teamName = await this.teamName();
     const row = this.update((next) => {
       next.teamName = teamName;
-      claimCamera(next, deviceId, deviceName, this.now());
     });
-    console.log('camera_claimed', row.camera!.epoch);
-    return this.cameraState(row, { deviceId, epoch: row.camera!.epoch }, teamName);
+    // A claim that arrived meanwhile has the camera now: this phone hears `moved`.
+    return this.cameraState(row, { deviceId, epoch }, teamName);
   }
 
-  /** Every 2 s from the camera phone, with its stats while it publishes. */
+  /**
+   * Every 2 s from the camera phone, with its stats while it publishes. Only the current
+   * camera's heartbeat is written; a moved phone's changes nothing.
+   */
   async heartbeat(heartbeat: CameraHeartbeat): Promise<CameraState> {
-    const now = this.now();
-    let current = false;
-    const row = this.update((next) => {
-      current = recordHeartbeat(next, heartbeat, now);
-    });
+    const row = this.load();
+    const current = recordHeartbeat(row, heartbeat, this.now());
+    if (current) this.save(row);
     if (current && heartbeat.stats)
       console.log(
         JSON.stringify({
@@ -437,7 +440,6 @@ export class TeamStream {
           teamName,
           broadcast: youtube.broadcast,
           outputUid,
-          container: 'running',
         });
       });
       // Started: from here the alarm and end clean up, not the refusal path.
@@ -576,7 +578,7 @@ export class TeamStream {
     };
     const container = this.deps.container;
     await step('container', async () => {
-      if (container?.running) await container.destroy();
+      if (container?.running) await container.stop();
     });
     const view = row.inputs.view;
     if (row.outputUid && view)
@@ -725,7 +727,7 @@ export class TeamStream {
       if (container?.running) {
         console.error('sweep_orphan_container', this.deps.team() ?? 'unknown');
         await container
-          .destroy()
+          .stop()
           .catch((error: unknown) => console.error('sweep_container_failed', String(error)));
       }
       // An output a failed end left on the idle view input.

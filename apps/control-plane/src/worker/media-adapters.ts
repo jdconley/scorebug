@@ -7,7 +7,8 @@ export interface StreamContainer {
   readonly running: boolean;
   /** Registers the api.internal intercept and starts the worker with `env`. */
   start(env: Record<string, string>): Promise<void>;
-  destroy(): Promise<void>;
+  /** Stops it on purpose: SIGTERM so the worker ends its output cleanly, then destroy. */
+  stop(): Promise<void>;
   /** Without a renewal the platform stops the container after this long. */
   renew(timeoutMs: number): Promise<void>;
 }
