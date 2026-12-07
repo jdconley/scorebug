@@ -15,7 +15,7 @@ struct AgentConnectView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 hero
-                if !app.canSignOut { signInFirst }
+                if deviceOnly { signInFirst }
                 server
                 steps
                 example
@@ -27,8 +27,11 @@ struct AgentConnectView: View {
         .navigationTitle("AI agent")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { app.error = nil }
-        .animation(.default, value: app.canSignOut)
+        .animation(.default, value: deviceOnly)
     }
+
+    /// Known to have no Apple or Google sign-in. Nothing while the account is still loading.
+    private var deviceOnly: Bool { app.me?.isDeviceOnly == true }
 
     private var hero: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -130,21 +133,25 @@ private struct CopyButton: View {
     let title: String
     var prominent = false
     @State private var copied = false
+    /// Each tap restarts the "Copied" moment; the task ends with the view.
+    @State private var copies = 0
 
     var body: some View {
         Button {
             UIPasteboard.general.string = text
             UIAccessibility.post(notification: .announcement, argument: "Copied")
             copied = true
-            Task {
-                try? await Task.sleep(for: .seconds(1.5))
-                copied = false
-            }
+            copies += 1
         } label: {
             Label(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(.opacity)
         }
         .buttonStyle(BigButtonStyle(kind: prominent ? .primary : .surface, height: 52))
         .animation(.easeOut(duration: 0.15), value: copied)
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            copied = false
+        }
     }
 }

@@ -80,7 +80,7 @@ final class AccountScreensTests: XCTestCase {
         app.buttons["settings.agent"].tap()
         let url = app.staticTexts["https://scorebug.live/mcp"]
         XCTAssertTrue(url.waitForExistence(timeout: 5), "the agent screen shows the server URL")
-        XCTAssertTrue(app.otherElements["agent.signInFirst"].exists, "a device account sees Sign in first")
+        XCTAssertTrue(app.otherElements["agent.signInFirst"].waitForExistence(timeout: 5), "a device account sees Sign in first")
         shot("a07-agent-device-only")
         app.swipeUp()
         shot("a08-agent-device-only-end")

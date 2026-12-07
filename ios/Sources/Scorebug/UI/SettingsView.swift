@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var renaming = false
     @State private var draftName = ""
     @State private var developer = false
+    @State private var adding: IdentityProvider?
 
     var body: some View {
         NavigationStack {
@@ -113,13 +114,17 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings.identity.\(provider.rawValue)")
         } else {
             Button {
-                Task { provider == .apple ? await app.signInWithApple() : await app.signInWithGoogle() }
+                adding = provider
+                Task {
+                    provider == .apple ? await app.signInWithApple() : await app.signInWithGoogle()
+                    adding = nil
+                }
             } label: {
                 HStack(spacing: 14) {
                     ProviderMark(provider: provider)
                     Text("Add \(provider.title)").font(.body.weight(.semibold))
                     Spacer(minLength: 8)
-                    if app.busy { ProgressView() } else {
+                    if app.busy, adding == provider { ProgressView() } else {
                         Image(systemName: "plus").font(.subheadline.weight(.bold)).foregroundStyle(Theme.secondary)
                     }
                 }
@@ -162,7 +167,7 @@ struct SettingsView: View {
 
     private var deleteAccount: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { confirmDelete = true } label: {
+            Button(role: .destructive) { confirmDelete = true } label: {
                 if app.busy { actionLabel(nil, color: Theme.live) } else { actionLabel("Delete account", color: Theme.live) }
             }
             .buttonStyle(.plain)
