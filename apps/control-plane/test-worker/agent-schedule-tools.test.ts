@@ -1,4 +1,6 @@
+import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import type { Env } from '../src/worker/env.js';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
 import { connectAgent } from './agent-client.js';
 import { count, harness, ownerWithTeam, type Harness } from './helpers.js';
@@ -154,6 +156,9 @@ describe('add_matches and list_matches', () => {
         { home: 'Coastline 14', away: 'Sandstorm', scheduledAt: '2026-12-12T10:00:00-07:00' },
         { home: 'Rays', away: 'Coastline 14 Black (SC)', scheduledAt: '2026-12-12T11:00:00-07:00' },
         { home: 'c14b', away: 'Suns', scheduledAt: '2026-12-12T12:00:00-07:00' },
+        // Punctuation counts as a space.
+        { home: 'Coastline 14 Black, SC', away: 'Sol', scheduledAt: '2026-12-12T13:00:00-07:00' },
+        { home: 'Tide', away: 'Coastline 14 Black-SC', scheduledAt: '2026-12-12T14:00:00-07:00' },
       ],
     });
     expect(result.isError, text(result)).toBeFalsy();
@@ -162,6 +167,8 @@ describe('add_matches and list_matches', () => {
       ['#1e3a8a', '#f97316'],
       ['#f97316', '#1e3a8a'],
       ['#1e3a8a', '#f97316'],
+      ['#1e3a8a', '#f97316'],
+      ['#f97316', '#1e3a8a'],
     ]);
     expect(first!.teams).toEqual({
       home: { name: 'coastline  14 black', shortName: 'C14B', color: '#1e3a8a' },
@@ -187,6 +194,39 @@ describe('add_matches and list_matches', () => {
     };
     const [match] = await schedule(h, owner.token, teams[0]!.id);
     expect(match!.teams.away.color).toBe('#2563eb');
+  });
+
+  it('takes the side with the team’s exact name when a club-mate looks like the team too', async () => {
+    const h = harness();
+    const club = await ownerWithTeam(h, SAM, 'Coastline 14');
+    const { client } = await connectAgent(h, SAM);
+    const exact = await call(client, 'add_matches', {
+      team: 'Coastline 14',
+      matches: [
+        {
+          home: 'Coastline 14 Red',
+          away: 'coastline 14',
+          scheduledAt: '2026-12-12T08:00:00-07:00',
+        },
+      ],
+    });
+    expect(exact.isError, text(exact)).toBeFalsy();
+    const [match] = await schedule(h, club.token, club.teamId);
+    expect([match!.teams.home.color, match!.teams.away.color]).toEqual(['#f97316', '#2563EB']);
+    const loose = await call(client, 'add_matches', {
+      team: 'Coastline 14',
+      matches: [
+        {
+          home: 'Coastline 14 Black',
+          away: 'Coastline 14 Red',
+          scheduledAt: '2026-12-12T09:00:00-07:00',
+        },
+      ],
+    });
+    expect(loose.isError).toBe(true);
+    expect(text(loose)).toBe(
+      'Coastline 14 Black vs Coastline 14 Red: Both teams look like Coastline 14. Use exactly "Coastline 14" for its side.\nNo matches were added.',
+    );
   });
 
   it('refuses the whole call when a match has neither or both sides as the team', async () => {
@@ -301,6 +341,24 @@ describe('add_matches and list_matches', () => {
       matches: [{ home: TEAM, away: 'Sandstorm 14' }],
     });
     expect((other.structuredContent as Added).created).toHaveLength(1);
+  });
+
+  it('skips an untimed match with no event when the same one has no event either', async () => {
+    const h = harness();
+    const { client } = await connected(h);
+    const page = {
+      team: TEAM,
+      matches: [
+        { home: TEAM, away: 'Sandstorm 14' },
+        { home: 'Sandstorm 14', away: TEAM },
+      ],
+    };
+    const first = (await call(client, 'add_matches', page)).structuredContent as Added;
+    expect(first.created).toHaveLength(1);
+    expect(first.skipped.map((s) => s.existingId)).toEqual([first.created[0]!.id]);
+    const again = (await call(client, 'add_matches', page)).structuredContent as Added;
+    expect(again.created).toEqual([]);
+    expect(again.skipped).toHaveLength(2);
   });
 
   it('refuses a time without a UTC offset, naming the offset', async () => {
@@ -559,6 +617,8 @@ describe('update_match and remove_match', () => {
     expect(live.status).toBe(201);
     for (const [name, args] of [
       ['update_match', { match: 'live-1', court: 'Court 9' }],
+      // A rename is refused as started, not for its names.
+      ['update_match', { match: 'live-1', home: 'Rays' }],
       ['remove_match', { match: 'live-1' }],
     ] as const) {
       const result = await call(client, name, args);
@@ -591,6 +651,48 @@ describe('update_match and remove_match', () => {
     expect(messages.size).toBe(1);
     expect([...messages][0]).toContain('No match');
     expect(await count('match_index')).toBe(1);
+  });
+});
+
+describe('what the team object sees', () => {
+  it('gets the member, never the agent’s bearer token or headers', async () => {
+    const seen: Request[] = [];
+    const TEAM_OBJECTS = {
+      getByName: (name: string) => ({
+        fetch: (request: Request) => {
+          seen.push(request.clone());
+          return env.TEAM.getByName(name).fetch(request);
+        },
+      }),
+    } as unknown as Env['TEAM'];
+    const h = harness({ env: { TEAM: TEAM_OBJECTS } });
+    const { sam, client } = await connected(h);
+    seen.length = 0;
+    const added = await call(client, 'add_matches', {
+      team: TEAM,
+      matches: [{ home: TEAM, away: 'Mesa Elite 14', scheduledAt: '2026-12-12T08:00:00-07:00' }],
+    });
+    expect(added.isError, text(added)).toBeFalsy();
+    const { id } = (added.structuredContent as Added).created[0]!;
+    await call(client, 'update_match', { match: id, court: 'Court 9' });
+    await call(client, 'remove_match', { match: id });
+    expect(seen.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+      'GET /v1/matches/schedule',
+      'POST /v1/matches',
+      'GET /v1/matches/schedule',
+      `PATCH /v1/matches/${id}`,
+      `DELETE /v1/matches/${id}`,
+    ]);
+    for (const request of seen) {
+      expect(request.headers.get('authorization')).toBeNull();
+      expect(request.headers.get('x-scorebug-member')).toBe(sam.personId);
+      expect(request.headers.get('x-scorebug-role')).toBe('owner');
+      expect([...request.headers.keys()].sort()).toEqual(
+        request.method === 'GET'
+          ? ['x-scorebug-member', 'x-scorebug-role', 'x-scorebug-team']
+          : ['content-type', 'x-scorebug-member', 'x-scorebug-role', 'x-scorebug-team'],
+      );
+    }
   });
 });
 

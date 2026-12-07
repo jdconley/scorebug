@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { MatchRules, MatchSnapshot, ScheduleResponse, Team } from '@scorebug/protocol';
 import { z } from 'zod';
-import { agentTool, resolveTeam, toolData, toolError, type AgentContext } from './agent-mcp.js';
+import { agentTool, resolveTeam, toolData, toolError, type AgentContext } from './agent-tools.js';
 import type { Team as ScorebugTeam } from './directory.js';
 import { teamMatches, teamOf, type Member } from './match-forwarding.js';
 
@@ -134,18 +134,27 @@ const RemoveOutput = z.object({ removed: z.string() });
 /** Case-folded with whitespace collapsed. */
 const fold = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
 
-/** Whether `words` appear in `name` as whole words (both folded). */
-const hasWords = (name: string, words: string) => ` ${name} `.includes(` ${words} `);
+/** Lower case, with anything but letters and digits as single spaces: "Black-SC" is "black sc". */
+const words = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Whether `part` appears in `name` as whole words (both from `words`). */
+const hasWords = (name: string, part: string) => ` ${name} `.includes(` ${part} `);
 
 /**
- * Whether a side's name is the team: equal to its name or short name, or containing or
- * contained in its full name, word for word ("Coastline 14" is Coastline 14 Black; "Coast" and
- * "A" are not). Never part of the short name.
+ * How a side's name matches the team: `exact` when it is the team's name or short name, `loose`
+ * when it contains or is contained in the full name, word for word ("Coastline 14" and
+ * "Coastline 14 Black, SC" are Coastline 14 Black; "Coast" and "A" are not), else null. Never
+ * part of the short name.
  */
-function isTeam(name: string, team: ScorebugTeam): boolean {
-  const side = fold(name);
-  const full = fold(team.name);
-  return side === fold(team.shortName) || hasWords(side, full) || hasWords(full, side);
+function teamMatch(name: string, team: ScorebugTeam): 'exact' | 'loose' | null {
+  const side = words(name);
+  const full = words(team.name);
+  if (side === full || side === words(team.shortName)) return 'exact';
+  return side && (hasWords(side, full) || hasWords(full, side)) ? 'loose' : null;
 }
 
 /** The team object defaults the opponent's short name from its name. */
@@ -154,21 +163,29 @@ type Sides = { home: Team | Opponent; away: Team | Opponent };
 
 /**
  * Both sides as the team object takes them, in the page's orientation: the team's side in its
- * colour and short name, the other in the opponent colour. A message if neither or both are
- * the team.
+ * colour and short name, the other in the opponent colour. A message if neither is the team, or
+ * both are and not just one of them has the team's exact name.
  */
 function colourTeams(
   home: string,
   away: string,
   team: ScorebugTeam,
 ): { teams: Sides } | { message: string } {
-  const homeIsTeam = isTeam(home, team);
-  if (homeIsTeam === isTeam(away, team))
+  const homeMatch = teamMatch(home, team);
+  const awayMatch = teamMatch(away, team);
+  if (!homeMatch && !awayMatch)
     return {
-      message: homeIsTeam
-        ? `${home} vs ${away}: Both teams look like ${team.name}. Use the team's name for its side and the opponent's full name for the other.`
-        : `${home} vs ${away}: Neither team is ${team.name}. Use the team's name for its side.`,
+      message: `${home} vs ${away}: Neither team is ${team.name}. Use the team's name for its side.`,
     };
+  let homeIsTeam = Boolean(homeMatch);
+  if (homeMatch && awayMatch) {
+    // Both look like the team (a club-mate): the one named exactly is it.
+    if (homeMatch === awayMatch)
+      return {
+        message: `${home} vs ${away}: Both teams look like ${team.name}. Use exactly "${team.name}" for its side.`,
+      };
+    homeIsTeam = homeMatch === 'exact';
+  }
   const ours: Team = { name: '', shortName: team.shortName, color: team.color };
   const opponent: Opponent = {
     name: '',
@@ -407,7 +424,7 @@ export function registerScheduleTools(server: McpServer, ctx: AgentContext): voi
       if (!team) return toolError(notFound(args.match));
       const member: Member = { id: person.id, role: team.role };
       const current = (await schedule(team.id, member)).matches.find((m) => m.id === args.match);
-      if (!current) return toolError(STARTED);
+      if (current?.status !== 'upcoming') return toolError(STARTED);
       let teams: Sides | undefined;
       if (args.home !== undefined || args.away !== undefined) {
         const coloured = colourTeams(

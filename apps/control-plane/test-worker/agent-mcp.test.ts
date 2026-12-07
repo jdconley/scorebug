@@ -1,7 +1,8 @@
 import { env } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
-import { createAgentServer, resolveTeam } from '../src/worker/agent-mcp.js';
+import { createAgentServer } from '../src/worker/agent-mcp.js';
+import { resolveTeam } from '../src/worker/agent-tools.js';
 import { agentOAuth } from '../src/worker/agent-oauth.js';
 import { Directory } from '../src/worker/directory.js';
 import { connectAgent } from './agent-client.js';
