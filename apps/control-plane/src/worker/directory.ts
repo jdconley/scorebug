@@ -69,7 +69,8 @@ export const TICKET_TTL_MS = 2 * 60 * 1000;
 export const ADMIN_DEVICE_NAME = 'admin web';
 const LAST_USED_RESOLUTION_MS = 60 * 1000;
 const SLUG_ATTEMPTS = 5;
-const isUniqueConflict = (error: unknown) => /UNIQUE|constraint/i.test(String(error));
+const isUniqueConflict = (error: unknown) =>
+  /UNIQUE constraint failed|PRIMARY KEY/i.test(String(error));
 const iso = (ms: number) => new Date(ms).toISOString();
 
 export const personView = (row: PersonRow): Person => ({
@@ -407,10 +408,14 @@ export class Directory {
       .first<{ team_id: string }>();
     if (owner && owner.team_id !== teamId) return 'taken';
     try {
+      // A slug nobody owns is a plain INSERT: losing a race hits the primary key and aborts the
+      // batch. One the team already owns (an old slug) needs no new link.
       await this.db.batch([
-        this.db
-          .prepare('INSERT OR IGNORE INTO team_links(slug,team_id,created_at) VALUES(?,?,?)')
-          .bind(slug, teamId, this.now()),
+        owner
+          ? this.db.prepare('SELECT 1')
+          : this.db
+              .prepare('INSERT INTO team_links(slug,team_id,created_at) VALUES(?,?,?)')
+              .bind(slug, teamId, this.now()),
         this.db.prepare('UPDATE teams SET slug=? WHERE id=?').bind(slug, teamId),
       ]);
     } catch (error) {
@@ -426,12 +431,15 @@ export class Directory {
     for (let attempt = 0; attempt < SLUG_ATTEMPTS; attempt++) {
       const slug = newSlug(row.name);
       try {
-        await this.db.batch([
+        const [, update] = await this.db.batch([
           this.db
             .prepare('INSERT INTO team_links(slug,team_id,created_at) VALUES(?,?,?)')
             .bind(slug, row.id, this.now()),
           this.db.prepare('UPDATE teams SET slug=? WHERE id=? AND slug IS NULL').bind(slug, row.id),
         ]);
+        // A concurrent read got there first: drop the link just added, keep theirs.
+        if (update?.meta.changes === 0)
+          await this.db.prepare('DELETE FROM team_links WHERE slug=?').bind(slug).run();
       } catch (error) {
         if (!isUniqueConflict(error)) throw error;
         continue;

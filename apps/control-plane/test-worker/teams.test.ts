@@ -382,3 +382,33 @@ it('deleting a team removes its slugs', async () => {
   expect(response.status).toBeLessThan(300);
   expect(await count('team_links')).toBe(0);
 });
+
+it('a lost backfill race leaves no orphan link', async () => {
+  const owner = await ownerWithTeam(h);
+  await env.DB.prepare('UPDATE teams SET slug=NULL WHERE id=?').bind(owner.teamId).run();
+  await env.DB.prepare('DELETE FROM team_links WHERE team_id=?').bind(owner.teamId).run();
+  const dir = new Directory(env.DB);
+  const stale = (await env.DB.prepare('SELECT * FROM teams WHERE id=?')
+    .bind(owner.teamId)
+    .first())!;
+  const [first, second] = await Promise.all([dir.team(owner.teamId), dir.team(owner.teamId)]);
+  expect(second?.slug).toBe(first?.slug);
+  // A reader holding the pre-backfill row loses the UPDATE.
+  const late = await (
+    dir as unknown as { withSlug(row: unknown): Promise<{ slug: string }> }
+  ).withSlug(stale);
+  expect(late.slug).toBe(first?.slug);
+  expect(await count('team_links')).toBe(1);
+});
+
+it('a team cannot take a slug another team holds, even by race', async () => {
+  const one = await ownerWithTeam(h, 'one@example.com', 'Eagles');
+  const two = await ownerWithTeam(h, 'two@example.com', 'Hawks');
+  const dir = new Directory(env.DB);
+  const results = await Promise.all([
+    dir.setSlug(one.teamId, 'shared-x'),
+    dir.setSlug(two.teamId, 'shared-x'),
+  ]);
+  expect(results.sort()).toEqual(['ok', 'taken']);
+  expect(await count('team_links')).toBe(3);
+});
