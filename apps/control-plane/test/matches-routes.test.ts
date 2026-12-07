@@ -276,6 +276,19 @@ it('accepts an explicit scorebug style on create and rejects unknown styles', as
   ).json();
   expect(created.snapshot.scorebugStyle).toBe('lowerThird');
 });
+it('takes a start time only when the match starts now', async () => {
+  const { app, token } = setup();
+  const startedAt = new Date(Date.now() - 600_000).toISOString();
+  const started = await post(app, '/v1/matches', { ...input, startedAt }, token);
+  expect(started.status).toBe(201);
+  expect((await started.json()).snapshot.startedAt).toBe(startedAt);
+  for (const bad of [
+    { ...input, id: 'other', start: false, startedAt },
+    { ...input, id: 'other', startedAt: 'yesterday' },
+    { ...input, id: 'other', startedAt: null },
+  ])
+    expect((await post(app, '/v1/matches', bad, token)).status).toBe(400);
+});
 it('refuses unknown create fields', async () => {
   const { app, token } = setup();
   for (const extra of [{ destinationId: null }, { recordOnly: true }])

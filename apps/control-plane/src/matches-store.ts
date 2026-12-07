@@ -44,6 +44,11 @@ export type CreateMatch = {
   scorebugStyle?: ScorebugStyle | undefined;
   /** Start it now (the creator scores it) rather than add it to the schedule as upcoming. */
   start: boolean;
+  /**
+   * When an offline-created match really started (ISO, UTC). Only with `start`; kept within
+   * [now - QUEUED_COMMAND_MAX_AGE_MS, now]. Absent: the server's now.
+   */
+  startedAt?: string | undefined;
   scheduledAt?: string | null | undefined;
   tournament?: string | null | undefined;
   court?: string | null | undefined;
@@ -69,6 +74,12 @@ export type MatchChange = {
 const SCHEMA_VERSION = 6;
 /** Offline scoring queues commands until the network returns; the team stream's 14 h safety cap bounds it. */
 export const QUEUED_COMMAND_MAX_AGE_MS = 14 * 60 * 60 * 1000;
+
+/** A reported start time, kept within what a queued command could honestly claim. */
+function startedAtFor(reported: string | undefined, now: number): string {
+  const at = reported === undefined ? now : Date.parse(reported);
+  return new Date(Math.min(now, Math.max(now - QUEUED_COMMAND_MAX_AGE_MS, at))).toISOString();
+}
 export const INVITE_TTL_MS = 6 * 60 * 60 * 1000;
 /** The schedule keeps ended matches this long. */
 const ENDED_KEPT_MS = 24 * 60 * 60 * 1000;
@@ -324,7 +335,7 @@ export class MatchStore {
         order: this.lastOrder() + 1,
         tournament: input.tournament ?? null,
         court: input.court ?? null,
-        startedAt: input.start ? createdAt : null,
+        startedAt: input.start ? startedAtFor(input.startedAt, this.now()) : null,
         endedAt: null,
         creationRequest: canonical(input),
       };

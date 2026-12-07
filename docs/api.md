@@ -295,6 +295,11 @@ after every other match, and returns the schedule. Unknown, repeated or already 
 - `scorebugStyle` is `bar` (default), `lowerThird` or `setCard`.
 - `start` is required. `true` puts the match on air at once; `false` adds it to the schedule as
   upcoming.
+- `startedAt` (optional, an ISO time with offset) is when a match created offline really started;
+  only with `start: true` (`start: false` with it gets `400`). The server keeps it within the last
+  14 hours up to now (earlier is raised to now - 14 h, later lowered to now) and otherwise uses its
+  own time; `createdAt` is always the server's time. It is part of the request, so a retry must
+  repeat it.
 - `scheduledAt` (an ISO time with offset, stored in UTC), `tournament` and `court` (at most 80
   characters) are optional and may be `null`.
 - Unknown fields get `400`.

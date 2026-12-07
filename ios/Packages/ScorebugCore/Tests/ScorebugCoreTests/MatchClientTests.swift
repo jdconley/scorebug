@@ -60,6 +60,20 @@ final class MatchClientTests: XCTestCase {
         XCTAssertEqual(result.snapshot, snapshot)
     }
 
+    func testCreationEncodesWhenAnOfflineMatchStartedOnlyWhenKnown() throws {
+        let snapshot = try JSONDecoder().decode(MatchSnapshot.self, from: Data(snapshotJSON.utf8))
+        func payload(_ creation: MatchCreation) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
+        }
+        let plain = MatchCreation(id: "m", deviceId: "p", teams: snapshot.teams, rules: snapshot.rules, start: true)
+        XCTAssertNil(try payload(plain)["startedAt"])
+        var started = plain
+        started.startedAt = Date(timeIntervalSince1970: 1_800_000_000.123)
+        XCTAssertEqual(try payload(started)["startedAt"] as? String, "2027-01-15T08:00:00.123Z")
+        let decoded = try JSONDecoder().decode(MatchCreation.self, from: JSONEncoder().encode(started))
+        XCTAssertEqual(decoded, started)
+    }
+
     func testJoinAndSnapshotReadTheirEnvelopes() async throws {
         let joinBody = "{\"snapshot\":\(snapshotJSON),\"credential\":{\"gameId\":\"match-1\",\"deviceId\":\"phone-1\",\"role\":\"score\",\"token\":\"scoped-secret\"},\"serverTime\":\"now\"}"
         let join = try client(status: 200, body: joinBody) { request in

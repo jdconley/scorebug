@@ -4,7 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import type { MatchCommand, MatchOperation } from '@scorebug/protocol';
-import { MatchStore, type MatchStoreOptions } from '../src/matches-store.js';
+import {
+  MatchStore,
+  QUEUED_COMMAND_MAX_AGE_MS,
+  type MatchStoreOptions,
+} from '../src/matches-store.js';
 import { openNodeSqlite } from './sqlite.js';
 
 const teams = {
@@ -153,6 +157,36 @@ it('makes retried creation idempotent and refuses a reused ID with other content
   expect(() =>
     db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules, start: false }),
   ).toThrow('match_id_reused');
+});
+it('starts an offline-created match when it began, clamped to the queued-command window', () => {
+  const startOf = (id: string, startedAt: string) =>
+    store().create({ id, deviceId: 'phone-a', teams, rules, start: true, startedAt });
+  const tenMinutesAgo = new Date(now - 600_000).toISOString();
+  const kept = startOf('a', tenMinutesAgo);
+  expect(kept.startedAt).toBe(tenMinutesAgo);
+  expect(kept.createdAt).toBe(new Date(now).toISOString());
+  expect(startOf('b', new Date(now - 20 * 3_600_000).toISOString()).startedAt).toBe(
+    new Date(now - QUEUED_COMMAND_MAX_AGE_MS).toISOString(),
+  );
+  expect(startOf('c', new Date(now + 3_600_000).toISOString()).startedAt).toBe(
+    new Date(now).toISOString(),
+  );
+});
+it('retries a create with a start time idempotently, and refuses a different start time', () => {
+  const db = store();
+  const body = {
+    id: 'game-1',
+    deviceId: 'phone-a',
+    teams,
+    rules,
+    start: true,
+    startedAt: new Date(now - 600_000).toISOString(),
+  };
+  const first = db.create(body);
+  expect(db.create({ ...body })).toEqual(first);
+  expect(() => db.create({ ...body, startedAt: new Date(now - 300_000).toISOString() })).toThrow(
+    'match_id_reused',
+  );
 });
 it('rolls back score and receipt together if the transaction cannot persist the outcome', () => {
   const dir = mkdtempSync(join(tmpdir(), 'scorebug-rollback-'));
