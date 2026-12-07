@@ -233,6 +233,7 @@ Each team's matches live in its team object, on one schedule. There are two ways
 | GET    | `/v1/matches/:id`                     | match credential | `{ snapshot, stream, serverTime }`          |
 | POST   | `/v1/matches/:id/commands`            | `score`          | `CommandOutcome`, 200 if accepted, else 409 |
 | GET    | `/v1/matches/:id/commands/:commandId` | `score`          | `CommandOutcome`; `404 command_not_found`   |
+| GET    | `/v1/matches/:id/scoring`             | `score`          | `{ revision, scoring }` (with undo history) |
 
 Any member can use every schedule and match route. Starting a match is a scoring command.
 
@@ -345,6 +346,12 @@ up after a lost response. Only the current scorer can score; another device send
 from any device with a credential and takes the scorer seat. A refusal's `error` is one of
 `scoring_access_required`, `match_ended`, `clock_skew`, `command_expired` (older than 10 s),
 `revision_conflict`, `scorer_changed`, or a scoring rule's own code.
+
+The scoring phone queues commands while offline and replays them in order, with
+their original `issuedAt`, when the network returns. A command is accepted up to
+14 hours after `issuedAt` (else `command_expired`) and at most 5 s ahead of the
+server clock (else `clock_skew`). `GET /v1/matches/:id/scoring` returns the full
+scoring state, including undo history, so the phone can score and undo offline.
 
 ### Snapshot
 
