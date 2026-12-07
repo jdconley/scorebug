@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
 import { mediaAdapters } from '../src/worker/media-adapters.js';
 import { teamInputName } from '../src/worker/stream.js';
@@ -525,6 +525,7 @@ it('ending deletes the recordings after the container stops; a failure does not 
   fakes.stream.recordings.set(view, ['v1', 'v2']);
   await endStream(owner);
   expect(fakes.stream.deletedRecordings).toEqual(['v1', 'v2']);
+  expect(fakes.stream.containerRunningAtDelete).toEqual([false]);
   expect(fakes.container.stops).toBe(1);
 
   await startStream(owner);
@@ -562,4 +563,38 @@ it('the stream view has a poster only while live', async () => {
   });
   await endStream(owner);
   expect((await streamOf(owner)).posterUrl).toBeNull();
+});
+
+it('a failed recordings delete in the sweep is logged and the sweep still returns', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  await endStream(owner);
+  fakes.stream.failDeleteRecordings = true;
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const result = await sweep(env, mediaAdapters(env));
+  expect(result).toMatchObject({ failedTeams: 0 });
+  expect(errors.mock.calls.some(([first]) => first === 'sweep_recordings_failed')).toBe(true);
+  errors.mockRestore();
+});
+
+it('the team page plays the view input once live, with a 720 poster', async () => {
+  const owner = await liveReadyTeam(h);
+  const playback = () =>
+    runInDurableObject(team(owner.teamId), async (instance: TeamObject) =>
+      instance.stream.viewPlayback(),
+    );
+  expect(await playback()).toBeNull();
+  const started = await body(await startStream(owner));
+  await team(owner.teamId).workerApi(
+    'POST',
+    '/v1/worker/status',
+    WORKER_AUTH,
+    JSON.stringify({ streamId: started.stream.id, output: 'live', camera: 'absent', frames: 1 }),
+  );
+  const view = inputNamed(owner.teamId, 'view')!;
+  const base = `https://customer-x.cloudflarestream.example/${view}`;
+  expect(await playback()).toEqual({
+    hlsUrl: `${base}/manifest/video.m3u8`,
+    posterUrl: `${base}/thumbnails/thumbnail.jpg?height=720`,
+  });
 });

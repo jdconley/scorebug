@@ -358,7 +358,8 @@ export class TeamStream {
   /** What the team page plays: the view input's HLS manifest and a still of it. */
   viewPlayback(): { hlsUrl: string; posterUrl: string } | null {
     const playbackUrl = this.load().inputs.view?.playbackUrl;
-    return playbackUrl ? { hlsUrl: playbackUrl, posterUrl: posterUrl(playbackUrl, 630) } : null;
+    const poster = playbackUrl ? posterUrl(playbackUrl, 720) : null;
+    return playbackUrl && poster ? { hlsUrl: playbackUrl, posterUrl: poster } : null;
   }
 
   private async ensureInput(kind: InputKind): Promise<LiveInput> {

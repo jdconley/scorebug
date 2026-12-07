@@ -191,6 +191,11 @@ describe('viewing and recordings', () => {
     ]);
   });
 
+  it('has no poster URL for a malformed playback URL', () => {
+    expect(posterUrl('not a url', 360)).toBeNull();
+    expect(posterUrl('https://customer-x.cloudflarestream.com/', 360)).toBeNull();
+  });
+
   it('builds a poster URL from the playback URL', () => {
     expect(posterUrl('https://customer-x.cloudflarestream.com/abc/manifest/video.m3u8', 630)).toBe(
       'https://customer-x.cloudflarestream.com/abc/thumbnails/thumbnail.jpg?height=630',

@@ -86,11 +86,15 @@ type InputResource = {
   recording?: { mode?: string };
 };
 
-/** A still of the live video: `<origin>/<inputUid>/thumbnails/thumbnail.jpg?height=<h>`. */
-export function posterUrl(playbackUrl: string, height: number): string {
-  const url = new URL(playbackUrl);
-  const uid = url.pathname.split('/')[1] ?? '';
-  return `${url.origin}/${uid}/thumbnails/thumbnail.jpg?height=${height}`;
+/** A still of the live video: `<origin>/<inputUid>/thumbnails/thumbnail.jpg?height=<h>`. Null for a URL that is not one. */
+export function posterUrl(playbackUrl: string, height: number): string | null {
+  try {
+    const url = new URL(playbackUrl);
+    const uid = url.pathname.split('/')[1];
+    return uid ? `${url.origin}/${uid}/thumbnails/thumbnail.jpg?height=${height}` : null;
+  } catch {
+    return null;
+  }
 }
 
 function rtmpsUrl(endpoint: RtmpsEndpoint | undefined): string {
