@@ -6,7 +6,7 @@ import { sweep } from '../src/worker/sweep.js';
 import { mediaAdapters } from '../src/worker/media-adapters.js';
 import { inputName } from '../src/worker/stream.js';
 import { resetFakes, type Fakes } from './fake-media.js';
-import { harness, invite, ownerWithTeam, type Harness } from './helpers.js';
+import { harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 type Json = Record<string, any>;
 type Credential = { gameId: string; deviceId: string; role: string; token: string };
@@ -202,7 +202,7 @@ it('flags a channel without live streaming at setup, and a re-check fixes it', a
 it('owners pick one of their own connections as the team channel; members see it', async () => {
   const owner = await liveReadyTeam();
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'parent@example.com', code);
   const view = await body(
     await h.call(`/v1/teams/${owner.teamId}`, { headers: h.auth(member.token) }),
   );
@@ -552,7 +552,7 @@ it('deleting the account ends its live match, deletes its only team and revokes 
 it("a team that stays stops streaming to the deleted owner's channel and needs a new one", async () => {
   const owner = await liveReadyTeam();
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('parent@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'parent@example.com', code);
   const { capture } = await filming(owner);
   expect((await body(await start(owner))).accepted).toBe(true);
 

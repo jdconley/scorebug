@@ -7,7 +7,6 @@ export type OAuthState =
   | {
       /** base64url(SHA-256(verifier)): the app (or the admin browser) proves it later. */
       challenge: string;
-      invite: string | null;
       purpose: 'app' | 'admin';
       exp: number;
     }
@@ -45,9 +44,7 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   } catch {
     return null;
   }
-  const s = value as Partial<
-    OAuthState & { challenge: string; invite: string | null; person: string }
-  >;
+  const s = value as Partial<OAuthState & { challenge: string; person: string }>;
   if (s.purpose === 'youtube')
     return typeof s.person === 'string' &&
       /^[A-Za-z0-9_-]{1,128}$/.test(s.person) &&
@@ -58,13 +55,33 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   if (
     typeof s.challenge !== 'string' ||
     !CHALLENGE_PATTERN.test(s.challenge) ||
-    (s.invite !== null && typeof s.invite !== 'string') ||
     (s.purpose !== 'app' && s.purpose !== 'admin') ||
     typeof s.exp !== 'number' ||
     s.exp <= now
   )
     return null;
-  return { challenge: s.challenge, invite: s.invite ?? null, purpose: s.purpose, exp: s.exp };
+  return { challenge: s.challenge, purpose: s.purpose, exp: s.exp };
+}
+
+export const DEVICE_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const challengeMac = (secret: string, payload: string) =>
+  createHmac('sha256', secret)
+    .update(canonical(['device-challenge', payload]))
+    .digest('base64url');
+
+/** A one-time App Attest challenge: random, expiring, and signed so the server keeps no state.
+ * The attested key ID is what makes it single use (attest_keys). */
+export function signChallenge(secret: string, now: number): string {
+  const payload = `${randomBytes(24).toString('base64url')}.${now + DEVICE_CHALLENGE_TTL_MS}`;
+  return `${payload}.${challengeMac(secret, payload)}`;
+}
+
+export function verifyChallenge(secret: string, challenge: string, now: number): boolean {
+  const [random, exp, signature, extra] = challenge.split('.');
+  if (!random || !exp || !signature || extra !== undefined || !/^\d{1,15}$/.test(exp)) return false;
+  const expected = Buffer.from(challengeMac(secret, `${random}.${exp}`));
+  const given = Buffer.from(signature);
+  return expected.length === given.length && timingSafeEqual(expected, given) && Number(exp) > now;
 }
 
 /** Keyed hash for short codes (team invites, match join codes), so a copied D1 can't reveal

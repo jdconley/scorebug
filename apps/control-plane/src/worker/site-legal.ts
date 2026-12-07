@@ -21,8 +21,11 @@ export const privacyBody = (contact: string) => html`
   <h2>What we collect</h2>
   <ul>
     <li>
-      <strong>Your Google account basics.</strong> When you sign in with Google, we receive and keep
-      your name, email address, profile picture link, and Google account ID.
+      <strong>Your account.</strong> Scorebug makes an account on your iPhone without asking you
+      anything; your iPhone proves to us it's running the real app (Apple's App Attest), and we keep
+      only a random key ID for that. If you sign in with Apple or Google, we receive and keep your
+      name, email address, profile picture link, and Apple or Google account ID. With Apple, the
+      email can be a private relay address. The name you type into Scorebug is kept too.
     </li>
     <li>
       <strong>Team and match data.</strong> Team names, colors and members, invites you send,
@@ -70,9 +73,9 @@ export const privacyBody = (contact: string) => html`
   <h2>Sharing</h2>
   <p>
     We don't sell your data or share it for advertising. It goes only to the services that run
-    Scorebug: Cloudflare (hosting and video) and Google (sign-in and YouTube). Members of a team see
-    each other's names, email addresses and pictures, and the team's matches. We'd disclose data if
-    the law required it.
+    Scorebug: Cloudflare (hosting and video), Apple (sign-in) and Google (sign-in and YouTube).
+    Members of a team see each other's names, email addresses and pictures, and the team's matches.
+    We'd disclose data if the law required it.
   </p>
 
   <h2>Removing access and deleting your data</h2>
@@ -80,15 +83,16 @@ export const privacyBody = (contact: string) => html`
     <li>
       Remove Scorebug's access to your Google account and YouTube channel at any time at
       <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>. Scorebug then can't
-      reach your channel.
+      reach your channel. Stop using Sign in with Apple for Scorebug in your iPhone's Settings,
+      under your name, then Sign in with Apple.
     </li>
     <li>
       Delete your Scorebug account in the app: Settings, then <strong>Delete account</strong>. It
       happens right away. We delete your account, sign you out on every device, revoke and delete
-      your YouTube connections, and stop any match streaming to your channel. Teams only you are on
-      are deleted with their matches; on teams with other people you're removed, and if you were the
-      only owner, the longest-standing member becomes owner. Recordings on your iPhone stay there
-      until you delete them.
+      your YouTube connections and Sign in with Apple's access, and stop any match streaming to your
+      channel. Teams only you are on are deleted with their matches; on teams with other people
+      you're removed, and if you were the only owner, the longest-standing member becomes owner.
+      Recordings on your iPhone stay there until you delete them.
     </li>
     <li>
       Can't use the app? Email <a href="mailto:${contact}">${contact}</a> from the address you sign
@@ -132,8 +136,9 @@ export const termsBody = (contact: string) => html`
 
   <h2>Your account</h2>
   <p>
-    You sign in with Google and must be at least 18. You're responsible for what happens under your
-    account and on teams you own, including who you invite.
+    Scorebug makes your account on your iPhone; you can link Apple or Google to it. You must be at
+    least 18. You're responsible for what happens under your account and on teams you own, including
+    who you invite.
   </p>
 
   <h2>Your right to stream</h2>

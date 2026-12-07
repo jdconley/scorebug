@@ -72,10 +72,18 @@ const refused = (c: Context, message: string) =>
     ),
   );
 
-async function adminPerson(c: Context<AppEnv>): Promise<Person | null> {
+/** The admin email a person signed in to Google with, if any. Not `person.email`: that is the
+ * first email any sign-in brought, which may be an Apple one. */
+async function adminEmail(c: Context<AppEnv>, person: Person): Promise<string | null> {
+  const emails = await c.var.directory.identityEmails(person.id, 'google');
+  return emails.find((email) => isAdmin(c.env, email)) ?? null;
+}
+
+async function adminPerson(c: Context<AppEnv>): Promise<{ person: Person; email: string } | null> {
   const token = getCookie(c, ADMIN_COOKIE) ?? '';
   const person = await c.var.directory.adminSessionPerson(token, ADMIN_MAX_AGE_S * 1000);
-  return person && isAdmin(c.env, person.email) ? person : null;
+  const email = person ? await adminEmail(c, person) : null;
+  return person && email ? { person, email } : null;
 }
 
 /**
@@ -88,7 +96,7 @@ export const adminCallback: AdminCallback = async (c, state, outcome) => {
   deleteCookie(c, VERIFIER_COOKIE, { path: CALLBACK_PATH, secure: true });
   if (!verifier || sha256Base64url(verifier) !== state.challenge)
     return refused(c, 'Start again from the admin page in this browser.');
-  if (outcome.status !== 'ok' || !isAdmin(c.env, outcome.person.email))
+  if (outcome.status !== 'ok' || !(await adminEmail(c, outcome.person)))
     return refused(c, 'This Google account is not a Scorebug admin.');
   const token = await c.var.directory.createSession(outcome.person.id, ADMIN_DEVICE_NAME);
   setCookie(c, ADMIN_COOKIE, token, {
@@ -114,8 +122,8 @@ export function adminRoutes() {
   const app = new Hono<AppEnv>();
 
   app.get('/', async (c) => {
-    const person = await adminPerson(c);
-    if (!person) {
+    const admin = await adminPerson(c);
+    if (!admin) {
       const verifier = randomToken();
       setCookie(c, VERIFIER_COOKIE, verifier, {
         secure: true,
@@ -136,7 +144,7 @@ export function adminRoutes() {
       page(
         'Scorebug admin',
         html`<h1>Scorebug admin</h1>
-          <p class="lede">Signed in as ${person.email}</p>
+          <p class="lede">Signed in as ${admin.email}</p>
           <section>
             <h2>Teams (${teams.length})</h2>
             ${

@@ -79,9 +79,10 @@ import ScorebugCore
     /// Owners JD has let create teams. Returns the new team's ID.
     func createTeam(name: String, app: AppModel) async -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !trimmed.isEmpty, let account = app.account else { return nil }
+        guard !busy, !trimmed.isEmpty else { return nil }
         busy = true; error = nil
         defer { busy = false }
+        guard await app.ensureAccount(), let account = app.account else { error = app.error; return nil }
         do {
             let created = try await clientFactory(app.server).createTeam(name: String(trimmed.prefix(80)), token: account.token)
             await app.refreshMe()

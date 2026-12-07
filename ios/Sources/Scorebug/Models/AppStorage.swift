@@ -164,6 +164,11 @@ final class AppPreferences {
         get { read("scorebug.camera") ?? CameraSettings() }
         set { write(newValue, "scorebug.camera") }
     }
+    /// The account had a team at the last `/v1/me`, so a relaunch opens Home, not Welcome.
+    var hasTeams: Bool {
+        get { defaults.bool(forKey: "scorebug.hasTeams") }
+        set { defaults.set(newValue, forKey: "scorebug.hasTeams") }
+    }
     /// The live screen has shown how it works once.
     var sawLiveTutorial: Bool {
         get { defaults.bool(forKey: "scorebug.sawLiveTutorial") }

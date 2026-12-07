@@ -76,6 +76,11 @@ targets:
         # Universal links: scorebug.live/invite/* and /join/* (apple-app-site-association).
         com.apple.developer.associated-domains:
           - applinks:scorebug.live
+        # Sign in with Apple. App Attest (device accounts) needs no entitlement: TestFlight and
+        # App Store builds use Apple's production servers, development builds the development
+        # ones, and the Worker accepts both.
+        com.apple.developer.applesignin:
+          - Default
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: live.scorebug.app

@@ -1,7 +1,8 @@
 # @scorebug/control-plane
 
 The Scorebug API: a Cloudflare Worker behind `https://scorebug.live` (`src/worker/`,
-`wrangler.jsonc`). It handles Google sign-in, teams, team invites, YouTube channels,
+`wrangler.jsonc`). It handles accounts (device accounts checked with App Attest, Sign in with
+Apple and Google sign-in, linked to one person), teams, team invites, YouTube channels,
 the public pages and the `/admin` page. Storage is D1 (`migrations/`). Each team has a
 `TeamObject` Durable Object that holds its matches and runs the match container, built
 from `apps/home-daemon/Dockerfile`, which pulls the match from Cloudflare Stream and
@@ -48,25 +49,31 @@ Durable Object storage with the migrations applied. Google, YouTube and Stream a
 
 Vars, in `wrangler.jsonc`:
 
-| Var                 | Purpose                                                                  |
-| ------------------- | ------------------------------------------------------------------------ |
-| `PUBLIC_URL`        | `https://scorebug.live`: OAuth callback, invite and join links           |
-| `APP_AUTH_REDIRECT` | `scorebug://auth`: where sign-in and channel connections return          |
-| `APP_STORE_URL`     | The app's App Store page; empty shows "Coming soon" on the site          |
-| `GOOGLE_CLIENT_ID`  | Google OAuth client                                                      |
-| `CF_ACCOUNT_ID`     | Cloudflare account that owns the Stream live inputs                      |
-| `LIVE_MATCH_CAP`    | Service-wide live cap: concurrent live matches across every team (5)     |
-| `SCORE_DELAY_MS`    | How long the match container holds score changes (Stream's intake delay) |
-| `VIDEO_PROFILE`     | The match container's video profile, `1080p30` or `720p30`               |
+| Var                 | Purpose                                                                   |
+| ------------------- | ------------------------------------------------------------------------- |
+| `PUBLIC_URL`        | `https://scorebug.live`: OAuth callback, invite and join links            |
+| `APP_AUTH_REDIRECT` | `scorebug://auth`: where sign-in and channel connections return           |
+| `APP_STORE_URL`     | The app's App Store page; empty shows "Coming soon" on the site           |
+| `GOOGLE_CLIENT_ID`  | Google OAuth client                                                       |
+| `APPLE_APP_ID`      | `<team ID>.<bundle ID>`: App Attest's app and Sign in with Apple's client |
+| `CF_ACCOUNT_ID`     | Cloudflare account that owns the Stream live inputs                       |
+| `LIVE_MATCH_CAP`    | Service-wide live cap: concurrent live matches across every team (5)      |
+| `SCORE_DELAY_MS`    | How long the match container holds score changes (Stream's intake delay)  |
+| `VIDEO_PROFILE`     | The match container's video profile, `1080p30` or `720p30`                |
 
 Secrets, set with `wrangler secret put` and never committed:
 
-| Secret                 | Purpose                                                                                                                                |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret                                                                                                             |
-| `SERVER_SECRET`        | At least 32 characters. Signs OAuth state, keys code hashes and match credentials, and derives the key that seals YouTube tokens in D1 |
-| `ADMIN_EMAILS`         | Comma-separated emails that may open `/admin`                                                                                          |
-| `STREAM_API_TOKEN`     | Cloudflare API token with Stream:Edit on `CF_ACCOUNT_ID`                                                                               |
+| Secret                 | Purpose                                                                                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret                                                                                                               |
+| `SERVER_SECRET`        | At least 32 characters. Signs OAuth state, keys code hashes and match credentials, and derives the key that seals YouTube tokens in D1   |
+| `ADMIN_EMAILS`         | Comma-separated emails that may open `/admin`                                                                                            |
+| `STREAM_API_TOKEN`     | Cloudflare API token with Stream:Edit on `CF_ACCOUNT_ID`                                                                                 |
+| `APPLE_SIGN_IN_KEY_ID` | Key ID of a Sign in with Apple key (developer portal → Keys) for `APPLE_APP_ID`                                                          |
+| `APPLE_SIGN_IN_KEY`    | That key's `.p8` (PEM). Signs the client secret that trades the app's code for a refresh token and revokes it when an account is deleted |
+
+Without the two Apple key secrets, Sign in with Apple still works; account deletion then logs
+`apple_sign_in_key_missing` instead of revoking Scorebug's access at Apple, which App Review expects.
 
 Rotating `SERVER_SECRET` makes stored YouTube connections unreadable; they then
 show as needing a reconnect.

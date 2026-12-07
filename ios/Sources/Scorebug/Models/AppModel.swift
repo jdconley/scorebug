@@ -5,20 +5,17 @@ import ScorebugCore
 import UIKit
 #endif
 
-/// Opens the Google sign-in page and returns the `scorebug://auth` callback URL.
-/// `ASWebAuthenticationSession` in the app; a fake in tests.
-@MainActor protocol SignInBrowser {
-    /// Throws `SignInBrowserError.cancelled` when the person closes the sheet.
-    func open(_ url: URL, callbackScheme: String) async throws -> URL
-}
-
-enum SignInBrowserError: Error { case cancelled, unavailable }
-
-/// App-wide state: the signed-in person and their teams, which screen is showing,
-/// and the `scorebug.live/invite/…` and `/join/…` links.
+/// App-wide state: the account and its teams, which screen is showing, and the
+/// `scorebug.live/invite/…` and `/join/…` links.
+///
+/// Every phone has an account: a device account, made without any sign-in the first time it's
+/// needed. Signing in with Apple or Google links that sign-in to it (or, if the sign-in already
+/// has an account, moves this phone's teams there), so the same person can sign in on another
+/// phone or after a reinstall.
 @MainActor final class AppModel: ObservableObject {
     enum Route: Equatable {
-        case signIn
+        /// No team yet: create one, join one, or sign in to an account that has them.
+        case welcome
         case home
         case filming(MatchSession)
         case scoring(MatchSession)
@@ -40,8 +37,10 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
 
     @Published private(set) var account: Account?
     @Published private(set) var me: Me?
-    @Published private(set) var route: Route = .signIn
+    @Published private(set) var route: Route = .welcome
     @Published var pendingLink: PendingLink?
+    /// A first team just made on Welcome: Home opens its page once.
+    var teamToOpen: String?
     @Published private(set) var busy = false
     @Published var error: String?
     /// The server everything goes to: scorebug.live, or the Debug override.
@@ -52,18 +51,25 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
     private let store: SecureStore
     private let clientFactory: ClientFactory
     private let browser: SignInBrowser
+    private let attester: DeviceAttester
+    private let apple: AppleSignInSheet
     private let deviceName: () -> String
     private let newID: () -> String
+    /// The device account being made, so callers racing to need one share it.
+    private var minting: Task<Bool, Never>?
 
     init(store: SecureStore, preferences: AppPreferences, server: ScoringEndpoint,
          clientFactory: @escaping ClientFactory = { MatchHTTPClient(endpoint: $0) },
-         browser: SignInBrowser, deviceName: @escaping () -> String,
+         browser: SignInBrowser, attester: DeviceAttester, apple: AppleSignInSheet,
+         deviceName: @escaping () -> String,
          newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.store = store
         self.preferences = preferences
         self.server = server
         self.clientFactory = clientFactory
         self.browser = browser
+        self.attester = attester
+        self.apple = apple
         self.deviceName = deviceName
         self.newID = newID
         if let saved = try? store.value(String.self, for: StoreKey.deviceId) { deviceId = saved }
@@ -72,8 +78,20 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         if let session = try? store.value(MatchSession.self, for: StoreKey.session) {
             route = session.kind == .filming ? .filming(session) : .scoring(session)
         } else {
-            route = account == nil ? .signIn : .home
+            route = restingRoute
         }
+    }
+
+    /// Where the app rests outside a match: home once the account has a team. Until `/v1/me`
+    /// answers, the last answer (kept in preferences) decides, so a relaunch doesn't flash.
+    private var restingRoute: Route {
+        guard account != nil else { return .welcome }
+        let hasTeams = me.map { !$0.teams.isEmpty } ?? preferences.hasTeams
+        return hasTeams ? .home : .welcome
+    }
+
+    private func settleRoute() {
+        if activeSession == nil { route = restingRoute }
     }
 
     var client: MatchHTTPClient { clientFactory(server) }
@@ -93,18 +111,73 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         }
     }
 
-    // MARK: Sign in
+    // MARK: Account
+
+    /// Signing out is only for an account someone can sign back in to; a device account
+    /// signed out would lose its teams for good.
+    var canSignOut: Bool { me.map { !$0.isDeviceOnly } ?? false }
+
+    /// Makes this phone's device account if it has none: an App Attest key, attested against a
+    /// fresh server challenge. False, with `error` set, when that didn't work (offline, or a
+    /// phone without App Attest); signing in with Apple or Google still works.
+    @discardableResult func ensureAccount() async -> Bool {
+        if account != nil { return true }
+        if let minting { return await minting.value }
+        let task = Task { await mintDeviceAccount() }
+        minting = task
+        defer { minting = nil }
+        return await task.value
+    }
+
+    private func mintDeviceAccount() async -> Bool {
+        let client = client
+        do {
+            let challenge = try await client.deviceChallenge()
+            let key = try await attester.attest(challenge: challenge)
+            let signedIn = try await client.createDeviceAccount(challenge: challenge, keyId: key.keyId,
+                                                                attestation: key.attestation, deviceName: deviceName())
+            guard account == nil else { return true }
+            try keep(signedIn)
+            me = Me(person: signedIn.person, identities: [], teams: [])
+            preferences.hasTeams = false
+            settleRoute()
+            return true
+        } catch {
+            self.error = "Scorebug couldn't set up this phone. Check your connection and try again, or sign in."
+            return false
+        }
+    }
+
+    /// The Sign in with Apple sheet, then the server. Links Apple to this phone's account.
+    func signInWithApple() async {
+        guard !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        let nonce = AppleNonce.make()
+        let credential: AppleCredential
+        do {
+            credential = try await apple.signIn(nonce: nonce.hashed)
+        } catch SignInBrowserError.cancelled {
+            return
+        } catch {
+            self.error = "Sign in with Apple didn't finish. Try again."
+            return
+        }
+        await finishSignIn(provider: .apple) { client, token in
+            try await client.signInWithApple(credential, nonce: nonce.raw, deviceName: self.deviceName(), token: token)
+        }
+    }
 
     /// Google sign-in in a browser sheet, then the one-time ticket for a session token.
-    /// `invite` is a team invite code: signing in with it joins that team.
-    func signIn(invite: String? = nil) async {
+    /// Links Google to this phone's account.
+    func signInWithGoogle() async {
         guard !busy else { return }
         busy = true; error = nil
         defer { busy = false }
         let pkce = PKCE.make()
         let callback: URL
         do {
-            callback = try await browser.open(client.signInURL(challenge: pkce.challenge, invite: invite),
+            callback = try await browser.open(client.signInURL(challenge: pkce.challenge),
                                               callbackScheme: ScorebugService.callbackScheme)
         } catch SignInBrowserError.cancelled {
             return
@@ -114,17 +187,8 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         }
         switch SignInCallback(url: callback) {
         case .ok(let ticket)?:
-            do {
-                let signedIn = try await client.createSession(ticket: ticket, verifier: pkce.verifier, deviceName: deviceName())
-                let value = Account(token: signedIn.token, person: signedIn.person)
-                try store.setValue(value, for: StoreKey.account)
-                account = value
-                if activeSession == nil { route = .home }
-                await refreshMe()
-            } catch MatchClientError.unauthorized {
-                error = "Sign-in took too long. Try again."
-            } catch {
-                self.error = FriendlyError.message(error)
+            await finishSignIn(provider: .google) { client, token in
+                try await client.createSession(ticket: ticket, verifier: pkce.verifier, deviceName: self.deviceName(), token: token)
             }
         case .cancelled?:
             return
@@ -133,14 +197,51 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         }
     }
 
-    /// Revokes the session token (best effort) and forgets it. Recordings stay.
-    func signOut() async {
-        guard activeSession == nil, let account else { return }
-        try? await client.deleteSession(token: account.token)
-        forgetAccount()
+    /// Sends the current token with the sign-in, so the server links it to this phone's
+    /// account, then keeps the session it answers with.
+    private func finishSignIn(provider: IdentityProvider,
+                              _ exchange: (MatchHTTPClient, String?) async throws -> SignedIn) async {
+        let name = provider == .apple ? "Apple ID" : "Google account"
+        do {
+            let signedIn = try await exchange(client, account?.token)
+            try keep(signedIn)
+            me = nil
+            await refreshMe()
+        } catch MatchClientError.unauthorized {
+            error = provider == .apple ? "Sign in with Apple didn't finish. Try again." : "Sign-in took too long. Try again."
+        } catch MatchClientError.http(409, "identity_in_use") {
+            error = "That \(name) is already used by another Scorebug account. Sign out, then sign in with \(provider == .apple ? "Apple" : "Google") to use it."
+        } catch MatchClientError.http(409, "provider_linked") {
+            error = "Your account already uses a different \(name)."
+        } catch {
+            self.error = FriendlyError.message(error)
+        }
     }
 
-    /// Deletes the account on the server, then forgets it here like sign-out. Recordings stay.
+    /// Sets the name teammates see. False (with `error`) when it's empty or didn't save.
+    @discardableResult func rename(_ name: String) async -> Bool {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        guard !trimmed.isEmpty, let account else { return false }
+        do {
+            let person = try await client.renameMe(trimmed, token: account.token)
+            update(person)
+            return true
+        } catch {
+            self.error = FriendlyError.message(error)
+            return false
+        }
+    }
+
+    /// Revokes the session token (best effort) and starts over with a fresh device account.
+    /// Recordings stay.
+    func signOut() async {
+        guard activeSession == nil, canSignOut, let account else { return }
+        try? await client.deleteSession(token: account.token)
+        forgetAccount()
+        await ensureAccount()
+    }
+
+    /// Deletes the account on the server, then starts over like sign-out. Recordings stay.
     /// False (with `error` set) when the server didn't confirm; the account is kept.
     func deleteAccount() async -> Bool {
         guard activeSession == nil, let account, !busy else { return false }
@@ -155,27 +256,44 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
             return false
         }
         forgetAccount()
+        busy = false
+        await ensureAccount()
         return true
+    }
+
+    private func keep(_ signedIn: SignedIn) throws {
+        let value = Account(token: signedIn.token, person: signedIn.person)
+        try store.setValue(value, for: StoreKey.account)
+        account = value
+    }
+
+    private func update(_ person: Person) {
+        guard var value = account, value.person != person else { me?.person = person; return }
+        value.person = person
+        account = value
+        me?.person = person
+        try? store.setValue(value, for: StoreKey.account)
     }
 
     private func forgetAccount() {
         try? store.setValue(Account?.none, for: StoreKey.account)
         account = nil; me = nil
-        if activeSession == nil { route = .signIn }
+        preferences.hasTeams = false
+        settleRoute()
     }
 
-    /// The person and their teams. A revoked token signs out.
+    /// The person and their teams. A revoked token starts over with a fresh device account.
     func refreshMe() async {
         guard let account else { return }
         do {
             let value = try await client.me(token: account.token)
             me = value
-            if value.person != account.person {
-                self.account?.person = value.person
-                try? store.setValue(self.account, for: StoreKey.account)
-            }
+            preferences.hasTeams = !value.teams.isEmpty
+            update(value.person)
+            settleRoute()
         } catch MatchClientError.unauthorized {
             forgetAccount()
+            await ensureAccount()
             error = "You've been signed out. Sign in again."
         } catch {
             self.error = FriendlyError.message(error)
@@ -213,8 +331,7 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         } catch MatchClientError.http(_, let code?) where code == "youtube_unavailable" || code == "youtube_quota" {
             error = "YouTube isn't answering right now. Try again in a few minutes."
         } catch MatchClientError.unauthorized {
-            forgetAccount()
-            error = "You've been signed out. Sign in again."
+            await refreshMe()
         } catch {
             self.error = FriendlyError.message(error)
         }
@@ -256,33 +373,35 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         return true
     }
 
-    func confirmPendingLink() async {
+    /// `name` is the name teammates will see, asked for when the account has none.
+    func confirmPendingLink(name: String? = nil) async {
         guard let link = pendingLink else { return }
         pendingLink = nil
         switch link {
-        case .teamInvite(let code): await acceptTeamInvite(code: code)
+        case .teamInvite(let code): await acceptTeamInvite(code: code, name: name)
         case .matchJoin(let code): await join(code: code)
         }
     }
 
-    /// Signed in: join the team now. Signed out: sign in with the invite, which lets them in.
-    /// True once the person is signed in and on the team.
-    @discardableResult func acceptTeamInvite(code: String) async -> Bool {
-        guard let account else {
-            await signIn(invite: code)
-            return self.account != nil && error == nil
-        }
+    /// Whether to ask "Your name" before joining a team: teammates would see "Unnamed".
+    var needsName: Bool { account?.person.name?.isEmpty != false }
+
+    /// Joins the team with this phone's account, making a device account first if needed.
+    /// `name` sets the name teammates see. True once the person is on the team.
+    @discardableResult func acceptTeamInvite(code: String, name: String? = nil) async -> Bool {
         guard !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
+        guard await ensureAccount(), let account else { return false }
+        if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, needsName { await rename(name) }
         do {
             _ = try await client.acceptTeamInvite(code: code, token: account.token)
         } catch MatchClientError.forbidden {
-            error = "That invite is for a different Google account. Sign in with the email it was sent to."
+            error = "That invite was sent to a different email. Sign in with that account, then open the invite again."
             return false
         } catch MatchClientError.unauthorized {
-            forgetAccount()
-            error = "You've been signed out. Open the invite link again to sign in."
+            await refreshMe()
+            error = "You've been signed out. Open the invite again."
             return false
         } catch MatchClientError.http(404, _) {
             error = "That team invite didn't work. Ask the team owner for a new link."
@@ -293,7 +412,6 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
         }
         busy = false
         await refreshMe()
-        if activeSession == nil { route = .home }
         return true
     }
 
@@ -301,10 +419,10 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
 
     /// A typed or pasted code or link: six characters score one match (no account needed);
     /// eight characters are a team invite.
-    @discardableResult func join(text: String) async -> Bool {
-        if case .teamInvite(let code)? = ScorebugLink(string: text, hosts: linkHosts) { return await acceptTeamInvite(code: code) }
+    @discardableResult func join(text: String, name: String? = nil) async -> Bool {
+        if case .teamInvite(let code)? = ScorebugLink(string: text, hosts: linkHosts) { return await acceptTeamInvite(code: code, name: name) }
         if let code = ScorebugLink.matchCode(from: text, hosts: linkHosts) { return await join(code: code) }
-        if let code = TeamInviteCode.normalize(text) { return await acceptTeamInvite(code: code) }
+        if let code = TeamInviteCode.normalize(text) { return await acceptTeamInvite(code: code, name: name) }
         error = "Enter the code, like K7P-4QX for a match or ABCD-EFGH for a team, or paste the invite link."
         return false
     }
@@ -368,6 +486,6 @@ enum SignInBrowserError: Error { case cancelled, unavailable }
             preferences.lastMatch = MatchRecap(snapshot: lastSnapshot, date: Date())
         }
         try? store.setValue(MatchSession?.none, for: StoreKey.session)
-        route = account == nil ? .signIn : .home
+        route = restingRoute
     }
 }

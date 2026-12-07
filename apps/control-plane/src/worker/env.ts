@@ -19,6 +19,13 @@ export interface Env {
   APP_STORE_URL: string;
   /** Comma-separated emails that may open /admin. A secret, so no address is committed. */
   ADMIN_EMAILS: string;
+  /** `<team ID>.<bundle ID>` of the iPhone app: App Attest's app ID and, after the dot, the
+   * audience of Sign in with Apple identity tokens. */
+  APPLE_APP_ID: string;
+  /** Optional secrets: a Sign in with Apple key (.p8 PEM) and its ID. With them, linking Apple
+   * keeps a refresh token and account deletion revokes it; without them both are skipped. */
+  APPLE_SIGN_IN_KEY_ID?: string;
+  APPLE_SIGN_IN_KEY?: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   /** At least 32 characters: HMAC key for OAuth state, route codes and match credentials,

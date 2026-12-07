@@ -72,7 +72,8 @@ struct ScorebugApp: App {
         #endif
         streaming.server = server.url.absoluteString
         _app = StateObject(wrappedValue: AppModel(store: KeychainStore(), preferences: preferences, server: server,
-                                                  browser: WebAuthenticationBrowser(), deviceName: { UIDevice.current.name }))
+                                                  browser: WebAuthenticationBrowser(), attester: AppAttester(),
+                                                  apple: AppleSignInController(), deviceName: { UIDevice.current.name }))
         #if DEBUG
         if let configuration = try? RecoveryLoopbackConfiguration(environment: ProcessInfo.processInfo.environment),
            let bridge = try? RecoveryLoopbackBridge(configuration: configuration) {

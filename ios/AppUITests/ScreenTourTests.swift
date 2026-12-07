@@ -48,9 +48,16 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
-    /// Taps Google sign-in and the system's "wants to use … to sign in" prompt.
-    private func signIn(_ app: XCUIApplication, button: String = "signIn.google") {
-        app.buttons[button].tap()
+    /// Taps a button that opens Google and the system's "wants to use … to sign in" prompt.
+    /// Without one, signs in with Google from Welcome.
+    private func signIn(_ app: XCUIApplication, button: String? = nil) {
+        if let button {
+            app.buttons[button].tap()
+        } else {
+            app.buttons["welcome.signIn"].tap()
+            XCTAssertTrue(app.buttons["signIn.google"].waitForExistence(timeout: 5))
+            app.buttons["signIn.google"].tap()
+        }
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let proceed = springboard.buttons["Continue"]
         if proceed.waitForExistence(timeout: 10) { proceed.tap() }
@@ -60,12 +67,15 @@ final class ScreenTourTests: XCTestCase {
         // JD: a new account, no team yet.
         try identity("jd@example.com", name: "JD Conley")
         let app = launch(reset: true)
-        XCTAssertTrue(app.buttons["signIn.google"].waitForExistence(timeout: 15))
-        shot(app, "01-sign-in")
-        signIn(app)
-        XCTAssertTrue(app.buttons["home.createTeam"].waitForExistence(timeout: 20))
-        shot(app, "03-home-no-team")
-        app.buttons["home.createTeam"].tap()
+        XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 15))
+        shot(app, "01-welcome")
+        app.buttons["welcome.signIn"].tap()
+        XCTAssertTrue(app.buttons["signIn.google"].waitForExistence(timeout: 5))
+        shot(app, "02-sign-in")
+        signIn(app, button: "signIn.google")
+        XCTAssertTrue(app.buttons["welcome.account"].waitForExistence(timeout: 20))
+        shot(app, "03-welcome-signed-in")
+        app.buttons["welcome.createTeam"].tap()
         let name = app.textFields["createTeam.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Cascade 14 Black")
@@ -152,7 +162,7 @@ final class ScreenTourTests: XCTestCase {
     func testSettingsAndNewMatch() throws {
         try identity("jd@example.com", name: "JD Conley")
         let app = launch(reset: true)
-        XCTAssertTrue(app.buttons["signIn.google"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 15))
         signIn(app)
         XCTAssertTrue(app.buttons["home.settings"].waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 2)
@@ -257,6 +267,6 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["home.settings"].tap()
         app.buttons["settings.signOut"].tap()
         app.sheets.buttons["Sign out"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["signIn.google"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 10))
     }
 }

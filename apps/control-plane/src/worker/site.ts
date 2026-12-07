@@ -290,8 +290,8 @@ const home = (c: Context<AppEnv>) =>
       </div>
       <h2>Get Scorebug</h2>
       <p>
-        Scorebug is free. You need an iPhone, a Google account, and a YouTube channel that can live
-        stream. An Apple Watch is optional.
+        Scorebug is free and needs no sign-up. You need an iPhone, and to go live, a YouTube channel
+        that can live stream. An Apple Watch is optional.
       </p>
       <div class="actions">${appStoreButton(c)}</div>
       <p class="muted">
@@ -360,9 +360,12 @@ const support = (c: Context<AppEnv>) =>
       <h2>What do I need?</h2>
       <ul>
         <li>An iPhone to film, on a tripod courtside.</li>
-        <li>A Google account to sign in.</li>
         <li>
-          A YouTube channel with live streaming turned on. Turn it on at
+          No account to start: Scorebug sets one up on your iPhone. Sign in with Apple or Google to
+          keep your teams if you lose or replace your phone.
+        </li>
+        <li>
+          To go live, a YouTube channel with live streaming turned on. Turn it on at
           <a href="${YOUTUBE_FEATURES}">youtube.com/features</a> well before your first match: the
           first time, YouTube can take up to 24 hours to enable it.
         </li>
