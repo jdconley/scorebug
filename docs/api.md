@@ -578,6 +578,21 @@ Deleting the account revokes every agent grant.
 - `update_match` and `remove_match` work only on upcoming matches. A match on another team reads
   as not found.
 
+## Watch frames
+
+The phone relays the team camera's preview to the Apple Watch over WatchConnectivity. This is the
+phone-to-Watch link, not an HTTP route. Part of `WatchRemote` in ScorebugCore.
+
+- The Watch sends the intent `WatchRemote.Intent.watchCamera` (`{"type": "watchCamera"}`) at least
+  every 5 s while it shows a frame.
+- The phone answers with messages `["frame": Data, "frameAt": Double]` at about 1 fps, for 10 s
+  after the latest request, then stops. `frame` is a JPEG of at most 60 000 bytes (about 480×270);
+  `frameAt` is when it was captured, in seconds since 1970.
+- Decode them with `WatchRemote.decodeFrame(_:)`, which gives `(jpeg, capturedAt)`, or nil for a
+  malformed or oversized frame. The phone builds them with `WatchRemote.frameMessage(jpeg:capturedAt:)`.
+- Frames only go out while the Watch is reachable and the phone has a team open. A match joined with a
+  code has no camera access, so it sends none.
+
 ## Worker endpoints
 
 The team stream container uses these. They are not public: the container reaches them only at

@@ -13,6 +13,8 @@ import WatchKit
     @Published private(set) var connection: Connection = .starting
     /// A tap is on its way to the phone.
     @Published private(set) var sending = false
+    /// The newest camera frame the phone relayed. Ask for them with `watchCamera()`.
+    @Published private(set) var frame: (jpeg: Data, capturedAt: Date)?
     private var newest: Double = 0
     private var lastUpdate = Date.distantPast
     /// Showing a fixed match for App Store screenshots: no phone, nothing to refresh.
@@ -28,6 +30,15 @@ import WatchKit
                 if session.isReachable, !sending, Date().timeIntervalSince(lastUpdate) > 4 { send(.hello, haptic: nil) }
             }
             try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// While a view shows the camera: asks the phone for frames now and every 5 s. The phone sends about
+    /// 1 frame a second for 10 s after each request, so call this from a `.task` and let it be cancelled.
+    func watchCamera() async {
+        while !Task.isCancelled, !demo {
+            if WCSession.default.activationState == .activated, WCSession.default.isReachable { send(.watchCamera, haptic: nil) }
+            try? await Task.sleep(for: .seconds(5))
         }
     }
 
@@ -65,7 +76,7 @@ import WatchKit
             return
         }
         if let haptic { WKInterfaceDevice.current().play(haptic) }
-        sending = intent != .hello
+        sending = intent != .hello && intent != .watchCamera
         session.sendMessage(message, replyHandler: { reply in
             let payload = UncheckedMessage(value: reply)
             Task { @MainActor in self.sending = false; self.apply(payload.value) }
@@ -73,12 +84,16 @@ import WatchKit
             Task { @MainActor in
                 self.sending = false
                 self.connection = WCSession.default.isReachable ? .reachable : .phoneAway
-                if intent != .hello { WKInterfaceDevice.current().play(.failure) }
+                if intent != .hello, intent != .watchCamera { WKInterfaceDevice.current().play(.failure) }
             }
         })
     }
 
     fileprivate func apply(_ message: [String: Any]) {
+        if let decoded = WatchRemote.decodeFrame(message) {
+            if decoded.capturedAt >= (frame?.capturedAt ?? .distantPast) { frame = decoded }
+            return
+        }
         guard let envelope = WatchRemote.decode(WatchRemote.Envelope.self, from: message),
               envelope.state.map({ $0.version == WatchRemote.version }) ?? true,
               envelope.sentAt >= newest else { return }
