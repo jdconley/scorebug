@@ -6,60 +6,73 @@ import ScorebugCore
 /// the set-point → "Teams switching sides?" flow. Used by the camera screen,
 /// the scorer screen and (through the phone) the Watch.
 ///
-/// Every change goes through `MatchCommandCoordinator`, the durable one-command
-/// outbox, so a point sent during a dropout is checked against the server before
-/// it is ever sent again.
+/// Every change goes through the match's `OperationLog`, which keeps it and sends it in order with
+/// or without a connection. A tap shows before the log has it: the board applies it to what it
+/// shows, as the log will (`LogProjection`), then hands it to the log in tap order.
 @MainActor final class ScoreboardModel: ObservableObject {
     enum Feedback: Equatable { case point, undo, setEnded, problem }
 
     @Published private(set) var snapshot: MatchSnapshot?
     @Published private(set) var layout: CourtLayout
     @Published private(set) var flow = SetPointFlow()
-    @Published private(set) var sending = false
-    /// A small, non-blocking line ("Can't reach the server…"). Never a modal.
+    /// How the last exchange with the server went.
+    @Published private(set) var connection = Connection.offline
+    /// Changes made here that the server hasn't confirmed yet.
+    @Published private(set) var queued = 0
+    /// Changes the server would not take ("Scored on another device while you were offline"),
+    /// shown until `acknowledgeDiscarded()`.
+    @Published private(set) var discarded: DiscardedOperations?
+    /// A change this board refused, like ending a set nobody has won. Never a modal.
     @Published private(set) var problem: String?
-    /// Connection problems clear on the next good poll; rejections stay until the next change.
-    private var problemIsConnection = false
+    @Published private(set) var canUndo = false
 
-    let session: MatchSession
+    let gameId: String
+    let deviceId: String
+    /// The match's log (tests wait for its flush).
+    let log: OperationLog
     var onLayoutChange: (CourtLayout) -> Void = { _ in }
     /// Fires after anything the Watch mirror shows changes.
     var onChange: () -> Void = {}
     var feedback: (Feedback) -> Void = { _ in }
 
-    private let coordinator: MatchCommandCoordinator
-    private var queue: [MatchOperation] = []
-    private var draining = false
-    private var takeOverOnStart: Bool
-    private var started = false
-
-    init(session: MatchSession, coordinator: MatchCommandCoordinator, takeOverOnStart: Bool = false) {
-        self.session = session
-        self.coordinator = coordinator
-        self.layout = session.layout
-        self.takeOverOnStart = takeOverOnStart
+    private enum Work: Equatable {
+        /// A change, with when it was made (an upcoming match's start time until the log answers).
+        case submit(MatchOperation, at: Date)
+        case refresh
+        case acknowledge
     }
 
-    convenience init(session: MatchSession, client: any MatchScoringClient, pendingStore: any PendingCommandStore,
-                     takeOverOnStart: Bool = false) {
-        self.init(session: session,
-                  coordinator: MatchCommandCoordinator(client: client, credential: session.credential,
-                                                       endpointScope: session.endpointScope, store: pendingStore),
-                  takeOverOnStart: takeOverOnStart)
+    private var takeOverOnStart: Bool
+    private var started = false
+    /// Waiting for the log, in order. One task hands them over one at a time, so changes reach the
+    /// log in tap order and its states arrive in the order it made them: none is ever older than
+    /// what shows.
+    private var work: [Work] = []
+    private var draining: Task<Void, Never>?
+    private var watchingFlush: Task<Void, Never>?
+    private var flushAgain = false
+    /// What shows, with its scoring state: the log's state plus changes still on their way to it.
+    private var projection: ConfirmedMatch?
+
+    /// `match` is shown until the log has a projection of its own (an ended match never does).
+    init(gameId: String, deviceId: String, log: OperationLog, layout: CourtLayout, showing match: MatchSnapshot? = nil,
+         takeOverOnStart: Bool = false) {
+        self.gameId = gameId
+        self.deviceId = deviceId
+        self.log = log
+        self.layout = layout
+        self.takeOverOnStart = takeOverOnStart
+        if let match { snapshot = match; flow.observe(match) }
     }
 
     // MARK: What the screens show
 
-    var ownsScoring: Bool { snapshot.map { $0.scorer.deviceId == session.credential.deviceId } ?? false }
+    var ownsScoring: Bool { snapshot.map { $0.scorer.deviceId == deviceId } ?? false }
     var isUpcoming: Bool { snapshot?.status == .upcoming }
     var isActive: Bool { snapshot?.status == .active }
     var isEnded: Bool { snapshot?.status == .ended }
     var canScore: Bool { isActive && ownsScoring }
-    var canUndo: Bool { canScore && (snapshot?.canUndo ?? false) }
     var scoringElsewhere: Bool { isActive && snapshot != nil && !ownsScoring }
-
-    /// Nothing queued or being sent.
-    var isIdle: Bool { queue.isEmpty && !draining }
 
     func team(on side: CourtSide) -> TeamSlot { layout.team(on: side) }
     func info(_ slot: TeamSlot) -> MatchTeam? { snapshot?.teams[slot] }
@@ -73,32 +86,40 @@ import ScorebugCore
 
     // MARK: Lifecycle
 
-    /// Loads the match and, for a phone that just joined through an invite, takes over scoring once.
+    /// Shows what the log holds, then syncs. A phone that just joined through an invite takes over
+    /// scoring once.
     func start() async {
         guard !started else { await poll(); return }
         started = true
+        await show()
         await poll()
         if takeOverOnStart, isActive, !ownsScoring {
-            takeOverOnStart = false
-            enqueue(.takeOver)
-        } else {
-            takeOverOnStart = false
+            send(.takeOver)
+            await saved()
         }
+        takeOverOnStart = false
     }
 
-    /// Refreshes the score from the server (another phone or the Watch may have scored).
-    /// Also finishes checking a change whose reply was lost.
+    /// Shows the log's state without asking the server.
+    func show() async {
+        enqueue(.refresh)
+        await saved()
+    }
+
+    /// Catches up with the server (another phone or the Watch may have scored) and sends what is
+    /// queued. An ended match with nothing waiting is final: nothing to ask.
     func poll() async {
-        // Never compete with queued changes for the one-command outbox.
-        guard !draining, queue.isEmpty else { return }
-        do {
-            apply(try await coordinator.recover())
-            if problemIsConnection, !sending { problem = nil }
-        } catch MatchCoordinatorError.busy {
-            return
-        } catch {
-            report(error)
-        }
+        guard !(isEnded && queued == 0 && discarded == nil) else { return }
+        _ = await log.sync()
+        await show()
+    }
+
+    func acknowledgeDiscarded() { enqueue(.acknowledge) }
+
+    /// Returns once every change made so far is in the log (or refused), and shows its state. The
+    /// log never waits on the network for that.
+    func saved() async {
+        while let draining { await draining.value }
     }
 
     // MARK: Scoring
@@ -107,29 +128,30 @@ import ScorebugCore
 
     func point(_ team: TeamSlot) {
         guard canScore else {
-            if scoringElsewhere { problem = "Another device is scoring. Tap Take over to score here."; problemIsConnection = false }
+            if scoringElsewhere { problem = "Another device is scoring. Tap Take over to score here." }
             return
         }
         feedback(.point)
-        enqueue(.awardPoint(side: team.side))
+        send(.awardPoint(side: team.side))
     }
 
     func undo() {
         guard canScore else { return }
         feedback(.undo)
-        enqueue(.undo)
+        send(.undo)
     }
 
     func takeOver() {
         guard scoringElsewhere else { return }
-        enqueue(.takeOver)
+        send(.takeOver)
     }
 
     /// Starts an upcoming match from this phone: it takes the seat, and the match goes on air.
+    /// Returns once the board shows it started (or why not); the server hears when it can.
     func startMatch() async {
         guard snapshot == nil || isUpcoming else { return }
-        queue.append(.startMatch)
-        await drain()
+        send(.startMatch)
+        await saved()
     }
 
     func swapSides() {
@@ -143,9 +165,9 @@ import ScorebugCore
     /// "End set" (or "End match" when this set decides it).
     func confirmSetEnd() {
         guard let prompt = flow.prompt, canScore else { return }
-        flow.decline() // hide at once; a failure shows it again
-        enqueue(.endSet(winner: nil, overrideReason: nil))
-        if prompt.decidesMatch { enqueue(.endMatch(reason: "Match complete")) }
+        flow.decline() // hide at once; a refusal shows it again
+        send(.endSet(winner: nil, overrideReason: nil))
+        if prompt.decidesMatch { send(.endMatch(reason: "Match complete")) }
         onChange()
     }
 
@@ -176,17 +198,18 @@ import ScorebugCore
         let winner: TeamSlot = home > away ? .team1 : .team2
         flow.decline()
         let decided = snapshot.pendingSetEnd != nil
-        enqueue(.endSet(winner: decided ? nil : winner.side, overrideReason: decided ? nil : "Ended by scorer"))
-        if snapshot.score.sets(winner) + 1 >= (snapshot.rules.bestOf + 1) / 2 { enqueue(.endMatch(reason: "Match complete")) }
+        send(.endSet(winner: decided ? nil : winner.side, overrideReason: decided ? nil : "Ended by scorer"))
+        if snapshot.score.sets(winner) + 1 >= (snapshot.rules.bestOf + 1) / 2 { send(.endMatch(reason: "Match complete")) }
         onChange()
     }
 
-    /// Ends the match from the End button. Waits for the server so the caller can stop recording after.
+    /// Ends the match from the End button, taking over first if another device scores it.
+    /// Returns once the board shows it ended; the server hears when it can.
     func endMatch(reason: String = "Ended by scorer") async {
         guard isActive else { return }
-        if !ownsScoring { enqueue(.takeOver) }
-        enqueue(.endMatch(reason: reason))
-        await drain()
+        if !ownsScoring { send(.takeOver) }
+        send(.endMatch(reason: reason))
+        await saved()
     }
 
     func handle(_ intent: WatchRemote.Intent) {
@@ -201,115 +224,166 @@ import ScorebugCore
         case .endSet: endSetNow()
         case .endMatch: Task { await endMatch() }
         case .watchCamera: break // PhoneWatchLink answers this with camera frames; it never reaches scoring.
+        case .acknowledgeDiscarded: acknowledgeDiscarded()
         }
     }
 
     // MARK: Sending
 
-    private func enqueue(_ operation: MatchOperation) {
-        queue.append(operation)
-        Task { await drain() }
-    }
-
-    /// One command at a time, in tap order.
-    func drain() async {
-        guard !draining else { return }
-        draining = true; sending = true
-        onChange()
-        defer { draining = false; sending = false; onChange() }
-        var resends = 0
-        while !queue.isEmpty {
-            let operation = queue.removeFirst()
-            let before = snapshot
+    /// Shows `operation` at once, applied to what shows as the log will apply it, then queues it
+    /// for the log. One the rules refuse (`ScoringError`) shows why and is never queued. Before the
+    /// log has shown a match it can score, the log decides alone.
+    private func send(_ operation: MatchOperation) {
+        problem = nil
+        let at = Date()
+        if let projection {
             do {
-                var state: MatchCoordinatorState
-                do {
-                    state = try await submitWhenFree(operation)
-                } catch MatchCoordinatorError.pendingCommand {
-                    // An earlier change is still unconfirmed: settle it, then send this one.
-                    state = try await coordinator.recover()
-                    apply(state)
-                    guard state.pending == nil else { throw MatchCoordinatorError.pendingCommand }
-                    state = try await submitWhenFree(operation)
-                }
-                apply(state)
-                if let outcome = state.outcome, !outcome.accepted {
-                    // Another change (like the scorebug style) moves the revision without touching the score. The server
-                    // refused this change outright, so sending it again can't count twice.
-                    if outcome.error == "revision_conflict", resends < 3, let before, let now = snapshot,
-                       now.score == before.score, now.completedSets == before.completedSets,
-                       now.scorer == before.scorer, now.status == before.status {
-                        resends += 1
-                        queue.insert(operation, at: 0)
-                        continue
-                    }
-                    queue.removeAll()
-                    rejected(outcome.error)
-                } else {
-                    problem = nil
-                    resends = 0
-                }
+                let next = try LogProjection.advance(projection, by: operation, deviceId: deviceId, at: at)
+                present(next, queued: queued + 1)
             } catch {
-                queue.removeAll()
-                report(error)
+                refused(error)
+                return
             }
+        }
+        work.append(.submit(operation, at: at))
+        drain()
+    }
+
+    private func enqueue(_ next: Work) {
+        if next == .refresh, work.last == .refresh { return }
+        work.append(next)
+        drain()
+    }
+
+    /// Hands the work to the log one item at a time, applying each answer as it comes. Never
+    /// waits on the network: a submit only commits, and the flush runs in the log.
+    private func drain() {
+        guard draining == nil, !work.isEmpty else { return }
+        let log = log
+        draining = Task(priority: .userInitiated) {
+            while !work.isEmpty {
+                let next = work.removeFirst()
+                var state: OperationLogState?
+                do {
+                    switch next {
+                    case .submit(let operation, _):
+                        state = try await log.submit(operation)
+                        watchFlush()
+                    case .refresh: state = await log.state()
+                    case .acknowledge: state = try await log.acknowledgeDiscarded()
+                    }
+                } catch {
+                    refused(error)
+                    state = await log.state()
+                }
+                if let state { apply(state) }
+            }
+            draining = nil
         }
     }
 
-    /// A refresh that started just before a tap holds the outbox for a moment; wait for it.
-    private func submitWhenFree(_ operation: MatchOperation) async throws -> MatchCoordinatorState {
-        for attempt in 0..<50 {
-            do { return try await coordinator.submit(operation) }
-            catch MatchCoordinatorError.busy where attempt < 49 { try? await Task.sleep(for: .milliseconds(100)) }
+    /// Shows the server's answer once the log's flush ends, and again after any flush that a later
+    /// change started meanwhile.
+    private func watchFlush() {
+        guard watchingFlush == nil else { flushAgain = true; return }
+        let log = log
+        watchingFlush = Task {
+            repeat {
+                flushAgain = false
+                await log.flushed()
+                enqueue(.refresh)
+            } while flushAgain
+            watchingFlush = nil
         }
-        throw MatchCoordinatorError.busy
     }
 
-    private func apply(_ state: MatchCoordinatorState) {
-        if let incoming = state.snapshot {
-            let previousSets = snapshot?.completedSets.count
-            snapshot = incoming
-            flow.observe(incoming)
-            if let previousSets, incoming.completedSets.count > previousSets { feedback(.setEnded) }
+    /// A state from the log, with the changes it doesn't have yet applied over it.
+    private func apply(_ state: OperationLogState) {
+        if connection != state.connection { connection = state.connection }
+        if discarded != state.discarded {
+            if state.discarded != nil { feedback(.problem) }
+            discarded = state.discarded
         }
-        if state.status == .reconciliationRequired {
-            // Too old to resend safely. Drop it once the server proves it never arrived.
-            problem = "A change may not have reached the server. Check the score."
-            problemIsConnection = false
-            Task { [coordinator] in
-                if let settled = try? await coordinator.discardExpired() { self.apply(settled) }
-            }
+        guard let match = state.match, let scoring = state.scoring else {
+            // Nothing the log can score (an ended match it never held): what shows stays.
+            projection = nil
+            if canUndo != state.canUndo { canUndo = state.canUndo }
+            if queued != state.queued { queued = state.queued }
+            onChange()
+            return
         }
+        var projected = ConfirmedMatch(snapshot: match, scoring: scoring)
+        var unsaved = 0
+        for case .submit(let operation, let at) in work {
+            guard let next = try? LogProjection.advance(projected, by: operation, deviceId: deviceId, at: at) else { continue }
+            projected = next
+            unsaved += 1
+        }
+        present(projected, queued: state.queued + unsaved)
+    }
+
+    private func present(_ projected: ConfirmedMatch, queued: Int) {
+        projection = projected
+        show(projected.snapshot)
+        let undoable = projected.snapshot.status == .active && projected.scoring.canUndo
+            && projected.snapshot.scorer.deviceId == deviceId
+        if canUndo != undoable { canUndo = undoable }
+        if self.queued != queued { self.queued = queued }
         onChange()
     }
 
-    private func rejected(_ code: String?) {
-        feedback(.problem)
-        problem = FriendlyError.message(code: code, status: 409)
-        problemIsConnection = false
-        if let snapshot, code == "set_not_won" || code == "tied_set" { flow.forgetDecline(snapshot) }
+    /// Haptics fire on a real change only: a set more than what showed.
+    private func show(_ match: MatchSnapshot) {
+        guard match != snapshot else { return }
+        let previousSets = snapshot?.completedSets.count
+        snapshot = match
+        flow.observe(match)
+        if let previousSets, match.completedSets.count > previousSets { feedback(.setEnded) }
     }
 
-    private func report(_ error: Error) {
-        problemIsConnection = false
-        if case MatchCoordinatorError.scoringNotAllowed = error {
-            problem = "Another device is scoring. Tap Take over to score here."
-        } else if error is URLError || error as? MatchCoordinatorError == .pendingCommand {
-            problem = "Can't reach the server. The last change will be checked and sent."
-            problemIsConnection = true
+    /// The rules refused the change (or this phone couldn't save it): nothing was queued.
+    private func refused(_ error: Error) {
+        feedback(.problem)
+        if let refusal = error as? ScoringError {
+            problem = FriendlyError.message(code: refusal.code, status: 409)
+            if let snapshot, refusal.code == "set_not_won" || refusal.code == "tied_set" { flow.forgetDecline(snapshot) }
         } else {
             problem = FriendlyError.message(error)
         }
-        feedback(.problem)
         onChange()
+    }
+
+    /// Plain-English summary of discarded offline changes, using the match's team short names.
+    var discardedSummary: WatchRemote.DiscardedSummary? {
+        guard let discarded else { return nil }
+        let home = info(.team1)?.shortName ?? "Home"
+        let away = info(.team2)?.shortName ?? "Away"
+        return WatchRemote.DiscardedSummary(
+            title: discarded.headline,
+            detail: discarded.summary(home: home, away: away),
+            count: discarded.operations.count,
+            scoredElsewhere: discarded.reason == .scoredElsewhere
+        )
     }
 
     /// What the paired Watch shows.
     var watchState: WatchRemote.State? {
         guard let snapshot else { return nil }
-        let note: String? = scoringElsewhere ? "Scoring on another device" : problem.map { _ in "Can't reach server" }
+        let discardedSummary = discardedSummary
+        let note: String? = if let discardedSummary {
+            discardedSummary.scoredElsewhere ? "Scored elsewhere · check iPhone" : discardedSummary.title
+        } else if scoringElsewhere {
+            "Scoring on another device"
+        } else if connection != .online {
+            queued > 0 ? "Offline · \(queued) to sync" : "Offline"
+        } else if queued > 0 {
+            "Syncing · \(queued)"
+        } else {
+            nil
+        }
         return WatchRemote.State(snapshot: snapshot, layout: layout, flow: flow, stream: stream,
-                                 canScore: canScore, busy: sending, note: note)
+                                 canScore: canScore, busy: queued > 0, note: note,
+                                 connection: connection, queuedCount: queued, discarded: discardedSummary)
     }
 
     /// The team stream, for the Watch's live state and health.

@@ -312,25 +312,28 @@ public struct MatchCreation: Codable, Equatable, Sendable {
     public var scorebugStyle: ScorebugStyle?
     /// Start it now (this device scores it) rather than add it to the schedule as upcoming.
     public var start: Bool
+    /// When a match created offline really started (only with `start`); the server clamps it to the last 14 hours.
+    public var startedAt: Date?
     public var scheduledAt: Date?
     public var tournament: String?
     public var court: String?
 
     public init(id: String, deviceId: String, teams: MatchTeams, rules: MatchRules, scorebugStyle: ScorebugStyle? = nil,
-                start: Bool, scheduledAt: Date? = nil, tournament: String? = nil, court: String? = nil) {
+                start: Bool, startedAt: Date? = nil, scheduledAt: Date? = nil, tournament: String? = nil, court: String? = nil) {
         self.id = id
         self.deviceId = deviceId
         self.teams = teams
         self.rules = rules
         self.scorebugStyle = scorebugStyle
         self.start = start
+        self.startedAt = startedAt
         self.scheduledAt = scheduledAt
         self.tournament = tournament
         self.court = court
     }
 
     // Optional fields are omitted, never sent as null: the server schema is strict.
-    private enum CodingKeys: String, CodingKey { case id, deviceId, teams, rules, scorebugStyle, start, scheduledAt, tournament, court }
+    private enum CodingKeys: String, CodingKey { case id, deviceId, teams, rules, scorebugStyle, start, startedAt, scheduledAt, tournament, court }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -340,6 +343,7 @@ public struct MatchCreation: Codable, Equatable, Sendable {
         rules = try container.decode(MatchRules.self, forKey: .rules)
         scorebugStyle = try container.decodeIfPresent(ScorebugStyle.self, forKey: .scorebugStyle)
         start = try container.decode(Bool.self, forKey: .start)
+        startedAt = try container.decodeServerDateIfPresent(forKey: .startedAt)
         scheduledAt = try container.decodeServerDateIfPresent(forKey: .scheduledAt)
         tournament = try container.decodeIfPresent(String.self, forKey: .tournament)
         court = try container.decodeIfPresent(String.self, forKey: .court)
@@ -353,6 +357,7 @@ public struct MatchCreation: Codable, Equatable, Sendable {
         try container.encode(rules, forKey: .rules)
         try container.encodeIfPresent(scorebugStyle, forKey: .scorebugStyle)
         try container.encode(start, forKey: .start)
+        if let startedAt { try container.encodeServerDate(startedAt, forKey: .startedAt) }
         if let scheduledAt { try container.encodeServerDate(scheduledAt, forKey: .scheduledAt) }
         try container.encodeIfPresent(tournament, forKey: .tournament)
         try container.encodeIfPresent(court, forKey: .court)

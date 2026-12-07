@@ -1,4 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
+import type { MatchRules } from '@scorebug/protocol';
+import { applyScoringOperation } from '../src/scoring.js';
 import { createTestApp, MEMBER_TOKEN, phoneAuth } from './helpers.js';
 const apps: ReturnType<typeof createTestApp>[] = [];
 afterEach(() => {
@@ -274,8 +276,49 @@ it('accepts an explicit scorebug style on create and rejects unknown styles', as
   ).json();
   expect(created.snapshot.scorebugStyle).toBe('lowerThird');
 });
+it('takes a start time only when the match starts now', async () => {
+  const { app, token } = setup();
+  const startedAt = new Date(Date.now() - 600_000).toISOString();
+  const started = await post(app, '/v1/matches', { ...input, startedAt }, token);
+  expect(started.status).toBe(201);
+  expect((await started.json()).snapshot.startedAt).toBe(startedAt);
+  for (const bad of [
+    { ...input, id: 'other', start: false, startedAt },
+    { ...input, id: 'other', startedAt: 'yesterday' },
+    { ...input, id: 'other', startedAt: null },
+  ])
+    expect((await post(app, '/v1/matches', bad, token)).status).toBe(400);
+});
 it('refuses unknown create fields', async () => {
   const { app, token } = setup();
   for (const extra of [{ destinationId: null }, { recordOnly: true }])
     expect((await post(app, '/v1/matches', { ...input, ...extra }, token)).status).toBe(400);
+});
+it('serves scoring state with history that undo restores, to match credentials only', async () => {
+  const { app, token } = setup();
+  const result = await (await post(app, '/v1/matches', input, token)).json();
+  const cmd = {
+    commandId: 'point-1',
+    gameId: input.id,
+    deviceId: input.deviceId,
+    expectedRevision: 0,
+    scorerEpoch: 1,
+    issuedAt: new Date().toISOString(),
+    operation: { type: 'award_point', side: 'home' },
+  };
+  await post(app, '/v1/matches/native-game/commands', cmd, result.credential.token);
+  const read = await app.request('/v1/matches/native-game/scoring', {
+    headers: phoneAuth(result.credential.token),
+  });
+  expect(read.status).toBe(200);
+  const body = await read.json();
+  expect(body.revision).toBe(1);
+  expect(body.scoring.score.home).toBe(1);
+  const undone = applyScoringOperation(body.scoring, input.rules as MatchRules, { type: 'undo' });
+  expect(undone.score).toEqual(body.scoring.history.at(-1).score);
+  expect(undone.score.home).toBe(0);
+  const bad = await app.request('/v1/matches/native-game/scoring', {
+    headers: phoneAuth('bogus'),
+  });
+  expect(bad.status).toBe(401);
 });

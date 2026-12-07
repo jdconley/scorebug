@@ -60,6 +60,20 @@ final class MatchClientTests: XCTestCase {
         XCTAssertEqual(result.snapshot, snapshot)
     }
 
+    func testCreationEncodesWhenAnOfflineMatchStartedOnlyWhenKnown() throws {
+        let snapshot = try JSONDecoder().decode(MatchSnapshot.self, from: Data(snapshotJSON.utf8))
+        func payload(_ creation: MatchCreation) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
+        }
+        let plain = MatchCreation(id: "m", deviceId: "p", teams: snapshot.teams, rules: snapshot.rules, start: true)
+        XCTAssertNil(try payload(plain)["startedAt"])
+        var started = plain
+        started.startedAt = Date(timeIntervalSince1970: 1_800_000_000.123)
+        XCTAssertEqual(try payload(started)["startedAt"] as? String, "2027-01-15T08:00:00.123Z")
+        let decoded = try JSONDecoder().decode(MatchCreation.self, from: JSONEncoder().encode(started))
+        XCTAssertEqual(decoded, started)
+    }
+
     func testJoinAndSnapshotReadTheirEnvelopes() async throws {
         let joinBody = "{\"snapshot\":\(snapshotJSON),\"credential\":{\"gameId\":\"match-1\",\"deviceId\":\"phone-1\",\"role\":\"score\",\"token\":\"scoped-secret\"},\"serverTime\":\"now\"}"
         let join = try client(status: 200, body: joinBody) { request in
@@ -96,23 +110,6 @@ final class MatchClientTests: XCTestCase {
         }
     }
 
-    func testReceiptReturnsNilOnlyForCommandNotFound() async throws {
-        let missing = try client(status: 404, body: #"{"error":"command_not_found"}"#) { request in
-            XCTAssertEqual(request.url?.path, "/control/v1/matches/match-1/commands/cmd-1")
-            XCTAssertEqual(request.httpMethod, "GET")
-        }
-        let missingReceipt = try await missing.receipt(commandId: "cmd-1", credential: credential)
-        XCTAssertNil(missingReceipt)
-        for (status, body) in [(500, #"{"error":"command_not_found"}"#), (404, #"{"error":"match_not_found"}"#)] {
-            let failing = try client(status: status, body: body)
-            do { _ = try await failing.receipt(commandId: "cmd-1", credential: credential); XCTFail("Should throw") }
-            catch let error as MatchClientError { XCTAssertEqual(error, .http(status: status, code: status == 500 ? "command_not_found" : "match_not_found")) }
-        }
-        let found = try client(status: 200, body: "{\"commandId\":\"cmd-1\",\"accepted\":false,\"error\":\"stale_revision\",\"snapshot\":\(snapshotJSON)}")
-        let receipt = try await found.receipt(commandId: "cmd-1", credential: credential)
-        XCTAssertEqual(receipt?.accepted, false)
-    }
-
     func testAuthenticationAndMalformedResponsesAreErrors() async throws {
         for (status, expected) in [(401, MatchClientError.unauthorized), (403, .forbidden)] {
             let client = try client(status: status, body: #"{"error":"unauthorized"}"#)
@@ -147,24 +144,25 @@ final class MatchClientTests: XCTestCase {
         catch is DecodingError { }
     }
 
-    func testReceiptRejectsMalformedNotFoundBody() async throws {
+    func testMalformedErrorBodyKeepsTheStatus() async throws {
         let client = try client(status: 404, body: "not json")
-        do { _ = try await client.receipt(commandId: "cmd-1", credential: credential); XCTFail("Should throw") }
+        do { _ = try await client.snapshot(credential: credential); XCTFail("Should throw") }
         catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 404, code: nil)) }
     }
 
-    func testTransportFailurePropagatesWithoutInventingAReceipt() async throws {
+    func testTransportFailurePropagatesUnchanged() async throws {
         let client = MatchHTTPClient(endpoint: try ScoringEndpoint("http://localhost:3000"), transport: { _ in
             throw URLError(.timedOut)
         })
-        do { _ = try await client.receipt(commandId: "cmd-1", credential: credential); XCTFail("Should throw") }
+        do { _ = try await client.snapshot(credential: credential); XCTFail("Should throw") }
         catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
     }
 
     func testRejectsIdentifiersThatCouldEscapeTheScopedPath() async throws {
         let client = try client(status: 200, body: "{}") { _ in XCTFail("Must not send request") }
-        for commandId in ["../other", "foo/bar", "%2f", "", String(repeating: "x", count: 129)] {
-            do { _ = try await client.receipt(commandId: commandId, credential: credential); XCTFail("Should throw") }
+        for gameId in ["../other", "foo/bar", "%2f", "", String(repeating: "x", count: 129)] {
+            let escaping = MatchCredential(gameId: gameId, deviceId: "phone-1", role: .score, token: "scoped-secret")
+            do { _ = try await client.snapshot(credential: escaping); XCTFail("Should throw") }
             catch let error as MatchClientError { XCTAssertEqual(error, .invalidIdentifier) }
         }
     }
@@ -175,6 +173,21 @@ final class MatchClientTests: XCTestCase {
         })
         do { _ = try await client.team("t1").schedule(token: "session"); XCTFail("Should throw") }
         catch let error as MatchClientError { XCTAssertEqual(error, .invalidResponse) }
+    }
+
+    func testScoringStateReadsRevisionAndHistoryWithTheScopedToken() async throws {
+        let body = ##"{"revision":3,"scoring":{"score":{"home":2,"away":0,"set":1,"homeSets":0,"awaySets":0},"completedSets":[],"history":[{"score":{"home":0,"away":0,"set":1,"homeSets":0,"awaySets":0},"completedSets":[]},{"score":{"home":1,"away":0,"set":1,"homeSets":0,"awaySets":0},"completedSets":[]}],"status":"active","endReason":null}}"##
+        let reader = try client(status: 200, body: body) { request in
+            XCTAssertEqual(request.url?.path, "/control/v1/matches/match-1/scoring")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer scoped-secret")
+        }
+        let state = try await reader.scoringState(credential: credential)
+        XCTAssertEqual(state.revision, 3)
+        XCTAssertEqual(state.scoring.score.home, 2)
+        XCTAssertEqual(state.scoring.history.count, 2)
+        XCTAssertEqual(state.scoring.history.last?.score.home, 1)
+        XCTAssertTrue(state.scoring.canUndo)
     }
 
     private func client(status: Int, body: String, inspect: @escaping (URLRequest) throws -> Void = { _ in }) throws -> MatchHTTPClient {

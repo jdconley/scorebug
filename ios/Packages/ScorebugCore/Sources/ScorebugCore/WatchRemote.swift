@@ -2,7 +2,7 @@ import Foundation
 
 /// Phone ↔ Watch messages. The Watch holds no server setup or credential: it mirrors
 /// the paired iPhone's current match and sends scoring intents back, which the phone
-/// runs through its own durable scoring outbox. Works for the filming phone and for
+/// runs through the match's operation log. Works for the filming phone and for
 /// a phone that joined through an invite.
 public enum WatchRemote {
     public static let messageKey = "scorebug.remote.v1"
@@ -28,6 +28,17 @@ public enum WatchRemote {
         }
     }
 
+    /// Sticky notice when queued offline operations were discarded by the server.
+    public struct DiscardedSummary: Codable, Equatable, Sendable {
+        public var title: String
+        public var detail: String
+        public var count: Int
+        public var scoredElsewhere: Bool
+        public init(title: String, detail: String, count: Int, scoredElsewhere: Bool) {
+            self.title = title; self.detail = detail; self.count = count; self.scoredElsewhere = scoredElsewhere
+        }
+    }
+
     /// Ordered by court side as filmed: `left` is the left half of the phone's picture.
     public struct State: Codable, Equatable, Sendable {
         public var version: Int
@@ -46,14 +57,48 @@ public enum WatchRemote {
         public var asksToSwap: Bool
         public var busy: Bool
         public var note: String?
+        /// How the phone's last exchange with the server went (`.online`, `.offline`, `.failing`).
+        public var connection: Connection
+        /// Scoring operations queued on the phone waiting to sync to the server.
+        public var queuedCount: Int
+        /// Sticky notice when queued offline operations were discarded by the server.
+        public var discarded: DiscardedSummary?
 
         public init(matchId: String, left: Team, right: Team, set: Int, isLive: Bool, streamHealth: StreamHealth.Status?,
-                    canScore: Bool, canUndo: Bool, ended: Bool, prompt: Prompt?, asksToSwap: Bool, busy: Bool, note: String?) {
+                    canScore: Bool, canUndo: Bool, ended: Bool, prompt: Prompt?, asksToSwap: Bool, busy: Bool, note: String?,
+                    connection: Connection = .online, queuedCount: Int = 0, discarded: DiscardedSummary? = nil) {
             version = WatchRemote.version
             self.matchId = matchId; self.left = left; self.right = right; self.set = set; self.isLive = isLive
             self.streamHealth = streamHealth
             self.canScore = canScore; self.canUndo = canUndo; self.ended = ended; self.prompt = prompt
             self.asksToSwap = asksToSwap; self.busy = busy; self.note = note
+            self.connection = connection; self.queuedCount = queuedCount; self.discarded = discarded
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case version, matchId, left, right, set, isLive, streamHealth, canScore, canUndo, ended, prompt,
+                 asksToSwap, busy, note, connection, queuedCount, discarded
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = try c.decode(Int.self, forKey: .version)
+            matchId = try c.decode(String.self, forKey: .matchId)
+            left = try c.decode(Team.self, forKey: .left)
+            right = try c.decode(Team.self, forKey: .right)
+            set = try c.decode(Int.self, forKey: .set)
+            isLive = try c.decode(Bool.self, forKey: .isLive)
+            streamHealth = try c.decodeIfPresent(StreamHealth.Status.self, forKey: .streamHealth)
+            canScore = try c.decode(Bool.self, forKey: .canScore)
+            canUndo = try c.decode(Bool.self, forKey: .canUndo)
+            ended = try c.decode(Bool.self, forKey: .ended)
+            prompt = try c.decodeIfPresent(Prompt.self, forKey: .prompt)
+            asksToSwap = try c.decode(Bool.self, forKey: .asksToSwap)
+            busy = try c.decode(Bool.self, forKey: .busy)
+            note = try c.decodeIfPresent(String.self, forKey: .note)
+            connection = try c.decodeIfPresent(Connection.self, forKey: .connection) ?? .online
+            queuedCount = try c.decodeIfPresent(Int.self, forKey: .queuedCount) ?? 0
+            discarded = try c.decodeIfPresent(DiscardedSummary.self, forKey: .discarded)
         }
 
         /// "SET 3 · 1–1", sets shown left team first.
@@ -80,6 +125,8 @@ public enum WatchRemote {
         case endMatch
         /// The Watch is showing the camera: the phone sends frames until it hears otherwise.
         case watchCamera
+        /// Dismisses the sticky offline-discard notice on the phone.
+        case acknowledgeDiscarded
 
         private enum CodingKeys: String, CodingKey { case type, team, swap }
         public init(from decoder: Decoder) throws {
@@ -95,6 +142,7 @@ public enum WatchRemote {
             case "endSet": self = .endSet
             case "endMatch": self = .endMatch
             case "watchCamera": self = .watchCamera
+            case "acknowledgeDiscarded": self = .acknowledgeDiscarded
             default: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "Unknown intent")
             }
         }
@@ -111,6 +159,7 @@ public enum WatchRemote {
             case .endSet: try c.encode("endSet", forKey: .type)
             case .endMatch: try c.encode("endMatch", forKey: .type)
             case .watchCamera: try c.encode("watchCamera", forKey: .type)
+            case .acknowledgeDiscarded: try c.encode("acknowledgeDiscarded", forKey: .type)
             }
         }
     }
@@ -148,7 +197,8 @@ extension WatchRemote {
 extension WatchRemote.State {
     /// Builds the mirror from what the phone shows; the team stream gives live and health.
     public init(snapshot: MatchSnapshot, layout: CourtLayout, flow: SetPointFlow, stream: TeamStreamView?, canScore: Bool,
-                busy: Bool, note: String?) {
+                busy: Bool, note: String?, connection: Connection = .online, queuedCount: Int = 0,
+                discarded: WatchRemote.DiscardedSummary? = nil) {
         func team(_ side: CourtSide) -> WatchRemote.Team {
             let slot = layout.team(on: side)
             let info = snapshot.teams[slot]
@@ -159,6 +209,7 @@ extension WatchRemote.State {
                   isLive: stream?.isLive ?? false, streamHealth: stream?.health?.status, canScore: canScore, canUndo: snapshot.canUndo && canScore,
                   ended: snapshot.status == .ended,
                   prompt: flow.prompt.map { WatchRemote.Prompt(title: $0.title, scoreLine: $0.scoreLine, confirmLabel: $0.confirmLabel) },
-                  asksToSwap: flow.asksToSwap, busy: busy, note: note)
+                  asksToSwap: flow.asksToSwap, busy: busy, note: note,
+                  connection: connection, queuedCount: queuedCount, discarded: discarded)
     }
 }

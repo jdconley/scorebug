@@ -24,7 +24,8 @@ import XCTest
     private final class LatestSource: @unchecked Sendable { var source: FilmTestSource? }
     private let latest = LatestSource()
 
-    private func makeModel() async -> (LiveModel, SimulatedCamera, FakeImporter) {
+    private func makeModel(sinkFactory: @escaping RecordingLibrary.SinkFactory = testArchiveSink) async
+        -> (LiveModel, SimulatedCamera, FakeImporter) {
         let server = server!
         let factory: AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) }
         let day = MatchDayModel(source: .team(access, teamName: "Eagles", role: .owner), clientFactory: factory,
@@ -36,7 +37,7 @@ import XCTest
         let camera = CameraModel(backend: backend, preferences: preferences)
         let importer = FakeImporter()
         let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
-                             configuredSourceFactory: { try backend.recordingSource(profile: $0) }, sinkFactory: testArchiveSink)
+                             configuredSourceFactory: { try backend.recordingSource(profile: $0) }, sinkFactory: sinkFactory)
         let streaming = CameraStreamModel(storage: CameraClaimMemoryStorage(), clientFactory: factory)
         film.onCaptureChanged = { [weak streaming] in streaming?.captureChanged($0) }
         let live = LiveModel(access: access, day: day, film: film, camera: camera, streaming: streaming)
@@ -167,6 +168,91 @@ import XCTest
         await live.film.stop()
     }
 
+    /// The scorer ended the match offline; it reached the server a minute later, with the time it
+    /// really ended. The match's video stops there, and the rest is saved as a warmup.
+    func testAMatchEndedOfflineIsCutWhereItEnded() async throws {
+        // Each file is 120 s of 2 s segments.
+        let (live, _, importer) = await makeModel(sinkFactory: segmentedTestSink(count: 60))
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        // The camera hears 60 s after the end, by its clock. Whole seconds: the server's dates
+        // carry milliseconds only.
+        let heardAt = Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down))
+        live.film.now = { heardAt }
+        let endedAt = heardAt.addingTimeInterval(-60)
+        await server.end("m1", at: endedAt)
+        await live.streaming.poll()
+        try await feedUntilImported(importer, count: 2)
+        let names = await importer.imports.map(\.fileName)
+        // Named like any footage with nothing on air, for when the match ended.
+        XCTAssertEqual(names.first, RecordingName.fileName(startedAt: endedAt, title: live.streaming.warmupTitle))
+        XCTAssertTrue(live.streaming.warmupTitle.hasSuffix(" warmup"))
+        XCTAssertTrue(names.last?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: names))
+        XCTAssertTrue(live.isRecording, "filming carries on into the next file")
+        await live.film.stop()
+        await eventually { live.film.recordings.count == 3 && live.film.savingIDs.isEmpty }
+        XCTAssertEqual(live.film.recordings.map(\.duration).sorted(), [60, 60, 120], "cut a minute before the end")
+    }
+
+    /// The scorer ended the match and started the next one, both offline: they reach the server
+    /// together, so the footage after the end is the next match's start, and is named for it.
+    func testALateEndWithTheNextMatchOnAirNamesTheRestForThatMatch() async throws {
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, scorer: "camera-phone", teams: ("Eagles", "Falcons")), team: "t1")
+        let (live, _, importer) = await makeModel(sinkFactory: segmentedTestSink(count: 60))
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        let heardAt = Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down))
+        live.film.now = { heardAt }
+        let endedAt = heardAt.addingTimeInterval(-60)
+        await server.end("m1", at: endedAt)
+        await server.setStream("t1") { $0.onAir = "m2" }
+        await live.streaming.poll()
+        try await feedUntilImported(importer, count: 2)
+        let names = await importer.imports.map(\.fileName)
+        XCTAssertEqual(names.first, RecordingName.fileName(startedAt: endedAt, title: live.streaming.closingTitle(for: "m2")))
+        XCTAssertTrue(names.first?.hasSuffix(" Eagles vs Falcons.mp4") == true, String(describing: names))
+        XCTAssertTrue(names.last?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: names))
+        await live.film.stop()
+    }
+
+    /// The rollover gave up (its next file didn't start): its lookup of the end time reads the
+    /// schedule no more.
+    func testACancelledEndLookupReadsNoMore() async throws {
+        let (live, _, _) = await makeModel()
+        func scheduleReads() async -> Int { await server.requests.filter { $0.path.hasSuffix("/schedule") }.count }
+        let before = await scheduleReads()
+        let lookup = Task { await live.endedAt(of: "m1") }
+        lookup.cancel()
+        let cancelled = await lookup.value
+        XCTAssertNil(cancelled)
+        let afterCancelled = await scheduleReads()
+        XCTAssertEqual(afterCancelled, before)
+        // Uncancelled, the same lookup reads twice for a match still on air.
+        let ended = await live.endedAt(of: "m1")
+        XCTAssertNil(ended)
+        let afterUncancelled = await scheduleReads()
+        XCTAssertEqual(afterUncancelled, before + 2)
+    }
+
+    /// An ordinary end (heard on the next heartbeat) closes the whole file as the match.
+    func testAMatchEndedJustNowIsNotCut() async throws {
+        let (live, _, importer) = await makeModel(sinkFactory: segmentedTestSink(count: 60))
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        await server.end("m1")
+        await live.streaming.poll()
+        try await feedUntilImported(importer)
+        // The rollover's save is done once nothing is saving.
+        await eventually { live.film.savingIDs.isEmpty }
+        let names = await importer.imports.map(\.fileName)
+        XCTAssertEqual(names.count, 1)
+        XCTAssertTrue(names.first?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: names))
+        await live.film.stop()
+    }
+
     func testARolloverShowsWhereTheVideoWentForAMoment() async throws {
         let (live, _, importer) = await makeModel()
         await live.claimCamera(deviceName: "Bench iPhone", resume: false)
@@ -217,7 +303,7 @@ import XCTest
     }
 
     /// Frames for the camera until a closed file reaches Photos (the next file starts on a frame).
-    private func feedUntilImported(_ importer: FakeImporter) async throws {
+    private func feedUntilImported(_ importer: FakeImporter, count: Int = 1) async throws {
         var frame: Int64 = 1
         let deadline = ContinuousClock.now + .seconds(5)
         while await importer.imports.isEmpty, ContinuousClock.now < deadline {
@@ -225,7 +311,7 @@ import XCTest
             frame += 10
             try await Task.sleep(for: .milliseconds(5))
         }
-        await eventually { await importer.imports.count == 1 }
+        await eventually { await importer.imports.count == count }
     }
 
     func testTheLightIsLiveOnlyWhenViewersSeeThisCamera() async throws {

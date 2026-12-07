@@ -59,6 +59,9 @@ const scheduledAt = z.iso
   .datetime({ offset: true })
   .transform((value) => new Date(value).toISOString())
   .nullable();
+const startedAt = z.iso
+  .datetime({ offset: true })
+  .transform((value) => new Date(value).toISOString());
 const detail = z.string().trim().min(1).max(80).nullable();
 /** Path segments under /v1/matches that are routes, not match IDs. */
 const RESERVED_IDS = new Set(['schedule', 'order']);
@@ -71,11 +74,17 @@ const create = z
     scorebugStyle: z.enum(SCOREBUG_STYLES).optional(),
     /** Start it now rather than add it to the schedule. */
     start: z.boolean(),
+    /** When it really started, for a match scored offline; only with `start`. */
+    startedAt: startedAt.optional(),
     scheduledAt: scheduledAt.optional(),
     tournament: detail.optional(),
     court: detail.optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.start || value.startedAt === undefined, {
+    message: 'startedAt needs start: true',
+    path: ['startedAt'],
+  });
 const edit = z
   .object({
     teams: teams.optional(),
@@ -199,6 +208,10 @@ export function matchesRoutes(
       serverTime: new Date().toISOString(),
     }),
   );
+  app.get('/:id/scoring', scoped, (c) => {
+    const state = store.scoring(c.req.param('id'));
+    return state ? c.json(state) : c.json({ error: 'match_not_found' }, 404);
+  });
   app.post('/:id/commands', scoped, zValidator('json', command), (c) => {
     const body = c.req.valid('json');
     const credential = c.get('credential');

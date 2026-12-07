@@ -311,7 +311,8 @@ public struct RecoveredArchive: Sendable {
     }
 }
 
-private enum Disk {
+/// Shared with `ArchiveSplitter`, which builds archives in this same on-disk form.
+enum Disk {
     static func posix(_ operation: String) -> ArchiveStoreError { .posix(operation: operation, code: errno) }
     static func bundleName(_ sequence: Int) -> String { String(format: "%06d.segment", sequence) }
     static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }

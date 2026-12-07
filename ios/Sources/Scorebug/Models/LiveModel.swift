@@ -54,10 +54,16 @@ import ScorebugCore
         // A match leaving the air closes its file; the camera and the stream keep going. This
         // goes on after another phone takes the camera: only the streaming moves, and this phone
         // keeps recording until its shutter stops it.
-        streaming.onAirChanged = { [weak self] from, _ in
+        streaming.onAirChanged = { [weak self] from, to in
             guard let self, let from else { return }
             let title = self.streaming.closingTitle(for: from)
-            Task { await self.film.rollover(closing: title) }
+            // A late end can arrive with the next match already on air (both made offline): then the
+            // footage after the end is that match's start, and is named as its own file will be.
+            let tailTitle = to.map { self.streaming.closingTitle(for: $0) } ?? self.streaming.warmupTitle
+            Task {
+                await self.film.rollover(closing: title, endedAt: { [weak self] in await self?.endedAt(of: from) },
+                                         tailTitle: tailTitle)
+            }
         }
         // News shows for a moment ("Saved to Photos: …"); a problem stays up as a banner.
         film.$notice.dropFirst().sink { [weak self] notice in
@@ -105,6 +111,22 @@ import ScorebugCore
     }
 
     func dismissProblem() { recordingProblem = nil }
+
+    /// When a match that left the air ended, by the server: the end's own time, which for an end
+    /// made offline is when it was made, maybe minutes ago. The schedule is read again when it
+    /// doesn't show the end yet: twice at most, as a read already under way may predate the change.
+    /// Nil for a match that left the air without ending, known as soon as a read shows it off the
+    /// air but not ended. Cancelled (the rollover gave up), it reads no more.
+    func endedAt(of matchID: String) async -> Date? {
+        for attempt in 0...2 {
+            let match = day.matches.first { $0.id == matchID }
+            if let match, match.status == .ended { return match.endedAt }
+            if attempt > 0, let stream = day.stream, stream.onAirMatchId != matchID { return nil }
+            if Task.isCancelled { return nil }
+            if attempt < 2 { await day.refresh() }
+        }
+        return nil
+    }
 
     private func show(_ toast: Toast) {
         self.toast = toast

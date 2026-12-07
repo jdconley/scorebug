@@ -23,8 +23,6 @@ struct MatchSession: Codable, Equatable {
     var credential: MatchCredential
     var layout: CourtLayout
     var startedAt: Date
-
-    var endpointScope: String { "\(endpoint)|\(credential.deviceId)" }
 }
 
 /// The screen to reopen after a relaunch. Team routes keep only the team: the access is rebuilt

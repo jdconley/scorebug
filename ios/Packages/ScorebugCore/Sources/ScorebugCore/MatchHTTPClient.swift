@@ -1,4 +1,20 @@
 import Foundation
+#if DEBUG
+import os
+#endif
+
+#if DEBUG
+/// Debug-only network switch enabled by `-ScorebugOfflineSwitch` for simulator and device UI tests.
+/// When offline, every `MatchHTTPClient(endpoint:)` call fails immediately with
+/// `URLError(.notConnectedToInternet)` without waiting 20 s for connectivity.
+public enum DebugOfflineSwitch {
+    private static let state = OSAllocatedUnfairLock(initialState: false)
+    public static var isOffline: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+#endif
 
 public enum MatchClientError: Error, Equatable, Sendable {
     case unauthorized
@@ -10,7 +26,7 @@ public enum MatchClientError: Error, Equatable, Sendable {
 
 /// The Scorebug API client. Credentials are only sent
 /// in Authorization headers; HTTP errors retain the server's code, never its body.
-public struct MatchHTTPClient: MatchScoringClient {
+public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
     public typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     private struct Failure: Decodable { let error: String }
@@ -30,7 +46,15 @@ public struct MatchHTTPClient: MatchScoringClient {
     }()
 
     public init(endpoint: ScoringEndpoint) {
+        #if DEBUG
+        let session = Self.defaultSession
+        self.init(endpoint: endpoint, transport: { request in
+            if DebugOfflineSwitch.isOffline { throw URLError(.notConnectedToInternet) }
+            return try await session.data(for: request)
+        })
+        #else
         self.init(endpoint: endpoint, session: Self.defaultSession)
+        #endif
     }
 
     public init(endpoint: ScoringEndpoint, session: URLSession) {
@@ -68,18 +92,15 @@ public struct MatchHTTPClient: MatchScoringClient {
         try await send(path: [credential.gameId], token: credential.token)
     }
 
+    /// The stored scoring state with undo history, so the scorer can undo while offline.
+    public func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse {
+        try await send(path: [credential.gameId, "scoring"], token: credential.token)
+    }
+
     /// A 409 with a valid command outcome is a domain rejection, not a transport failure.
     public func execute(_ command: MatchCommand, credential: MatchCredential) async throws -> CommandOutcome {
         try await send(path: [credential.gameId, "commands"], method: "POST", token: credential.token,
                        body: JSONEncoder().encode(command), additionalStatuses: [409])
-    }
-
-    public func receipt(commandId: String, credential: MatchCredential) async throws -> CommandOutcome? {
-        do {
-            return try await send(path: [credential.gameId, "commands", commandId], token: credential.token)
-        } catch MatchClientError.http(status: 404, code: "command_not_found") {
-            return nil
-        }
     }
 
     func send<Response: Decodable>(root: [String] = ["matches"], path: [String], method: String = "GET", token: String?,

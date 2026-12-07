@@ -2,6 +2,7 @@ import AVFoundation
 import Darwin
 import Foundation
 import ImageIO
+import os
 import ScorebugMedia
 import UniformTypeIdentifiers
 
@@ -98,6 +99,9 @@ actor RecordingLibrary {
             duration = archive.duration; byteCount = archive.byteCount; height = archive.profile.height
         }
     }
+    private static let log = Logger(subsystem: "live.scorebug", category: "recordings")
+    private static let splitPrefix = ".split-"
+    private var sweptSplitLeftovers = false
     private let statusSync: @Sendable (URL) throws -> Void
     private let rootDirectory: URL
     private var active: [String: StatusRecord] = [:]
@@ -153,11 +157,75 @@ actor RecordingLibrary {
         try writeStatus(status, directory: directory)
     }
 
+    /// Cuts the end off a finished recording whose match ended `seconds` before the recording did
+    /// (an offline end the camera heard about late): the end becomes a finished recording of its
+    /// own that started at `startedAt`, and this one keeps what came before. Returns the new id, or
+    /// nil when there's nothing to cut (see `ArchiveSplitter.splitSequence`), or the recording isn't
+    /// a finished one still waiting for Photos. The new recording is in place, with its status,
+    /// before this one loses anything; if trimming then fails, both hold the end.
+    func splitTail(id: String, endedSecondsBeforeEnd seconds: Double, startedAt: Date) throws -> String? {
+        guard active[id] == nil else { throw RecordingLibraryError.activeRecording }
+        let directory = try recordingURL(id)
+        try requireDirectory(directory)
+        var status = try readStatus(directory)
+        guard status.id == id, status.completedAt != nil, status.failure == nil, status.photosAssetID == nil else { return nil }
+        let archive = try ArchiveSegmentStore.index(directory: directory)
+        guard let sequence = ArchiveSplitter.splitSequence(archive, endedSecondsBeforeEnd: seconds) else { return nil }
+        try prepareRoot()
+        let tailID = UUID().uuidString
+        // Not a recording's name until it's whole, so a list never shows it half made.
+        let staging = rootDirectory.appendingPathComponent("\(Self.splitPrefix)\(tailID)", isDirectory: true)
+        do {
+            let tail = try ArchiveSplitter.writeTail(of: directory, from: sequence, to: staging, availableBytes: freeSpace)
+            try writeStatus(StatusRecord(version: 1, id: tailID, createdAt: startedAt, completedAt: Date(),
+                                         summary: Summary(tail)), directory: staging)
+            // The commit point: from here the tail is a recording, so nothing below throws and the
+            // caller saves it.
+            try FileManager.default.moveItem(at: staging, to: try recordingURL(tailID))
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
+        do { try statusSync(rootDirectory) }
+        catch { Self.log.error("Split tail not synced: \(String(describing: error), privacy: .public)") }
+        let head: RecoveredArchive?
+        do { head = try ArchiveSplitter.trim(directory, before: sequence) }
+        catch {
+            // Never a loss: the tail is whole. The match file holds the end too, or (stopped after
+            // dropping it) exactly its own segments with a mirror too long to offer, so its save
+            // assembles from the pieces.
+            Self.log.error("Match file not trimmed after its split: \(String(describing: error), privacy: .public)")
+            head = try? ArchiveSegmentStore.index(directory: directory)
+        }
+        if let head {
+            status.summary = Summary(head)
+            do { try writeStatus(status, directory: directory) }
+            catch { Self.log.error("Trimmed match's summary not saved: \(String(describing: error), privacy: .public)") }
+        }
+        return tailID
+    }
+
     func list(excludingID: String? = nil) throws -> [RecordingEntry] {
         try prepareRoot()
+        sweepSplitLeftovers()
         return try FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)
             .filter { UUID(uuidString: $0.lastPathComponent) != nil && active[$0.lastPathComponent] == nil && $0.lastPathComponent != excludingID }
             .map { inspect($0) }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Once per launch: a split cut short leaves a `.split-*` tail that never became a recording (its
+    /// media is still whole in the match file) or `.drop-*` bundles in a match file.
+    private func sweepSplitLeftovers() {
+        guard !sweptSplitLeftovers else { return }
+        sweptSplitLeftovers = true
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: rootDirectory.path)) ?? [] {
+            let url = rootDirectory.appendingPathComponent(name)
+            if name.hasPrefix(Self.splitPrefix) {
+                try? FileManager.default.removeItem(at: url)
+            } else if UUID(uuidString: name) != nil, active[name] == nil, (try? requireDirectory(url)) != nil {
+                try? ArchiveSplitter.sweepDropped(url)
+            }
+        }
     }
 
     /// Moves the recording into Photos, named for when it started and `title` ("Eagles vs Hawks"),
@@ -243,10 +311,12 @@ actor RecordingLibrary {
         return destination
     }
 
-    /// Everything but the status and the part header, which say what the recording was.
+    /// Everything but the status and the part header, which say what the recording was. Includes
+    /// bundles a trim dropped but didn't get to delete.
     private func removeMedia(_ directory: URL) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasSuffix(".segment") || name == "manifest.json" || name == ArchiveSegmentStore.mirrorFileName {
+        for name in names where name.hasSuffix(".segment") || name.hasPrefix(ArchiveSplitter.dropPrefix)
+            || name == "manifest.json" || name == ArchiveSegmentStore.mirrorFileName {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }

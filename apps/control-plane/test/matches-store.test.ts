@@ -4,7 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import type { MatchCommand, MatchOperation } from '@scorebug/protocol';
-import { MatchStore, type MatchStoreOptions } from '../src/matches-store.js';
+import {
+  MatchStore,
+  QUEUED_COMMAND_MAX_AGE_MS,
+  type MatchStoreOptions,
+} from '../src/matches-store.js';
 import { openNodeSqlite } from './sqlite.js';
 
 const teams = {
@@ -105,13 +109,43 @@ it('serializes takeover against revision and rejects delayed commands from the o
     ).accepted,
   ).toBe(true);
 });
-it('rejects stale new points but permits querying an uncertain applied command', () => {
+it('accepts queued commands up to 14 hours old and rejects older ones', () => {
   const db = store();
   created(db);
-  expect(db.execute(command({ issuedAt: new Date(now - 10_001).toISOString() })).error).toBe(
-    'command_expired',
-  );
+  const old = db.execute(command({ issuedAt: new Date(now - 14 * 3_600_000 - 1).toISOString() }));
+  expect(old.error).toBe('command_expired');
   expect(db.get('game-1')?.revision).toBe(0);
+  const hour = db.execute(
+    command({ commandId: 'p2', issuedAt: new Date(now - 3_600_000).toISOString() }),
+  );
+  expect(hour.accepted).toBe(true);
+  expect(db.get('game-1')?.revision).toBe(1);
+});
+it('returns the stored outcome for a resent command hours later without moving the revision', () => {
+  let clock = now;
+  const db = new MatchStore(
+    openNodeSqlite(':memory:'),
+    'qa-credential-key-not-production',
+    () => clock,
+  );
+  stores.push(db);
+  created(db);
+  const first = db.execute(command());
+  expect(first.accepted).toBe(true);
+  clock += 13 * 3_600_000;
+  const again = db.execute(command());
+  expect(again).toEqual(first);
+  expect(db.get('game-1')?.revision).toBe(1);
+});
+it('returns the stored scoring state including history', () => {
+  const db = store();
+  created(db);
+  expect(db.scoring('nope')).toBeUndefined();
+  db.execute(command());
+  const state = db.scoring('game-1')!;
+  expect(state.revision).toBe(1);
+  expect(state.scoring.score.home).toBe(1);
+  expect(state.scoring.history).toHaveLength(1);
 });
 it('makes retried creation idempotent and refuses a reused ID with other content', () => {
   const db = store();
@@ -123,6 +157,36 @@ it('makes retried creation idempotent and refuses a reused ID with other content
   expect(() =>
     db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules, start: false }),
   ).toThrow('match_id_reused');
+});
+it('starts an offline-created match when it began, clamped to the queued-command window', () => {
+  const startOf = (id: string, startedAt: string) =>
+    store().create({ id, deviceId: 'phone-a', teams, rules, start: true, startedAt });
+  const tenMinutesAgo = new Date(now - 600_000).toISOString();
+  const kept = startOf('a', tenMinutesAgo);
+  expect(kept.startedAt).toBe(tenMinutesAgo);
+  expect(kept.createdAt).toBe(new Date(now).toISOString());
+  expect(startOf('b', new Date(now - 20 * 3_600_000).toISOString()).startedAt).toBe(
+    new Date(now - QUEUED_COMMAND_MAX_AGE_MS).toISOString(),
+  );
+  expect(startOf('c', new Date(now + 3_600_000).toISOString()).startedAt).toBe(
+    new Date(now).toISOString(),
+  );
+});
+it('retries a create with a start time idempotently, and refuses a different start time', () => {
+  const db = store();
+  const body = {
+    id: 'game-1',
+    deviceId: 'phone-a',
+    teams,
+    rules,
+    start: true,
+    startedAt: new Date(now - 600_000).toISOString(),
+  };
+  const first = db.create(body);
+  expect(db.create({ ...body })).toEqual(first);
+  expect(() => db.create({ ...body, startedAt: new Date(now - 300_000).toISOString() })).toThrow(
+    'match_id_reused',
+  );
 });
 it('rolls back score and receipt together if the transaction cannot persist the outcome', () => {
   const dir = mkdtempSync(join(tmpdir(), 'scorebug-rollback-'));
@@ -399,6 +463,81 @@ it('ending a match reports it and stamps endedAt', () => {
   });
   expect(applied.at(-1)).toMatchObject({ started: false, ended: true });
   expect(db.nextMatch(null)).toBeUndefined();
+});
+
+function runAt(
+  h: ReturnType<typeof scheduleStore>,
+  gameId: string,
+  operation: MatchOperation,
+  issuedAt: number,
+) {
+  const match = h.db.get(gameId)!;
+  return h.db.execute({
+    commandId: `q${issuedAt}-${operation.type}`,
+    gameId,
+    deviceId: 'phone-a',
+    expectedRevision: match.revision,
+    scorerEpoch: match.scorer.epoch,
+    issuedAt: new Date(issuedAt).toISOString(),
+    operation,
+  });
+}
+
+it('a match ended offline is stamped with when the command was issued', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('a'), start: true });
+  h.db.issueCredential('a', 'phone-a');
+  h.clock.now += HOUR;
+  const issued = h.clock.now - 3 * 60_000;
+  const outcome = runAt(h, 'a', { type: 'end_match', reason: 'done' }, issued);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.endedAt).toBe(new Date(issued).toISOString());
+  expect(h.applied.at(-1)?.match.endedAt).toBe(new Date(issued).toISOString());
+});
+
+it('a queued start before the match existed is clamped to its creation', () => {
+  const h = scheduleStore();
+  h.clock.now += HOUR;
+  h.db.create({ ...creation('b'), start: false });
+  h.db.issueCredential('b', 'phone-a');
+  h.clock.now += HOUR;
+  const outcome = runAt(h, 'b', { type: 'start_match' }, h.clock.now - 2 * HOUR);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.startedAt).toBe(new Date(now + HOUR).toISOString());
+});
+
+it('a queued first point stamps startedAt with its issue time', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('b'), start: false });
+  h.db.issueCredential('b', 'phone-a');
+  h.clock.now += HOUR;
+  const issued = h.clock.now - 10 * 60_000;
+  const outcome = runAt(h, 'b', { type: 'award_point', side: 'home' }, issued);
+  expect(outcome.snapshot.startedAt).toBe(new Date(issued).toISOString());
+});
+
+it('an issuedAt up to 5 s in the future is clamped to now', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('a'), start: true });
+  h.db.issueCredential('a', 'phone-a');
+  h.clock.now += HOUR;
+  const outcome = runAt(h, 'a', { type: 'end_match', reason: 'done' }, h.clock.now + 4000);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.endedAt).toBe(new Date(h.clock.now).toISOString());
+});
+
+it('endedAt is never before startedAt', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('a'), start: false });
+  h.db.issueCredential('a', 'phone-a');
+  h.clock.now += HOUR;
+  const startIssued = h.clock.now - 10 * 60_000;
+  runAt(h, 'a', { type: 'start_match' }, startIssued);
+  // A queued end issued before the queued start (device clock wobble) is clamped up to it.
+  const outcome = runAt(h, 'a', { type: 'end_match', reason: 'done' }, startIssued - 60_000);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.startedAt).toBe(new Date(startIssued).toISOString());
+  expect(outcome.snapshot.endedAt).toBe(new Date(startIssued).toISOString());
 });
 
 it('edits, reorders and deletes only upcoming matches', () => {

@@ -7,8 +7,16 @@ import ScorebugCore
 actor FakeScorebugServer {
     struct Match {
         var snapshot: MatchSnapshot
-        var history: [(MatchScore, [MatchSetResult])] = []
+        /// The scoring state behind the snapshot, with its undo history, as the server keeps it.
+        var scoring: ScoringState
+        /// Each command's outcome by ID, so a resend gets the first answer.
         var receipts: [String: CommandOutcome] = [:]
+
+        init(snapshot: MatchSnapshot) {
+            self.snapshot = snapshot
+            scoring = ScoringState(score: snapshot.score, completedSets: snapshot.completedSets, history: [],
+                                   status: snapshot.status == .ended ? .ended : .active, endReason: snapshot.endReason)
+        }
     }
 
     struct FakeTeam {
@@ -56,9 +64,13 @@ actor FakeScorebugServer {
     var inviteCodes: [String: String] = [:] // code → gameId
     var requests: [(method: String, path: String, body: [String: Any]?, token: String?)] = []
     var dropNextReply = false
-    /// Matches whose commands and receipts never get through, as on a dead connection.
+    /// Matches whose commands never get through, as on a dead connection.
     var unreachableCommands: Set<String> = []
     var failNextWith: URLError.Code?
+    /// Every request fails as it does on a phone with no connection.
+    var offline = false
+    /// The server's clock minus this machine's (a phone 30 s fast is -30).
+    var clockSkew: TimeInterval = 0
     var creationBodies: [[String: Any]] = []
 
     /// What `GET /v1/teams/{id}/camera/frame` answers, one reply per request, then 204 once they run out.
@@ -85,6 +97,8 @@ actor FakeScorebugServer {
         if let teamId { addTeam(teamId, name: teams[teamId]?.team.name ?? "Team", member: person.id, role: .owner) }
     }
     func set(failNextWith code: URLError.Code?) { failNextWith = code }
+    func set(offline: Bool) { self.offline = offline }
+    func set(clockSkew: TimeInterval) { self.clockSkew = clockSkew }
     func set(commandsUnreachable gameId: String, _ on: Bool = true) {
         if on { unreachableCommands.insert(gameId) } else { unreachableCommands.remove(gameId) }
     }
@@ -124,6 +138,13 @@ actor FakeScorebugServer {
         match.snapshot.revision += 1
         matches[gameId] = match
         if let teamId = matchTeams[gameId] { setStream(teamId) { $0.onAir = gameId } }
+    }
+    /// Another phone's command, made against the match as the server has it now.
+    @discardableResult func run(_ operation: MatchOperation, on gameId: String, by deviceId: String) -> CommandOutcome {
+        let snapshot = matches[gameId]!.snapshot
+        return execute(MatchCommand(commandId: UUID().uuidString, gameId: gameId, deviceId: deviceId,
+                                    expectedRevision: snapshot.revision, scorerEpoch: snapshot.scorer.epoch,
+                                    issuedAt: now(), operation: operation))
     }
     /// A channel connected by `email`, set as `teamId`'s channel.
     func addChannel(_ id: String, title: String, by email: String, team teamId: String? = nil, status: YouTubeStatus = .ready) {
@@ -207,7 +228,7 @@ actor FakeScorebugServer {
         if let token, current != nil { sessions[token] = nil; revokedSessions.append(token) }
         let issued = "session-\(nextNumber())"
         sessions[issued] = person.id
-        return (200, ["token": issued, "person": encode(person), "serverTime": Self.now()])
+        return (200, ["token": issued, "person": encode(person), "serverTime": now()])
     }
     func snapshot(_ id: String) -> MatchSnapshot? { matches[id]?.snapshot }
     func issueCredential(gameId: String, deviceId: String, role: MatchRole) -> MatchCredential {
@@ -221,12 +242,12 @@ actor FakeScorebugServer {
             .compactMap { ($0.body?["operation"] as? [String: Any])?["type"] as? String }
     }
 
-    static func now() -> String {
-        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.string(from: Date())
-    }
+    /// The server's clock: this machine's, plus `set(clockSkew:)`.
+    var clock: Date { Date().addingTimeInterval(clockSkew) }
+    func now() -> String { ISO8601DateFormatter.fractional.string(from: clock) }
 
     func respond(_ request: URLRequest) throws -> (Data, URLResponse) {
+        if offline { throw URLError(.notConnectedToInternet) }
         if let code = failNextWith { failNextWith = nil; throw URLError(code) }
         let path = request.url!.path
         let segments = path.split(separator: "/").map(String.init)
@@ -283,7 +304,7 @@ actor FakeScorebugServer {
             people[person.id] = person
             let issued = "session-\(nextNumber())"
             sessions[issued] = person.id
-            return (201, ["token": issued, "person": encode(person), "serverTime": Self.now()])
+            return (201, ["token": issued, "person": encode(person), "serverTime": now()])
         case ("POST", ["auth", "apple"]):
             // The fake identity token is `apple|<subject>|<email>|<hashed nonce>`.
             let parts = (body["identityToken"] as? String ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
@@ -306,7 +327,7 @@ actor FakeScorebugServer {
             if let name, name.isEmpty || name.count > 64 { return (400, ["error": "invalid_request"]) }
             person.name = name
             people[person.id] = person
-            return (200, ["person": encode(person), "serverTime": Self.now()])
+            return (200, ["person": encode(person), "serverTime": now()])
         case ("DELETE", ["auth", "session"]):
             guard let token, sessions.removeValue(forKey: token) != nil else { return (401, ["error": "unauthorized"]) }
             revokedSessions.append(token)
@@ -332,12 +353,12 @@ actor FakeScorebugServer {
             let linked = identities.filter { $0.value == person.id }.keys.sorted().map { key in
                 ["provider": String(key.split(separator: ":")[0]), "email": (identityEmails[key] ?? nil) ?? NSNull()] as [String: Any]
             }
-            return (200, ["person": encode(person), "identities": linked, "teams": encode(mine), "serverTime": Self.now()])
+            return (200, ["person": encode(person), "identities": linked, "teams": encode(mine), "serverTime": now()])
         case ("POST", ["teams"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             let id = "team-\(teams.count + 1)"
             addTeam(id, name: body["name"] as? String ?? "", member: person.id, role: .owner)
-            return (201, ["team": encode(teams[id]!.team), "role": "owner", "serverTime": Self.now()])
+            return (201, ["team": encode(teams[id]!.team), "role": "owner", "serverTime": now()])
         case ("POST", ["team-invites", "accept"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             guard let code = TeamInviteCode.normalize(body["code"] as? String ?? ""), let invite = teamInvites[code] else {
@@ -345,10 +366,10 @@ actor FakeScorebugServer {
             }
             if let email = invite.email, email != person.email { return (403, ["error": "invite_email_mismatch"]) }
             addTeam(invite.teamId, name: "", member: person.id, role: teams[invite.teamId]?.roles[person.id] ?? .member)
-            return (200, ["team": encode(teams[invite.teamId]!.team), "role": "member", "serverTime": Self.now()])
+            return (200, ["team": encode(teams[invite.teamId]!.team), "role": "member", "serverTime": now()])
         case ("POST", ["youtube", "connect"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
-            return (200, ["url": "https://accounts.google.test/o/oauth2/v2/auth?state=\(person.id)", "serverTime": Self.now()])
+            return (200, ["url": "https://accounts.google.test/o/oauth2/v2/auth?state=\(person.id)", "serverTime": now()])
         case ("POST", ["youtube", "connections"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             guard let owner = youtubeTickets.removeValue(forKey: body["ticket"] as? String ?? ""), owner == person.id else {
@@ -359,17 +380,17 @@ actor FakeScorebugServer {
             let id = connections.first { $0.value.personId == person.id && $0.value.connection.channelTitle == title }?.key ?? "conn-\(connections.count + 1)"
             connections[id] = (person.id, YouTubeConnection(id: id, channelId: "UC-\(id)", channelTitle: title, channelThumbnail: nil,
                                                            status: nextChannelStatus, createdAt: "t", updatedAt: "t"))
-            return (201, ["connection": encode(connections[id]!.connection), "serverTime": Self.now()])
+            return (201, ["connection": encode(connections[id]!.connection), "serverTime": now()])
         case ("GET", ["youtube", "connections"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             let mine = connections.values.filter { $0.personId == person.id }.map(\.connection).sorted { $0.id < $1.id }
-            return (200, ["connections": encode(mine), "serverTime": Self.now()])
+            return (200, ["connections": encode(mine), "serverTime": now()])
         case ("POST", let p) where p.count == 4 && p[0] == "youtube" && p[3] == "check":
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             guard var entry = connections[p[2]], entry.personId == person.id else { return (404, ["error": "connection_not_found"]) }
             if entry.connection.status == .liveDisabled { entry.connection.status = .ready }
             connections[p[2]] = entry
-            return (200, ["connection": encode(entry.connection), "serverTime": Self.now()])
+            return (200, ["connection": encode(entry.connection), "serverTime": now()])
         case ("PUT", let p) where p.count == 3 && p[0] == "teams" && p[2] == "youtube":
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             guard let role = teams[p[1]]?.roles[person.id] else { return (404, ["error": "team_not_found"]) }
@@ -380,7 +401,7 @@ actor FakeScorebugServer {
             } else {
                 teamChannels[p[1]] = nil
             }
-            return (200, ["youtube": teamYouTube(p[1]), "serverTime": Self.now()])
+            return (200, ["youtube": teamYouTube(p[1]), "serverTime": now()])
         case (_, let p) where p.count >= 2 && p[0] == "teams" && (p.count < 3 || p[2] != "matches"):
             return teamRoute(method: method, parts: p, body: body, token: token)
         case (_, let p) where p.count >= 3 && p[0] == "teams" && p[2] == "matches":
@@ -392,13 +413,13 @@ actor FakeScorebugServer {
                   let match = matches[gameId] else { return (401, ["error": "invite_invalid"]) }
             guard match.snapshot.status != .ended else { return (410, ["error": "match_ended"]) }
             let credential = issueCredential(gameId: gameId, deviceId: body["deviceId"] as? String ?? "", role: .score)
-            return (200, ["credential": encode(credential), "snapshot": encode(match.snapshot), "serverTime": Self.now()])
+            return (200, ["credential": encode(credential), "snapshot": encode(match.snapshot), "serverTime": now()])
         case ("GET", let p) where p.count == 2 && p[0] == "matches":
             guard let credential = credentials[token ?? ""], credential.gameId == p[1], let match = matches[p[1]] else { return (401, ["error": "unauthorized"]) }
-            return (200, ["snapshot": encode(match.snapshot), "stream": encode(streamView(matchTeams[p[1]] ?? "")), "serverTime": Self.now()])
-        case ("GET", let p) where p.count == 4 && p[0] == "matches" && p[2] == "commands":
-            guard let receipt = matches[p[1]]?.receipts[p[3]] else { return (404, ["error": "command_not_found"]) }
-            return (200, encode(receipt))
+            return (200, ["snapshot": encode(match.snapshot), "stream": encode(streamView(matchTeams[p[1]] ?? "")), "serverTime": now()])
+        case ("GET", let p) where p.count == 3 && p[0] == "matches" && p[2] == "scoring":
+            guard let credential = credentials[token ?? ""], credential.gameId == p[1], let match = matches[p[1]] else { return (401, ["error": "unauthorized"]) }
+            return (200, encode(ScoringStateResponse(revision: match.snapshot.revision, scoring: match.scoring)))
         case ("POST", let p) where p.count == 3 && p[0] == "matches" && p[2] == "commands":
             guard let credential = credentials[token ?? ""], credential.gameId == p[1] else { return (401, ["error": "unauthorized"]) }
             let command = try! JSONDecoder().decode(MatchCommand.self, from: JSONSerialization.data(withJSONObject: body))
@@ -422,7 +443,7 @@ actor FakeScorebugServer {
                 ["personId": id, "name": people[id]?.name ?? NSNull(), "email": (people[id]?.email).map { $0 as Any } ?? NSNull(), "role": role.rawValue] as [String: Any]
             }
             var result: [String: Any] = ["team": encode(team.team), "role": role.rawValue, "members": members,
-                                         "youtube": teamYouTube(team.team.id), "serverTime": Self.now()]
+                                         "youtube": teamYouTube(team.team.id), "serverTime": now()]
             if owner { result["invites"] = invitesJSON() }
             return (200, result)
         case ("PATCH", []):
@@ -435,20 +456,20 @@ actor FakeScorebugServer {
                 team.team.slug = slug
             }
             teams[team.team.id] = team
-            return (200, ["team": encode(team.team), "serverTime": Self.now()])
+            return (200, ["team": encode(team.team), "serverTime": now()])
         case ("POST", ["invites"]):
             guard owner else { return (403, ["error": "owner_required"]) }
             let code = "ABCD\(2345 + teamInvites.count)".replacingOccurrences(of: "0", with: "Z").replacingOccurrences(of: "1", with: "Y")
             addTeamInvite(code: code, teamId: team.team.id, email: body["email"] as? String)
             let invite = invitesJSON().first { $0["id"] as? String == "inv-\(code)" }!
             return (201, ["invite": invite, "code": "\(code.prefix(4))-\(code.suffix(4))", "link": "https://scorebug.live/invite/\(code)",
-                          "serverTime": Self.now()])
+                          "serverTime": now()])
         case ("DELETE", let rest) where rest.count == 2 && rest[0] == "invites":
             guard owner else { return (403, ["error": "owner_required"]) }
             guard let code = teamInvites.first(where: { $0.value.id == rest[1] })?.key else { return (404, ["error": "invite_not_found"]) }
             teamInvites[code] = nil
             return (200, ["invite": ["id": rest[1], "teamId": team.team.id, "email": NSNull(), "createdAt": "t", "expiresAt": "t", "revokedAt": "t"],
-                          "serverTime": Self.now()])
+                          "serverTime": now()])
         case ("GET", ["schedule"]):
             return (200, schedule(team.team.id))
         case ("POST", ["schedule", "order"]):
@@ -467,20 +488,20 @@ actor FakeScorebugServer {
                 $0.state = .live; $0.startedAt = Date(); $0.endsAt = Date().addingTimeInterval(14 * 3600)
                 $0.health = StreamHealth(status: .good, rung: .p1080, backlogMs: 120, updatedAt: Date())
             }
-            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": Self.now()])
+            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": now()])
         case ("POST", ["stream", "end"]):
             guard owner else { return (403, ["error": "owner_required"]) }
             setStream(team.team.id) { $0.state = .off; $0.startedAt = nil; $0.endsAt = nil; $0.health = nil }
-            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": Self.now()])
+            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": now()])
         case ("POST", ["stream", "extend"]):
             guard owner else { return (403, ["error": "owner_required"]) }
             guard streams[team.team.id]?.state == .live else { return (409, ["error": "stream_off"]) }
             setStream(team.team.id) { $0.endsAt = max($0.endsAt ?? Date(), Date()).addingTimeInterval(2 * 3600) }
-            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": Self.now()])
+            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": now()])
         case ("PATCH", ["stream"]):
             guard owner else { return (403, ["error": "owner_required"]) }
             setStream(team.team.id) { $0.showCamera = body["showCameraBetweenMatches"] as? Bool ?? false }
-            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": Self.now()])
+            return (200, ["stream": encode(streamView(team.team.id)), "serverTime": now()])
         case ("POST", ["camera"]):
             let epoch = (streams[team.team.id]?.camera?.epoch ?? 0) + 1
             setStream(team.team.id) {
@@ -530,7 +551,7 @@ actor FakeScorebugServer {
         let open = all.filter { $0.status != .ended }.sorted(by: Self.nextFirst)
         let ended = all.filter { $0.status == .ended }.sorted { ($0.endedAt ?? .distantPast) > ($1.endedAt ?? .distantPast) }
         return ["matches": (open + ended).map(encode), "stream": encode(streamView(teamId)),
-                "defaultRules": defaultRules[teamId].map(encode) ?? NSNull(), "serverTime": Self.now()]
+                "defaultRules": defaultRules[teamId].map(encode) ?? NSNull(), "serverTime": now()]
     }
 
     private func cameraState(_ team: Team, epoch: Int) -> Any {
@@ -563,22 +584,22 @@ actor FakeScorebugServer {
             if let existing = matches[creation.id] {
                 guard matchTeams[creation.id] == teamId else { return (409, ["error": "match_id_reused"]) }
                 let credential = issueCredential(gameId: creation.id, deviceId: creation.deviceId, role: .score)
-                return (201, ["snapshot": encode(existing.snapshot), "credential": encode(credential), "serverTime": Self.now()])
+                return (201, ["snapshot": encode(existing.snapshot), "credential": encode(credential), "serverTime": now()])
             }
             let order = (self.teamMatches(teamId).map(\.order).max() ?? 0) + 1
-            let snapshot = MatchSnapshot(id: creation.id, createdAt: Self.now(), revision: 0, teams: creation.teams, rules: creation.rules,
+            let snapshot = MatchSnapshot(id: creation.id, createdAt: now(), revision: 0, teams: creation.teams, rules: creation.rules,
                                          score: MatchScore(home: 0, away: 0, set: 1, homeSets: 0, awaySets: 0), completedSets: [],
                                          status: creation.start ? .active : .upcoming, endReason: nil, canUndo: false,
                                          scorer: MatchScorer(deviceId: creation.deviceId, epoch: 1),
                                          scorebugStyle: creation.scorebugStyle ?? .bar, scheduledAt: creation.scheduledAt, order: order,
                                          tournament: creation.tournament, court: creation.court,
-                                         startedAt: creation.start ? Date() : nil)
+                                         startedAt: creation.start ? creation.startedAt ?? Date() : nil)
             matches[creation.id] = Match(snapshot: snapshot)
             matchTeams[creation.id] = teamId
             defaultRules[teamId] = creation.rules
             if creation.start { setStream(teamId) { $0.onAir = creation.id } }
             let credential = issueCredential(gameId: creation.id, deviceId: creation.deviceId, role: .score)
-            return (201, ["snapshot": encode(snapshot), "credential": encode(credential), "serverTime": Self.now()])
+            return (201, ["snapshot": encode(snapshot), "credential": encode(credential), "serverTime": now()])
         case ("PATCH", let p) where p.count == 1:
             guard var match = teamMatches[p[0]] else { return (404, ["error": "match_not_found"]) }
             guard match.snapshot.status == .upcoming else { return (409, ["error": "match_started"]) }
@@ -588,7 +609,7 @@ actor FakeScorebugServer {
             match.snapshot.tournament = edit.tournament; match.snapshot.court = edit.court
             match.snapshot.revision += 1
             matches[p[0]] = match
-            return (200, ["snapshot": encode(match.snapshot), "serverTime": Self.now()])
+            return (200, ["snapshot": encode(match.snapshot), "serverTime": now()])
         case ("DELETE", let p) where p.count == 1:
             guard let match = teamMatches[p[0]] else { return (404, ["error": "match_not_found"]) }
             guard match.snapshot.status == .upcoming else { return (409, ["error": "match_started"]) }
@@ -597,7 +618,7 @@ actor FakeScorebugServer {
         case ("POST", let p) where p.count == 2 && p[1] == "join":
             guard let match = teamMatches[p[0]] else { return (404, ["error": "match_not_found"]) }
             let credential = issueCredential(gameId: p[0], deviceId: body["deviceId"] as? String ?? "", role: .score)
-            return (200, ["snapshot": encode(match.snapshot), "credential": encode(credential), "serverTime": Self.now()])
+            return (200, ["snapshot": encode(match.snapshot), "credential": encode(credential), "serverTime": now()])
         case ("POST", let p) where p.count == 2 && p[1] == "invites":
             guard teamMatches[p[0]] != nil else { return (404, ["error": "match_not_found"]) }
             inviteCodes["K7P4QX"] = p[0]
@@ -613,6 +634,7 @@ actor FakeScorebugServer {
         let scheduledAt: String?; let tournament: String?; let court: String?
     }
 
+    /// The server's `execute`: the same checks in the same order, the scoring engine for the score.
     private func execute(_ command: MatchCommand) -> CommandOutcome {
         var match = matches[command.gameId]!
         if let receipt = match.receipts[command.commandId] { return receipt }
@@ -624,42 +646,31 @@ actor FakeScorebugServer {
         }
         let upcoming = s.status == .upcoming
         let seat = command.operation == .takeOver || (command.operation == .startMatch && upcoming)
-        if s.status == .ended { return reject("match_ended") }
+        if match.scoring.status == .ended { return reject("match_ended") }
+        // As the server: a command from more than 5 s in its future.
+        let age = clock.timeIntervalSince(ISO8601DateFormatter.fractional.date(from: command.issuedAt) ?? .distantFuture)
+        if age < -5 { return reject("clock_skew") }
         if command.expectedRevision != s.revision { return reject("revision_conflict") }
         if command.scorerEpoch != s.scorer.epoch || (!seat && command.deviceId != s.scorer.deviceId) { return reject("scorer_changed") }
-        let setsToWin = (s.rules.bestOf + 1) / 2
-        if seat { s.scorer = MatchScorer(deviceId: command.deviceId, epoch: s.scorer.epoch + 1) }
-        switch command.operation {
-        case .takeOver, .startMatch:
-            break
-        case .endMatch(let reason):
-            s.status = .ended; s.endReason = reason
-        case .undo:
-            guard let previous = match.history.popLast() else { return reject("nothing_to_undo") }
-            s.score = previous.0; s.completedSets = previous.1
-        case .awardPoint(let side):
-            if s.score.homeSets >= setsToWin || s.score.awaySets >= setsToWin { return reject("match_already_won") }
-            match.history.append((s.score, s.completedSets))
-            if side == .home { s.score.home += 1 } else { s.score.away += 1 }
-        case .endSet(let override, let reason):
-            if s.score.homeSets >= setsToWin || s.score.awaySets >= setsToWin { return reject("match_already_won") }
-            if s.score.home == s.score.away { return reject("tied_set") }
-            if (override == nil) != (reason == nil) { return reject("invalid_override") }
-            guard let winner = override ?? Self.setWinner(s) else { return reject("set_not_won") }
-            match.history.append((s.score, s.completedSets))
-            s.completedSets.append(MatchSetResult(set: s.score.set, home: s.score.home, away: s.score.away, winner: winner, overrideReason: reason))
-            if winner == .home { s.score.homeSets += 1 } else { s.score.awaySets += 1 }
-            if s.score.homeSets < setsToWin && s.score.awaySets < setsToWin {
-                s.score.home = 0; s.score.away = 0; s.score.set += 1
-            }
+        do {
+            match.scoring = try ScoringEngine.apply(command.operation, to: match.scoring, rules: s.rules)
+        } catch let refusal as ScoringError {
+            return reject(refusal.code)
+        } catch {
+            return reject("invalid_request")
         }
+        if seat { s.scorer = MatchScorer(deviceId: command.deviceId, epoch: s.scorer.epoch + 1) }
+        // Stamped with when the command was issued, never in the future.
+        let issuedAt = min(clock, ISO8601DateFormatter.fractional.date(from: command.issuedAt) ?? clock)
         let started = upcoming && command.operation != .takeOver
-        if started { s.status = .active; s.startedAt = Date() }
-        if s.status == .ended { s.endedAt = Date() }
+        if started { s.status = .active; s.startedAt = issuedAt }
+        if match.scoring.status == .ended { s.status = .ended; s.endedAt = issuedAt }
+        s.score = match.scoring.score
+        s.completedSets = match.scoring.completedSets
+        s.endReason = match.scoring.endReason
         s.revision += 1
-        s.canUndo = !match.history.isEmpty
-        let decided = s.score.homeSets >= setsToWin || s.score.awaySets >= setsToWin
-        s.pendingSetEnd = s.status == .active && !decided ? Self.setWinner(s).map(PendingSetEnd.init(winner:)) : nil
+        s.canUndo = s.status == .active && match.scoring.canUndo
+        s.pendingSetEnd = s.status == .active ? ScoringEngine.pendingSetEnd(match.scoring, rules: s.rules) : nil
         match.snapshot = s
         let outcome = CommandOutcome(commandId: command.commandId, accepted: true, error: nil, snapshot: s)
         match.receipts[command.commandId] = outcome
@@ -675,30 +686,27 @@ actor FakeScorebugServer {
         return outcome
     }
 
-    static func setWinner(_ s: MatchSnapshot) -> MatchSide? {
-        let target = s.score.set == s.rules.bestOf ? s.rules.decidingPointsToWin : s.rules.pointsToWin
-        let high = max(s.score.home, s.score.away)
-        guard s.score.home != s.score.away, high >= target, abs(s.score.home - s.score.away) >= s.rules.winBy else { return nil }
-        return s.score.home > s.score.away ? .home : .away
-    }
-
-    /// Jumps a match straight to a score (test setup only).
-    /// A change that isn't the score, like going live.
-    /// Another phone ends a match.
-    func end(_ gameId: String) {
+    /// Another phone ends a match, at `endedAt` (earlier for an end made offline and synced now).
+    func end(_ gameId: String, at endedAt: Date = Date()) {
         guard var match = matches[gameId], match.snapshot.status != .ended else { return }
         match.snapshot.status = .ended
-        match.snapshot.endedAt = Date()
+        match.snapshot.endedAt = endedAt
+        match.snapshot.canUndo = false
+        match.snapshot.pendingSetEnd = nil
         match.snapshot.revision += 1
+        match.scoring.status = .ended
         matches[gameId] = match
         if let teamId = matchTeams[gameId], streams[teamId]?.onAir == gameId { setStream(teamId) { $0.onAir = nil } }
     }
+    /// A change that isn't the score, like going live.
     func bumpRevision(_ id: String) { matches[id]?.snapshot.revision += 1 }
+    /// Jumps a match straight to a score (test setup only).
     func force(_ gameId: String, home: Int, away: Int, set: Int = 1, homeSets: Int = 0, awaySets: Int = 0) {
         guard var match = matches[gameId] else { return }
         match.snapshot.score = MatchScore(home: home, away: away, set: set, homeSets: homeSets, awaySets: awaySets)
+        match.scoring.score = match.snapshot.score
         match.snapshot.revision += 1
-        match.snapshot.pendingSetEnd = Self.setWinner(match.snapshot).map(PendingSetEnd.init(winner:))
+        match.snapshot.pendingSetEnd = ScoringEngine.pendingSetEnd(match.scoring, rules: match.snapshot.rules)
         matches[gameId] = match
     }
 }

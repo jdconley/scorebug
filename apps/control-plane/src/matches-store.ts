@@ -18,6 +18,7 @@ import type {
   MatchStatus,
   ScorebugStyle,
   ScoringState,
+  ScoringStateResponse,
   Teams,
 } from '@scorebug/protocol';
 import {
@@ -43,6 +44,11 @@ export type CreateMatch = {
   scorebugStyle?: ScorebugStyle | undefined;
   /** Start it now (the creator scores it) rather than add it to the schedule as upcoming. */
   start: boolean;
+  /**
+   * When an offline-created match really started (ISO, UTC). Only with `start`; kept within
+   * [now - QUEUED_COMMAND_MAX_AGE_MS, now]. Absent: the server's now.
+   */
+  startedAt?: string | undefined;
   scheduledAt?: string | null | undefined;
   tournament?: string | null | undefined;
   court?: string | null | undefined;
@@ -66,6 +72,14 @@ export type MatchChange = {
 };
 /** A database written by a newer schema is refused rather than misread. */
 const SCHEMA_VERSION = 6;
+/** Offline scoring queues commands until the network returns; the team stream's 14 h safety cap bounds it. */
+export const QUEUED_COMMAND_MAX_AGE_MS = 14 * 60 * 60 * 1000;
+
+/** A reported start time, kept within what a queued command could honestly claim. */
+function startedAtFor(reported: string | undefined, now: number): string {
+  const at = reported === undefined ? now : Date.parse(reported);
+  return new Date(Math.min(now, Math.max(now - QUEUED_COMMAND_MAX_AGE_MS, at))).toISOString();
+}
 export const INVITE_TTL_MS = 6 * 60 * 60 * 1000;
 /** The schedule keeps ended matches this long. */
 const ENDED_KEPT_MS = 24 * 60 * 60 * 1000;
@@ -294,6 +308,11 @@ export class MatchStore {
     );
     return row ? (JSON.parse(row.value) as MatchRules) : null;
   }
+  /** Full scoring state, with undo history, so an offline scorer can keep undoing locally. */
+  scoring(id: string): ScoringStateResponse | undefined {
+    const match = this.find(id);
+    return match ? { revision: match.revision, scoring: match.scoring } : undefined;
+  }
   create(input: CreateMatch): MatchSnapshot {
     return this.transaction(() => {
       const existing = this.find(input.id);
@@ -316,7 +335,7 @@ export class MatchStore {
         order: this.lastOrder() + 1,
         tournament: input.tournament ?? null,
         court: input.court ?? null,
-        startedAt: input.start ? createdAt : null,
+        startedAt: input.start ? startedAtFor(input.startedAt, this.now()) : null,
         endedAt: null,
         creationRequest: canonical(input),
       };
@@ -590,7 +609,7 @@ export class MatchStore {
       if (!canScore) error = 'scoring_access_required';
       else if (match.scoring.status === 'ended') error = 'match_ended';
       else if (!Number.isFinite(age) || age < -5000) error = 'clock_skew';
-      else if (age > 10_000) error = 'command_expired';
+      else if (age > QUEUED_COMMAND_MAX_AGE_MS) error = 'command_expired';
       else if (command.expectedRevision !== match.revision) error = 'revision_conflict';
       else if (
         command.scorerEpoch !== match.scorer.epoch ||
@@ -606,14 +625,19 @@ export class MatchStore {
           else if (operation.type !== 'take_over' && operation.type !== 'start_match')
             match.scoring = applyScoringOperation(match.scoring, match.rules, operation);
           // Starting it, or scoring its first point, makes an upcoming match active.
-          const at = new Date(this.now()).toISOString();
+          // Stamped with when the command was issued (a queued one keeps when it happened), kept
+          // within [floor, now]: never before the match existed / started, never in the future.
+          const stamp = (floor: string) =>
+            new Date(
+              Math.min(this.now(), Math.max(Date.parse(floor), Date.parse(command.issuedAt))),
+            ).toISOString();
           started =
             status === 'upcoming' &&
             operation.type !== 'take_over' &&
             operation.type !== 'set_scorebug_style';
-          if (started) match.startedAt = at;
+          if (started) match.startedAt = stamp(match.createdAt);
           ended = match.scoring.status === 'ended';
-          if (ended) match.endedAt = at;
+          if (ended) match.endedAt = stamp(match.startedAt ?? match.createdAt);
           match.revision++;
           this.save(match);
         } catch (cause) {

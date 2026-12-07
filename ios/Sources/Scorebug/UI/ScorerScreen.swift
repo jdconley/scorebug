@@ -2,8 +2,9 @@ import ScorebugCore
 import SwiftUI
 
 /// Scoring the team's matches one after another, or one match joined with a code. Portrait.
-/// Top to bottom: leave, the stream's status and the menu; the match picker; for a team member,
-/// the camera's picture (shut to one row, or open no taller than 180 pt); then the two
+/// Top to bottom: leave, the stream's status and the menu; the match header with connection /
+/// sync state and the match picker; for a team member, the camera's picture (shut to one row,
+/// or open no taller than 180 pt); any sticky discard notice or problem; then the two
 /// team-colored halves (left and right as the court is filmed) once the match has started, or,
 /// between matches, the next match with Start match.
 struct ScorerScreen: View {
@@ -38,7 +39,7 @@ struct ScorerScreen: View {
                 ScorerCameraPreview(access: access, endpoint: endpoint, cameraName: day.stream?.camera?.deviceName,
                                     canWatch: day.stream?.state == .live && team != nil) { watching = true }
             }
-            if let message = day.problem {
+            if let message = day.problem, !day.problemIsConnection {
                 ProblemNote(text: message).accessibilityIdentifier("scorer.dayProblem")
             }
             content
@@ -90,7 +91,13 @@ struct ScorerScreen: View {
                 .accessibilityLabel("Leave")
                 .accessibilityIdentifier("scorer.leave")
             Spacer(minLength: 4)
-            if let stream = day.stream { StreamChip(stream: stream) }
+            if let stream = day.stream {
+                if let board = day.board {
+                    BoardStreamChip(board: board, stream: stream)
+                } else if !day.problemIsConnection {
+                    StreamChip(stream: stream)
+                }
+            }
             Spacer(minLength: 4)
             menu
         }
@@ -100,7 +107,12 @@ struct ScorerScreen: View {
     /// End set and End match while scoring, and the team's watch link.
     @ViewBuilder private var menu: some View {
         let board = day.board.flatMap { $0.isActive ? $0 : nil }
-        if board != nil || team != nil {
+        #if DEBUG
+        let hasDebug = OfflineDebugSwitch.enabled
+        #else
+        let hasDebug = false
+        #endif
+        if board != nil || team != nil || hasDebug {
             Menu {
                 if let board {
                     Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
@@ -112,6 +124,15 @@ struct ScorerScreen: View {
                 if team != nil {
                     WatchLinkMenuItem { sharingLink = true }.accessibilityIdentifier("scorer.watchLink")
                 }
+                #if DEBUG
+                if OfflineDebugSwitch.enabled {
+                    Button { OfflineDebugSwitch.toggle() } label: {
+                        Label(DebugOfflineSwitch.isOffline ? "Go online (Debug)" : "Go offline (Debug)",
+                              systemImage: DebugOfflineSwitch.isOffline ? "wifi" : "wifi.slash")
+                    }
+                    .accessibilityIdentifier("debug.offlineSwitch")
+                }
+                #endif
             } label: {
                 circleFace("ellipsis")
             }
@@ -128,14 +149,17 @@ struct ScorerScreen: View {
 
     private func circleFace(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text)
-            .frame(width: 44, height: 44).background(Theme.surface, in: Circle()).contentShape(Circle())
+            .frame(width: 44, height: 44)
+            .background(Theme.surface, in: Circle())
+            .overlay { Circle().stroke(Theme.line, lineWidth: 1) }
+            .contentShape(Circle())
     }
 
     // MARK: Content
 
     @ViewBuilder private var content: some View {
         if let board = day.board {
-            ScoringBoard(board: board) { if !isGuest { day.select(board.session.credential.gameId) } }
+            ScoringBoard(board: board) { if !isGuest { day.select(board.gameId) } }
         } else if let match = day.selected, match.status == .upcoming {
             betweenMatches(match)
         } else if day.selected == nil, day.stream != nil {
@@ -203,57 +227,83 @@ private struct ScorerCameraPreview: View {
 
 // MARK: Match picker
 
-/// The match this phone scores: where it is in the day, then its teams. A team scorer picks
-/// any match not over; a guest has its one match.
+/// The match this phone scores: status and connection / sync badge on top, then its teams.
+/// A team scorer picks any match not over; a guest has its one match.
 private struct MatchPicker: View {
     @ObservedObject var day: MatchDayModel
     let match: MatchSnapshot
     let isGuest: Bool
 
     var body: some View {
-        if isGuest {
-            face(chevron: false)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("scorer.match")
+        if match.status == .upcoming, !isGuest {
+            HStack(spacing: 8) {
+                pickerMenu { quietFace }
+                Spacer(minLength: 6)
+                syncBadge
+            }
         } else {
-            Menu {
-                ForEach(day.matches.filter { $0.status != .ended }, id: \.id) { item in
-                    Button { day.select(item.id) } label: {
-                        if item.id == match.id { Label(item.title, systemImage: "checkmark") } else { Text(item.title) }
-                        Text(Self.subtitle(item, stream: day.stream))
+            VStack(alignment: .leading, spacing: 4) {
+                if match.status != .upcoming {
+                    HStack(spacing: 8) {
+                        tag
+                        Text(Self.detail(match))
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 6)
+                        syncBadge
                     }
                 }
-            } label: {
-                // Between matches the Next card below is the match; the picker steps back.
-                if match.status == .upcoming { quietFace } else { face(chevron: true) }
+                if isGuest {
+                    titleRow(chevron: false)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("scorer.match")
+                } else {
+                    pickerMenu { titleRow(chevron: true) }
+                }
             }
-            .disabled(day.matches.allSatisfy { $0.status == .ended })
-            .accessibilityLabel(match.status == .upcoming ? "Choose match" : match.title)
-            .accessibilityValue(match.status == .upcoming ? match.title : Self.subtitle(match, stream: day.stream))
-            .accessibilityHint("Picks the match to score")
-            .accessibilityIdentifier("scorer.picker")
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func face(chevron: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Before it starts, the card below says when, where and whether it's next.
-            if match.status != .upcoming {
-                HStack(spacing: 8) {
-                    tag
-                    Text(Self.detail(match)).font(.footnote.weight(.medium)).foregroundStyle(Theme.secondary).lineLimit(1)
+    @ViewBuilder private var syncBadge: some View {
+        if let board = day.board {
+            BoardSyncBadge(board: board, identifier: "scorer.connection")
+        } else {
+            SyncStatusBadge(connection: day.problemIsConnection ? .offline : .online, queued: 0, identifier: "scorer.connection")
+        }
+    }
+
+    private func pickerMenu<LabelContent: View>(@ViewBuilder label: () -> LabelContent) -> some View {
+        Menu {
+            ForEach(day.matches.filter { $0.status != .ended }, id: \.id) { item in
+                Button { day.select(item.id) } label: {
+                    if item.id == match.id { Label(item.title, systemImage: "checkmark") } else { Text(item.title) }
+                    Text(Self.subtitle(item, stream: day.stream))
                 }
             }
-            HStack(spacing: 8) {
-                bar(.team1)
-                Text("\(match.teams.home.shortName) vs \(match.teams.away.shortName)")
-                    .font(Theme.score(28)).foregroundStyle(Theme.text)
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                bar(.team2)
-                if chevron {
-                    Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(Theme.secondary)
-                }
+        } label: {
+            label()
+        }
+        .disabled(day.matches.allSatisfy { $0.status == .ended })
+        .accessibilityLabel(match.status == .upcoming ? "Choose match" : match.title)
+        .accessibilityValue(match.status == .upcoming ? match.title : Self.subtitle(match, stream: day.stream))
+        .accessibilityHint("Picks the match to score")
+        .accessibilityIdentifier("scorer.picker")
+    }
+
+    private func titleRow(chevron: Bool) -> some View {
+        HStack(spacing: 8) {
+            bar(.team1)
+            Text("\(match.teams.home.shortName) vs \(match.teams.away.shortName)")
+                .font(Theme.score(28)).foregroundStyle(Theme.text)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            bar(.team2)
+            if chevron {
+                Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(Theme.secondary)
             }
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -405,7 +455,7 @@ private struct EmptyScorer: View {
 
 // MARK: Scoring
 
-/// A started match: take over, the halves, Undo and Swap sides.
+/// A started match: sticky discard notice, take over, the halves, Undo and Swap sides.
 private struct ScoringBoard: View {
     @ObservedObject var board: ScoreboardModel
     /// The match just ended here: keep it shown until Done.
@@ -413,12 +463,18 @@ private struct ScoringBoard: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            if let summary = board.discardedSummary, !board.isEnded {
+                DiscardedNoticeCard(summary: summary, identifier: "scorer.discarded") {
+                    board.acknowledgeDiscarded()
+                }
+            }
             if let message = board.problem {
                 ProblemNote(text: message).accessibilityIdentifier("scorer.problem")
             }
             if board.scoringElsewhere {
                 Button { board.takeOver() } label: { Label("Scoring on another device · Take over", systemImage: "hand.raised") }
                     .buttonStyle(BigButtonStyle(kind: .surface, height: 48))
+                    .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1) }
                     .accessibilityIdentifier("scorer.takeOver")
             }
             HStack(spacing: 10) {
@@ -430,10 +486,12 @@ private struct ScoringBoard: View {
             HStack(spacing: 10) {
                 Button { board.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
                     .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
+                    .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1) }
                     .disabled(!board.canUndo)
                     .accessibilityIdentifier("score.undo")
                 Button { board.swapSides() } label: { Label("Swap sides", systemImage: "arrow.left.arrow.right") }
                     .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
+                    .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1) }
                     .accessibilityIdentifier("scorer.swap")
             }
         }
@@ -449,7 +507,16 @@ private struct BoardPrompts: View {
     var body: some View {
         if board.isEnded {
             scrim
-            MatchOverCard(board: board, done: done).padding(20)
+            VStack(spacing: 12) {
+                if let summary = board.discardedSummary {
+                    DiscardedNoticeCard(summary: summary, identifier: "scorer.discarded") {
+                        board.acknowledgeDiscarded()
+                    }
+                    .frame(maxWidth: 400)
+                }
+                MatchOverCard(board: board, done: done)
+            }
+            .padding(20)
         } else if let prompt = board.flow.prompt {
             scrim
             SetPointCard(board: board, prompt: prompt).padding(20)
@@ -460,6 +527,17 @@ private struct BoardPrompts: View {
     }
 
     private var scrim: some View { Theme.ground.opacity(0.75).ignoresSafeArea() }
+}
+
+/// Shows `StreamChip` while online; hides it offline so stale cached camera/health never misleads.
+private struct BoardStreamChip: View {
+    @ObservedObject var board: ScoreboardModel
+    let stream: TeamStreamView
+    var body: some View {
+        if board.connection == .online {
+            StreamChip(stream: stream)
+        }
+    }
 }
 
 private struct ProblemNote: View {
