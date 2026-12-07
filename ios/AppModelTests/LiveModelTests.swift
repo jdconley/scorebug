@@ -32,7 +32,7 @@ import XCTest
         let preferences = AppPreferences(defaults: defaults)
         let backend = SimulatedCamera { _ in FilmTestSource() }
         let camera = CameraModel(backend: backend, preferences: preferences)
-        let film = FilmModel(library: RecordingLibrary(rootDirectory: root),
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()),
                              configuredSourceFactory: { try backend.recordingSource(profile: $0) }, sinkFactory: testArchiveSink)
         let streaming = CaptureStreamingModel(storage: CaptureMemoryStorage(nil), pendingStore: CaptureMemoryPending())
         return (LiveModel(session: session, access: nil, scoreboard: board, film: film, camera: camera,
@@ -79,7 +79,9 @@ import XCTest
         XCTAssertTrue(live.isSaved)
         XCTAssertTrue(live.scoreboard.isActive, "the server hasn't answered yet")
         while live.film.recordings.isEmpty, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertEqual(live.film.recordings.first?.status, .completed)
+        // Finished, and on its way to (or already in) Photos.
+        XCTAssertTrue([.completed, .inPhotos].contains(live.film.recordings.first?.status),
+                      String(describing: live.film.recordings.first?.status))
         await network.release()
         await closing?.value
         XCTAssertTrue(live.scoreboard.isEnded)

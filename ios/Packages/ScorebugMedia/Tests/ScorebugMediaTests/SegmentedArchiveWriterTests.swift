@@ -420,11 +420,10 @@ import XCTest
                        "playback adds no file beside the recorder's own mirror")
     }
 
-    func testExportReadsBackEverySampleWithoutDecoding() async throws {
+    func testMirrorHoldsEverySample() async throws {
         let archive = try await finishedRecording(seconds: 4)
-        let output = archive.directory.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).mp4")
-        addTeardownBlock { try? FileManager.default.removeItem(at: output) }
-        let result = try await ArchiveExporter().export(archive, to: output)
+        let mirror = try XCTUnwrap(try ArchiveSegmentStore.index(directory: archive.directory).mirror)
+        let result = try await MediaSampleCount.read(mirror)
         XCTAssertEqual(result.videoFrames, 120)
         XCTAssertEqual(result.duration, 4, accuracy: 0.1)
         XCTAssertGreaterThan(result.audioPackets, 180, "4 s of 48 kHz AAC is about 188 packets")

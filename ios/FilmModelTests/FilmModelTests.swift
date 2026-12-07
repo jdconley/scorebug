@@ -11,7 +11,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         var sourceProfiles: [ArchiveProfile] = []
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), configuredSourceFactory: { profile in
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), configuredSourceFactory: { profile in
             sourceProfiles.append(profile)
             return FilmTestSource()
         }, sinkFactory: testArchiveSink)
@@ -74,7 +74,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
     func testSourceFactoryFailureCancelsUnusedSinkAndAllowsRetry() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         var reject = true
         let cancellations = SourceFactoryCancellationCounter()
         let model = FilmModel(library: library, sourceFactory: {
@@ -105,7 +105,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
     func testCaptureContextExistsOnlyWhileRecordingAndClearsBeforeShutdown() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
         var transitions: [String?] = []
         model.onCaptureChanged = { transitions.append($0?.id) }
         XCTAssertNil(model.currentCapture)
@@ -127,7 +127,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         defer { try? FileManager.default.removeItem(at: root) }
         var creations = 0
         let source = FilmTestSource()
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: {
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: {
             creations += 1
             return source
         }, sinkFactory: testArchiveSink)
@@ -150,7 +150,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = FilmTestSource()
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { source }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { source }, sinkFactory: testArchiveSink)
         await model.start()
         source.interrupt()
         await model.pollHealth()
@@ -164,7 +164,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
     func testRecordingRefreshUsesCachedRowsUntilStop() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         var creations = 0
         let model = FilmModel(library: library, sourceFactory: {
             creations += 1
@@ -191,7 +191,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = FilmScanStorageGate()
-        let library = RecordingLibrary(rootDirectory: root, statusSync: { gate.waitOnce($0) })
+        let library = RecordingLibrary(rootDirectory: root, statusSync: { gate.waitOnce($0) }, importer: FakeImporter())
         let preparingDisk = Task { try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink) }
         await fulfillment(of: [gate.entered], timeout: 3)
         let model = FilmModel(library: library, sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
@@ -216,7 +216,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = BlockingFilmDurationReader()
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() },
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() },
                               sinkFactory: testArchiveSink, durationReader: { reader.read($0) })
         await model.start()
         reader.arm()
@@ -236,7 +236,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = BlockingFilmDurationReader()
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() },
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() },
                               sinkFactory: testArchiveSink, durationReader: { reader.read($0) })
         await model.start()
         reader.arm()
@@ -260,7 +260,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = FilmTestGate()
         let source = FilmTestSource(gate: gate)
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { source }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { source }, sinkFactory: testArchiveSink)
         let starting = Task { await model.start() }
         await gate.waitUntilEntered()
         XCTAssertFalse(model.select(uhd), "Quality locks during source preparation")

@@ -13,7 +13,7 @@ import XCTest
         XCTAssertFalse(ArchivePressureFixture.requested(environment: [:]))
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
         XCTAssertNil(model.archivePressureFactory)
         XCTAssertNil(model.archivePressureWriter)
         XCTAssertNil(model.fileFixtureStatisticsWriter)
@@ -26,7 +26,7 @@ import XCTest
     func testDraftScopeUnsupportedCoverageAndRepeatedStop() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
         var owners: [ArchivePressureDiagnostics] = []
         var exports: [ArchivePressureDiagnostics.Snapshot] = []
         model.archivePressureFactory = { id in
@@ -63,7 +63,7 @@ import XCTest
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = BlockingFilmDurationReader()
         let gate = FilmTestGate()
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink,
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink,
                               durationReader: { reader.read($0) })
         var owner: ArchivePressureDiagnostics?
         var exports = 0
@@ -103,7 +103,7 @@ import XCTest
             let root = testRecordingRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let source = FilmTestSource()
-            let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { source }, sinkFactory: testArchiveSink)
+            let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { source }, sinkFactory: testArchiveSink)
             var exported: ArchivePressureDiagnostics.Snapshot?
             model.archivePressureFactory = { ArchivePressureDiagnostics(recordingID: $0) }
             model.archivePressureWriter = { snapshot in exported = snapshot; throw CocoaError(.fileWriteUnknown) }
@@ -123,7 +123,7 @@ import XCTest
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = FilmTestGate()
         let source = FilmTestSource(gate: gate)
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { source }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { source }, sinkFactory: testArchiveSink)
         var exported: ArchivePressureDiagnostics.Snapshot?
         model.archivePressureFactory = { ArchivePressureDiagnostics(recordingID: $0) }
         model.archivePressureWriter = { exported = $0 }
@@ -143,7 +143,7 @@ import XCTest
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let gate = FilmScanStorageGate()
-        let library = RecordingLibrary(rootDirectory: root, statusSync: { gate.waitOnce($0) })
+        let library = RecordingLibrary(rootDirectory: root, statusSync: { gate.waitOnce($0) }, importer: FakeImporter())
         var sources = 0, owners = 0, exports = 0
         let model = FilmModel(library: library, sourceFactory: { sources += 1; return FilmTestSource() }, sinkFactory: testArchiveSink)
         model.archivePressureFactory = { id in owners += 1; return ArchivePressureDiagnostics(recordingID: id) }
@@ -165,7 +165,7 @@ import XCTest
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = FilmTestSource(failOnStart: true)
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { source }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { source }, sinkFactory: testArchiveSink)
         var exported: ArchivePressureDiagnostics.Snapshot?
         model.archivePressureFactory = { ArchivePressureDiagnostics(recordingID: $0) }
         model.archivePressureWriter = { exported = $0 }
@@ -180,7 +180,7 @@ import XCTest
     func testSinkFinishAndExporterErrorsPreserveOriginalFailure() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() },
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() },
             sinkFactory: { directory, profile in
                 FailingFinishArchiveSink(underlying: try testArchiveSink(directory, profile))
             })
@@ -200,7 +200,7 @@ import XCTest
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let profile = ArchiveProfile(width: 320, height: 240)
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), profile: profile,
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), profile: profile,
             sourceFactory: { FixtureCameraSource(profile: profile, failAfterFrames: 0) })
         var exported: ArchivePressureDiagnostics.Snapshot?
         model.archivePressureFactory = { ArchivePressureDiagnostics(recordingID: $0) }
@@ -247,7 +247,7 @@ import XCTest
     func testWrongFactoryIdentityCannotExportAnotherRecording() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: root), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: FakeImporter()), sourceFactory: { FilmTestSource() }, sinkFactory: testArchiveSink)
         var exports = 0
         model.archivePressureFactory = { _ in ArchivePressureDiagnostics(recordingID: "wrong-draft") }
         model.archivePressureWriter = { _ in exports += 1 }

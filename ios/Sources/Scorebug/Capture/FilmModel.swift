@@ -213,7 +213,7 @@ struct CurrentCapture: Sendable {
             startup = nil
             if let endedCapture { onCaptureFinished?(endedCapture, failure != nil) }
             state = failure == nil ? .idle : .failed
-            message = failure ?? "Recording saved on this device."
+            message = failure ?? "Saving to Photos…"
             // Into Photos on its own, so the stop (and the screen waiting on it) never waits for it.
             if failure == nil, let finishedID {
                 savingIDs.insert(finishedID)
@@ -277,6 +277,9 @@ struct CurrentCapture: Sendable {
     }
 
     func thumbnail(id: String) async -> URL? { await library.thumbnail(id: id) }
+
+    /// The whole video as one file, for Share before it's in Photos; nil when there isn't one yet.
+    func shareableFile(id: String) async -> URL? { try? await library.shareableFile(id: id) }
 
     /// Called at a modest UI cadence; no per-sample MainActor tasks are created.
     func pollHealth() async {

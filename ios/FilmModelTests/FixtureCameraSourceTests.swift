@@ -84,7 +84,9 @@ final class FixtureCameraSourceTests: XCTestCase {
         await source.stop()
         let recovered = try await session.stop()
         diagnostics.close(snapshot: session.snapshot)
-        let exported = try await ArchiveExporter().export(recovered, to: root.appendingPathComponent("movie.mp4"))
+        let movie = root.appendingPathComponent("movie.mp4")
+        try recovered.assemble(to: movie)
+        let exported = try await MediaSampleCount.read(movie)
         XCTAssertEqual(exported.videoFrames, 90)
         XCTAssertGreaterThanOrEqual(exported.audioPackets * 1024, 144_000)
         XCTAssertLessThanOrEqual(exported.audioPackets * 1024, 148_000)
@@ -193,7 +195,9 @@ final class FixtureCameraSourceTests: XCTestCase {
             }
             let recovered = try await owner.stop()
             let samplesAfterStop = owner.snapshot.writtenSamples
-            let exported = try await ArchiveExporter().export(recovered, to: root.appendingPathComponent("movie.mp4"))
+            let movie = root.appendingPathComponent("movie.mp4")
+            try recovered.assemble(to: movie)
+            let exported = try await MediaSampleCount.read(movie)
             XCTAssertGreaterThanOrEqual(exported.videoFrames, 89)
             XCTAssertGreaterThanOrEqual(exported.audioPackets * 1024, 140_000)
             XCTAssertLessThan(exported.duration, 5, "Nonzero fixture origin must not create a blank lead-in")

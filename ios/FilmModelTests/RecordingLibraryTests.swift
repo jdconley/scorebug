@@ -8,11 +8,11 @@ final class RecordingLibraryTests: XCTestCase {
     func testRelaunchDistinguishesCompletedFromInterruptedWithoutChangingFragments() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let complete = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         let interrupted = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         try await library.finish(id: complete.id, failure: nil)
-        let reopened = RecordingLibrary(rootDirectory: root)
+        let reopened = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let rows = try await reopened.list()
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(rows.first { $0.id == complete.id }?.status, .completed)
@@ -31,7 +31,7 @@ final class RecordingLibraryTests: XCTestCase {
     func testRecoveredDurationUsesMediaSpanRatherThanAbsoluteSourceClock() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: { directory, profile in
             let store = try ArchiveSegmentStore(directory: directory, profile: profile)
             try store.append(data: Data("init".utf8), kind: .initialization)
@@ -55,7 +55,7 @@ final class RecordingLibraryTests: XCTestCase {
         try Data("broken".utf8).write(to: corrupt.appendingPathComponent("part.json"))
         let empty = root.appendingPathComponent(UUID().uuidString)
         _ = try ArchiveSegmentStore(directory: empty, profile: ArchiveProfile())
-        let rows = try await RecordingLibrary(rootDirectory: root).list()
+        let rows = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(rows.count, 3)
         XCTAssertTrue(rows.allSatisfy { $0.status == .unavailable && $0.reason != nil && !$0.canSave })
     }
@@ -63,7 +63,7 @@ final class RecordingLibraryTests: XCTestCase {
     func testCompletedRecordingsListFromTheirStatusWithoutReadingMedia() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         try await library.finish(id: draft.id, failure: nil)
         let saved = try await library.list()
@@ -71,7 +71,7 @@ final class RecordingLibraryTests: XCTestCase {
         for name in try FileManager.default.contentsOfDirectory(atPath: draft.directory.path) where name != "recording-status.json" {
             try FileManager.default.removeItem(at: draft.directory.appendingPathComponent(name))
         }
-        let listed = try await RecordingLibrary(rootDirectory: root).list()
+        let listed = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(listed, saved)
         XCTAssertEqual(listed.first?.status, .completed)
         XCTAssertEqual(listed.first?.duration, 1)
@@ -81,7 +81,7 @@ final class RecordingLibraryTests: XCTestCase {
     func testActiveArchiveCannotBeScannedOrSavedAndUnsafePathsAreRejected() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let active = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         let activeRows = try await library.list()
         XCTAssertTrue(activeRows.isEmpty)
@@ -99,10 +99,10 @@ final class RecordingLibraryTests: XCTestCase {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let sync = FailingStatusSync()
-        let library = RecordingLibrary(rootDirectory: root, statusSync: { try sync.run($0) })
+        let library = RecordingLibrary(rootDirectory: root, statusSync: { try sync.run($0) }, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         do { try await library.finish(id: draft.id, failure: nil); XCTFail("Status durability failure must propagate") } catch {}
-        let rows = try await RecordingLibrary(rootDirectory: root).list()
+        let rows = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(rows.first?.status, .recoverable)
         XCTAssertTrue(rows.first?.canSave == true)
     }
@@ -110,13 +110,13 @@ final class RecordingLibraryTests: XCTestCase {
     func testStatusWriteFailureCannotBecomeCompleted() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         let status = draft.directory.appendingPathComponent("recording-status.json")
         try FileManager.default.removeItem(at: status)
         try FileManager.default.createDirectory(at: status, withIntermediateDirectories: false)
         do { try await library.finish(id: draft.id, failure: nil); XCTFail("Marker failure must propagate") } catch {}
-        let rows = try await RecordingLibrary(rootDirectory: root).list()
+        let rows = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(rows.first?.status, .recoverable)
         XCTAssertNotNil(rows.first?.reason)
     }
@@ -218,6 +218,23 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertEqual(ids[0], ids[1])
         let count = await importer.imports.count
         XCTAssertEqual(count, 1)
+    }
+
+    func testRowStates() {
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .inPhotos), saving: false), .inPhotos)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .inPhotos), saving: true), .inPhotos)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .completed), saving: true), .saving)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .recoverable), saving: true), .saving)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .completed), saving: false), .notSaved)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .recoverable), saving: false), .interrupted)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .unavailable), saving: false), .unavailable)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .unavailable), saving: true), .unavailable)
+    }
+}
+
+extension RecordingEntry {
+    static func fixture(status: Status) -> RecordingEntry {
+        RecordingEntry(id: UUID().uuidString, createdAt: Date(), status: status, reason: nil, duration: 60, byteCount: 1)
     }
 }
 

@@ -24,6 +24,29 @@ struct RecordingEntry: Identifiable, Equatable, Sendable {
     var resolutionLabel: String? { height.map { $0 >= 2160 ? "4K" : "\($0)p" } }
 }
 
+/// The one thing a Recordings row says about its video.
+enum RecordingRowState: Equatable {
+    /// In Photos: tap plays it from there.
+    case inPhotos
+    /// Being moved into Photos.
+    case saving
+    /// Finished, but not in Photos yet (access refused, or the save failed): Save.
+    case notSaved
+    /// Cut short (the app closed, a failure): Recover saves what was recorded.
+    case interrupted
+    /// Can't be read.
+    case unavailable
+
+    init(entry: RecordingEntry, saving: Bool) {
+        switch entry.status {
+        case .inPhotos: self = .inPhotos
+        case .unavailable: self = .unavailable
+        case .completed: self = saving ? .saving : .notSaved
+        case .recoverable: self = saving ? .saving : .interrupted
+        }
+    }
+}
+
 struct RecordingDraft: Sendable {
     let id: String
     let directory: URL
@@ -175,6 +198,14 @@ actor RecordingLibrary {
 
     private func creationDate(_ directory: URL) -> Date {
         (try? FileManager.default.attributesOfItem(atPath: directory.path)[.creationDate] as? Date) ?? Date()
+    }
+
+    /// The whole video as one file, to share before it's in Photos: the mirror, when it's complete.
+    func shareableFile(id: String) throws -> URL? {
+        guard active[id] == nil else { throw RecordingLibraryError.activeRecording }
+        let directory = try recordingURL(id)
+        try requireDirectory(directory)
+        return try ArchiveSegmentStore.index(directory: directory).mirror
     }
 
     /// The recording as something AVPlayer plays at once, read straight from its fragments.
