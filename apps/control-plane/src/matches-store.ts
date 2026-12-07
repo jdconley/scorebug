@@ -614,14 +614,19 @@ export class MatchStore {
           else if (operation.type !== 'take_over' && operation.type !== 'start_match')
             match.scoring = applyScoringOperation(match.scoring, match.rules, operation);
           // Starting it, or scoring its first point, makes an upcoming match active.
-          const at = new Date(this.now()).toISOString();
+          // Stamped with when the command was issued (a queued one keeps when it happened), kept
+          // within [floor, now]: never before the match existed / started, never in the future.
+          const stamp = (floor: string) =>
+            new Date(
+              Math.min(this.now(), Math.max(Date.parse(floor), Date.parse(command.issuedAt))),
+            ).toISOString();
           started =
             status === 'upcoming' &&
             operation.type !== 'take_over' &&
             operation.type !== 'set_scorebug_style';
-          if (started) match.startedAt = at;
+          if (started) match.startedAt = stamp(match.createdAt);
           ended = match.scoring.status === 'ended';
-          if (ended) match.endedAt = at;
+          if (ended) match.endedAt = stamp(match.startedAt ?? match.createdAt);
           match.revision++;
           this.save(match);
         } catch (cause) {

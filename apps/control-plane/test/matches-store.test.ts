@@ -431,6 +431,81 @@ it('ending a match reports it and stamps endedAt', () => {
   expect(db.nextMatch(null)).toBeUndefined();
 });
 
+function runAt(
+  h: ReturnType<typeof scheduleStore>,
+  gameId: string,
+  operation: MatchOperation,
+  issuedAt: number,
+) {
+  const match = h.db.get(gameId)!;
+  return h.db.execute({
+    commandId: `q${issuedAt}-${operation.type}`,
+    gameId,
+    deviceId: 'phone-a',
+    expectedRevision: match.revision,
+    scorerEpoch: match.scorer.epoch,
+    issuedAt: new Date(issuedAt).toISOString(),
+    operation,
+  });
+}
+
+it('a match ended offline is stamped with when the command was issued', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('a'), start: true });
+  h.db.issueCredential('a', 'phone-a');
+  h.clock.now += HOUR;
+  const issued = h.clock.now - 3 * 60_000;
+  const outcome = runAt(h, 'a', { type: 'end_match', reason: 'done' }, issued);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.endedAt).toBe(new Date(issued).toISOString());
+  expect(h.applied.at(-1)?.match.endedAt).toBe(new Date(issued).toISOString());
+});
+
+it('a queued start before the match existed is clamped to its creation', () => {
+  const h = scheduleStore();
+  h.clock.now += HOUR;
+  h.db.create({ ...creation('b'), start: false });
+  h.db.issueCredential('b', 'phone-a');
+  h.clock.now += HOUR;
+  const outcome = runAt(h, 'b', { type: 'start_match' }, h.clock.now - 2 * HOUR);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.startedAt).toBe(new Date(now + HOUR).toISOString());
+});
+
+it('a queued first point stamps startedAt with its issue time', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('b'), start: false });
+  h.db.issueCredential('b', 'phone-a');
+  h.clock.now += HOUR;
+  const issued = h.clock.now - 10 * 60_000;
+  const outcome = runAt(h, 'b', { type: 'award_point', side: 'home' }, issued);
+  expect(outcome.snapshot.startedAt).toBe(new Date(issued).toISOString());
+});
+
+it('an issuedAt up to 5 s in the future is clamped to now', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('a'), start: true });
+  h.db.issueCredential('a', 'phone-a');
+  h.clock.now += HOUR;
+  const outcome = runAt(h, 'a', { type: 'end_match', reason: 'done' }, h.clock.now + 4000);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.endedAt).toBe(new Date(h.clock.now).toISOString());
+});
+
+it('endedAt is never before startedAt', () => {
+  const h = scheduleStore();
+  h.db.create({ ...creation('a'), start: false });
+  h.db.issueCredential('a', 'phone-a');
+  h.clock.now += HOUR;
+  const startIssued = h.clock.now - 10 * 60_000;
+  runAt(h, 'a', { type: 'start_match' }, startIssued);
+  // A queued end issued before the queued start (device clock wobble) is clamped up to it.
+  const outcome = runAt(h, 'a', { type: 'end_match', reason: 'done' }, startIssued - 60_000);
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot.startedAt).toBe(new Date(startIssued).toISOString());
+  expect(outcome.snapshot.endedAt).toBe(new Date(startIssued).toISOString());
+});
+
 it('edits, reorders and deletes only upcoming matches', () => {
   const { db, run } = scheduleStore();
   db.create({ ...creation('a'), start: false, scheduledAt: '2026-12-07T17:00:00.000Z' });
