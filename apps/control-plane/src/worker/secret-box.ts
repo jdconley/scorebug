@@ -66,4 +66,5 @@ export async function open(
 }
 
 export const REFRESH_TOKEN = 'youtube-refresh-token';
+export const APPLE_REFRESH_TOKEN = 'apple-refresh-token';
 export const INGEST_URL = 'youtube-ingest-url';

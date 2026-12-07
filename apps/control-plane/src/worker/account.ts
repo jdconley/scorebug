@@ -1,6 +1,8 @@
 import type { Context } from 'hono';
 import type { PersonEnv } from './env.js';
+import type { AppleSignIn } from './apple.js';
 import type { GoogleOAuth } from './google.js';
+import { APPLE_REFRESH_TOKEN, open } from './secret-box.js';
 import { channels } from './youtube-routes.js';
 
 /**
@@ -12,9 +14,14 @@ import { channels } from './youtube-routes.js';
  * - Every match broadcasting to one of their YouTube channels stops first and its broadcast
  *   ends, while the stored token still works. Then Google's grants are revoked (best effort)
  *   and the stored tokens deleted.
+ * - Sign in with Apple's refresh token is revoked (best effort).
  * - Sessions go last, with the person, so every token stops working.
  */
-export async function deleteAccount(c: Context<PersonEnv>, google: GoogleOAuth): Promise<void> {
+export async function deleteAccount(
+  c: Context<PersonEnv>,
+  google: GoogleOAuth,
+  apple: AppleSignIn,
+): Promise<void> {
   const person = c.var.person;
   const dir = c.var.directory;
   const store = channels(c, dir.now);
@@ -37,6 +44,15 @@ export async function deleteAccount(c: Context<PersonEnv>, google: GoogleOAuth):
       await google.revoke(token);
     } catch (error) {
       console.warn('google_revoke_failed', String(error));
+    }
+  }
+  for (const sealed of await dir.appleRefreshTokens(person.id)) {
+    const refreshToken = await open(c.env.SERVER_SECRET, APPLE_REFRESH_TOKEN, sealed);
+    if (!refreshToken) continue;
+    try {
+      await apple.revoke(refreshToken);
+    } catch (error) {
+      console.warn('apple_revoke_failed', String(error));
     }
   }
   await dir.deletePerson(person, erase);

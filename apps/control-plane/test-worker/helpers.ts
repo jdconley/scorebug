@@ -1,7 +1,9 @@
 import { env } from 'cloudflare:test';
 import { appleAttestation, type DeviceAttestation } from '../src/worker/app-attest.js';
+import { appleSignIn } from '../src/worker/apple.js';
 import { createWorkerApp } from '../src/worker/app.js';
 import { base64, sha256, testAttestationCA } from './fake-attest.js';
+import { FakeApple, TEST_SIGN_IN_KEY, TEST_SIGN_IN_KEY_ID } from './fake-apple.js';
 import { FakeGoogle } from './fake-google.js';
 
 const ORIGIN = 'https://scorebug.live';
@@ -37,7 +39,19 @@ export const testAttestation: DeviceAttestation = {
 export function harness() {
   const google = new FakeGoogle();
   const clock = { now: Date.now() };
-  const app = createWorkerApp({ env, google, attestation: testAttestation, now: () => clock.now });
+  const apple = new FakeApple();
+  const appleEnv = {
+    ...env,
+    APPLE_SIGN_IN_KEY: TEST_SIGN_IN_KEY,
+    APPLE_SIGN_IN_KEY_ID: TEST_SIGN_IN_KEY_ID,
+  };
+  const app = createWorkerApp({
+    env,
+    google,
+    attestation: testAttestation,
+    apple: appleSignIn(appleEnv, apple.fetch),
+    now: () => clock.now,
+  });
   const ip = freshIp();
   const call = (path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
@@ -115,7 +129,7 @@ export function harness() {
     return { token: body.token, personId: body.person.id };
   }
 
-  return { app, google, clock, call, json, auth, callback, signIn, attestedDevice, device };
+  return { app, google, apple, clock, call, json, auth, callback, signIn, attestedDevice, device };
 }
 
 export async function count(table: string): Promise<number> {

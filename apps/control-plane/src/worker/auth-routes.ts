@@ -3,6 +3,9 @@ import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { deleteAccount } from './account.js';
 import { AttestationError, type DeviceAttestation } from './app-attest.js';
+import { AppleSignInError, type AppleSignIn } from './apple.js';
+import { issueSession, linkIdentity } from './link.js';
+import { APPLE_REFRESH_TOKEN, seal } from './secret-box.js';
 import type { Person, VerifiedIdentity } from './directory.js';
 import type { AppEnv, Env, PersonEnv } from './env.js';
 import { GoogleOAuthError, type GoogleIdentity, type GoogleOAuth } from './google.js';
@@ -101,6 +104,7 @@ async function admit(
 export function authRoutes(
   google: GoogleOAuth,
   attestation: DeviceAttestation,
+  apple: AppleSignIn,
   admin?: AdminCallback,
   youtube?: YouTubeCallback,
 ) {
@@ -145,6 +149,51 @@ export function authRoutes(
     const person = await dir.createDevicePerson();
     const token = await dir.createSession(person.id, input.deviceName ?? null);
     return c.json({ token, person, serverTime: serverTime() }, 201);
+  });
+
+  const appleBody = z
+    .object({
+      identityToken: z.string().min(1).max(8192),
+      nonce: z.string().min(16).max(128),
+      authorizationCode: z.string().min(1).max(512).optional(),
+      givenName: z.string().trim().max(64).optional(),
+      familyName: z.string().trim().max(64).optional(),
+      deviceName: z.string().trim().min(1).max(64).optional(),
+    })
+    .strict();
+  /** Native Sign in with Apple. With a session, links to (or merges away) that person. */
+  app.post('/apple', async (c) => {
+    const input = await readJson(c, appleBody);
+    if (!input) return invalid(c);
+    const dir = c.var.directory;
+    let identity: VerifiedIdentity;
+    try {
+      identity = await apple.verify(input.identityToken, input.nonce, dir.now());
+    } catch (cause) {
+      if (!(cause instanceof AppleSignInError)) throw cause;
+      console.warn('apple_token_refused', cause.code);
+      return c.json({ error: 'apple_token_invalid' }, 401);
+    }
+    const name = [input.givenName, input.familyName].filter(Boolean).join(' ');
+    if (name) identity = { ...identity, name };
+    const refreshToken = input.authorizationCode
+      ? await apple.exchange(input.authorizationCode)
+      : null;
+    const token = bearerToken(c);
+    const current = await dir.sessionPerson(token);
+    const result = await linkIdentity(
+      dir,
+      current,
+      identity,
+      refreshToken ? await seal(c.env.SERVER_SECRET, APPLE_REFRESH_TOKEN, refreshToken) : null,
+    );
+    if (!result.ok) {
+      if (refreshToken) await apple.revoke(refreshToken);
+      return c.json({ error: result.error }, 409);
+    }
+    return c.json(
+      await issueSession(dir, result.person, input.deviceName ?? null, current ? token : ''),
+    );
   });
 
   app.get('/google/start', (c) => {
@@ -251,7 +300,7 @@ export function authRoutes(
   return app;
 }
 
-export function meRoutes(google: GoogleOAuth) {
+export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
   const app = new Hono<PersonEnv>();
   app.get('/', requirePerson(), async (c) => {
     const person = c.var.person;
@@ -274,7 +323,7 @@ export function meRoutes(google: GoogleOAuth) {
   });
   /** Deletes the account for good: see account.ts. */
   app.delete('/', requirePerson(), async (c) => {
-    await deleteAccount(c, google);
+    await deleteAccount(c, google, apple);
     return c.body(null, 204);
   });
   return app;
