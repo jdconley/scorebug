@@ -42,7 +42,8 @@ final class ScreenTourTests: XCTestCase {
     private func allowPhotos() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for label in ["Allow", "Allow Full Access", "Allow Access to All Photos"] {
-            let button = springboard.buttons[label]
+            // iOS 26's read prompt can carry two buttons with the same label.
+            let button = springboard.buttons[label].firstMatch
             if button.waitForExistence(timeout: 3) { button.tap(); return }
         }
     }
@@ -241,6 +242,12 @@ final class ScreenTourTests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             Thread.sleep(forTimeInterval: 1)
             close.tap()
+            XCTAssertTrue(play.waitForExistence(timeout: 5))
+            // Share hands over the file Photos keeps.
+            app.buttons["recordings.share"].firstMatch.tap()
+            XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
+            shot(app, "20b-share")
+            if app.buttons["Close"].exists { app.buttons["Close"].tap() } else { app.swipeDown(velocity: .fast) }
             XCTAssertTrue(play.waitForExistence(timeout: 5))
             app.navigationBars.buttons.element(boundBy: 0).tap()
         } else {
