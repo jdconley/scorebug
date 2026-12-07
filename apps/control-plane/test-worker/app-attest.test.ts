@@ -6,6 +6,7 @@ import {
   pemToDer,
 } from '../src/worker/app-attest.js';
 import { parseCertificate } from '../src/worker/der.js';
+import realAttestation from './fixtures/real-attestation.json';
 import {
   DEVELOPMENT_AAGUID,
   sha256,
@@ -98,4 +99,24 @@ it("parses Apple's App Attestation root", () => {
   const root = parseCertificate(pemToDer(APPLE_APP_ATTEST_ROOT));
   expect(root.notAfter).toBe(Date.UTC(2045, 2, 15));
   expect(root.signatureAlgorithm).toBe('1.2.840.10045.4.3.3');
+});
+
+it('accepts a real device attestation against Apple’s root', async () => {
+  const sample = realAttestation;
+  const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  await expect(
+    appleAttestation(sample.appId).verify({
+      keyId: sample.keyId,
+      attestation: bytes(sample.attestation),
+      clientDataHash: bytes(sample.clientDataHash),
+      now: Date.parse(sample.timestamp),
+    }),
+  ).resolves.toBeUndefined();
+  const forOtherApp = appleAttestation('B222J9J7B8.live.scorebug.app').verify({
+    keyId: sample.keyId,
+    attestation: bytes(sample.attestation),
+    clientDataHash: bytes(sample.clientDataHash),
+    now: Date.parse(sample.timestamp),
+  });
+  expect(await refusal(forOtherApp)).toBe('rp_id');
 });
