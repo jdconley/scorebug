@@ -1,11 +1,13 @@
+import Combine
 import Foundation
 import ScorebugCore
 import SwiftUI
 @preconcurrency import WatchConnectivity
 
-/// Mirrors the open match to the paired Apple Watch and runs its taps through
+/// Mirrors the selected match to the paired Apple Watch and runs its taps through
 /// this phone's scoreboard. No Watch setup, pairing codes or server credentials:
-/// whenever this phone is filming or scoring a match, the Watch can score it.
+/// whenever this phone is scoring or filming a match, the Watch can score it. With an
+/// upcoming match selected there is no board, and the Watch shows its idle view.
 ///
 /// State goes out as application context (delivered whenever the Watch app next
 /// runs) and, while the Watch is reachable, as an immediate message. Intents come
@@ -13,6 +15,7 @@ import SwiftUI
 @MainActor final class PhoneWatchLink: NSObject, ObservableObject {
     @Published private(set) var isWatchConnected = false
     private weak var board: ScoreboardModel?
+    private var following: AnyCancellable?
     private var lastSent: WatchRemote.State??
     private var activated = false
 
@@ -23,9 +26,19 @@ import SwiftUI
         WCSession.default.activate()
     }
 
-    /// The scoreboard on screen, or nil when no match is open.
+    /// Follows the day's selected board as it changes; nil when the screen goes.
+    func follow(_ day: MatchDayModel?) {
+        following = day?.$board.sink { [weak self] board in self?.attach(board) }
+        if day == nil { attach(nil) }
+    }
+
+    /// The scoreboard on screen, or nil when no match is open. Its changes, the stream's live
+    /// state and health included, go to the Watch.
     func attach(_ board: ScoreboardModel?) {
+        guard board !== self.board || board == nil else { return }
+        self.board?.onChange = {}
         self.board = board
+        board?.onChange = { [weak self, weak board] in self?.push(board?.watchState) }
         push(board?.watchState)
     }
 

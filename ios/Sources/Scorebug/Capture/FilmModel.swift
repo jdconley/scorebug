@@ -13,19 +13,37 @@ struct CurrentCapture: Sendable {
     }
 }
 
-/// Offline recording has no dependency on match setup, credentials or a server.
+/// Offline recording has no dependency on match setup, credentials or a server. One camera
+/// session (start to stop) records one file, or several when it rolls over between matches.
 @MainActor final class FilmModel: ObservableObject {
     enum State: String { case idle, starting, recording, stopping, failed }
     @Published private(set) var currentCapture: CurrentCapture?
+    /// The camera session started or stopped; never fired at a rollover.
     var onCaptureChanged: ((CurrentCapture?) -> Void)?
-    var onCaptureFinished: ((CurrentCapture, Bool) -> Void)?
     @Published private(set) var state: State = .idle
-    @Published private(set) var message: String?
+    /// What the recording last had to say, and whether it's news or a problem.
+    struct Message: Equatable {
+        enum Kind: Equatable {
+            /// On its way: "Saving to Photos…".
+            case progress
+            /// "Saved to Photos: Eagles vs Hawks".
+            case saved
+            /// Needs attention: a video that didn't close, didn't save or didn't start.
+            case problem
+        }
+        let text: String
+        let kind: Kind
+        static func problem(_ text: String) -> Message { Message(text: text, kind: .problem) }
+    }
+    @Published private(set) var notice: Message?
+    var message: String? { notice?.text }
     @Published private(set) var recordings: [RecordingEntry] = []
     /// Recordings being moved into Photos right now.
     @Published private(set) var savingIDs: Set<String> = []
     /// "Eagles vs Hawks" for a recording's id, when it filmed a match. Names the file in Photos.
     var recordingTitle: ((String) -> String?)?
+    /// A closed recording got its name (id, title), to keep for `recordingTitle`.
+    var onRecordingTitled: ((String, String) -> Void)?
     @Published private(set) var elapsedSeconds: Double = 0
     @Published private(set) var freeBytes: Int64?
     @Published private(set) var queueItems = 0
@@ -46,7 +64,13 @@ struct CurrentCapture: Sendable {
     private let sourceFactory: (ArchiveProfile) throws -> any CaptureSource
     private let sinkFactory: RecordingLibrary.SinkFactory
     private let durationReader: @Sendable (any RecordingArchiveSink) -> Double?
+    /// The file being recorded now.
     private var draft: RecordingDraft?
+    private var rolling: RollingArchiveSink?
+    private var rolloverTask: Task<Void, Never>?
+    /// A rollover's title while its next file hasn't started: if it never does, recording carries
+    /// on in this file, and this is still its name.
+    private var pendingTitle: String?
     private var recorder: CaptureRecording?
     private var startup: Task<Void, Error>?
     private var shutdown: Task<Void, Never>?
@@ -106,7 +130,7 @@ struct CurrentCapture: Sendable {
     func start() async {
         guard canStart else { return }
         state = .starting
-        message = nil
+        notice = nil
         elapsedSeconds = 0
         queueItems = 0
         queueBytes = 0
@@ -127,7 +151,9 @@ struct CurrentCapture: Sendable {
             }
             // The stream is 30 frames a second at most, whatever is recorded.
             let tap = PublishingTap(maxVideoRate: profile.framesPerSecond > 30 ? 30 : nil)
-            let session = try RecordingSession(sink: created.sink, maxItems: 96 * max(1, profile.framesPerSecond / 30),
+            let rolling = RollingArchiveSink(first: created.sink)
+            self.rolling = rolling
+            let session = try RecordingSession(sink: rolling, maxItems: 96 * max(1, profile.framesPerSecond / 30),
                                                maxBytes: 24 * 1024 * 1024 * profile.captureQueueScale, dropsVideoWhenBusy: true)
             #if DEBUG
             fileFixtureSource = source as? FileFixtureCameraSource
@@ -159,14 +185,66 @@ struct CurrentCapture: Sendable {
         }
     }
 
+    /// Closes the current file, saves it to Photos as `title`, and keeps recording into the next
+    /// one: the camera, its tap and `currentCapture` keep running. One rollover at a time. If the
+    /// next file can't start, recording carries on in this one, which keeps `title`.
+    func rollover(closing title: String) async {
+        while let running = rolloverTask {
+            await running.value
+            if rolloverTask == running { rolloverTask = nil }
+        }
+        guard state == .recording, let rolling, let old = draft else { return }
+        let task = Task { await self.roll(rolling, from: old, closing: title) }
+        rolloverTask = task
+        await task.value
+        if rolloverTask == task { rolloverTask = nil }
+    }
+
+    private func roll(_ rolling: RollingArchiveSink, from old: RecordingDraft, closing title: String) async {
+        pendingTitle = title
+        // The next file's folder is made only now, and removed if the switch doesn't happen.
+        let next: RecordingDraft
+        do { next = try await library.begin(profile: profile, sinkFactory: sinkFactory) }
+        catch { notice = .problem(Self.rolloverFailed); return }
+        do { _ = try await rolling.roll(to: next.sink) }
+        catch RollingArchiveError.previousFileFailed {
+            // The switch happened: the next file is recording. The old one keeps what it got and
+            // is left in Recordings to recover.
+            adopt(next, closing: old, title: title)
+            try? await library.finish(id: old.id, failure: "This video didn't close properly. Recover what was recorded.")
+            notice = .problem("\(title) didn't close properly. Recover it in Recordings.")
+            return
+        } catch {
+            // No switch (the next file didn't start, or the camera stopped first): the old file
+            // is still recording.
+            next.sink.cancel()
+            await library.discard(id: next.id)
+            if state == .recording { notice = .problem(Self.rolloverFailed) }
+            return
+        }
+        adopt(next, closing: old, title: title)
+        do { try await library.finish(id: old.id, failure: nil) }
+        catch { notice = .problem("\(title) wasn't saved: \(error.localizedDescription)"); return }
+        savingIDs.insert(old.id)
+        Task { await self.moveToPhotos(id: old.id, title: title) }
+    }
+    private static let rolloverFailed = "Couldn't start a new video. Still recording."
+
+    private func adopt(_ next: RecordingDraft, closing old: RecordingDraft, title: String) {
+        pendingTitle = nil
+        draft = next
+        elapsedSeconds = 0
+        onRecordingTitled?(old.id, title)
+    }
+
     /// One shutdown joins startup, source quiescence, draining and durable status.
     /// A stop while permission/capture preparation is pending cancels that start.
-    func stop() async {
+    /// The last file is saved to Photos as `title` (else the name `recordingTitle` knows).
+    func stop(title: String? = nil) async {
         if let shutdown { await shutdown.value; return }
         guard canStop else { return }
         let wasStarting = state == .starting
         state = .stopping
-        let endedCapture = currentCapture
         currentCapture = nil
         onCaptureChanged?(nil)
         if wasStarting { recorder?.cancel() }
@@ -189,6 +267,8 @@ struct CurrentCapture: Sendable {
                 #endif
                 await updateCounters(recorder)
             }
+            // The session has finished, so a rollover in flight has switched files or given up.
+            await rolloverTask?.value
             if let draft {
                 do { try await library.finish(id: draft.id, failure: failure) }
                 catch { failure = error.localizedDescription }
@@ -209,15 +289,19 @@ struct CurrentCapture: Sendable {
             #endif
             self.recorder = nil
             let finishedID = draft?.id
+            let finishedTitle = finishedID.flatMap { pendingTitle ?? title ?? recordingTitle?($0) }
+            if let finishedID, let finishedTitle { onRecordingTitled?(finishedID, finishedTitle) }
             draft = nil
+            rolling = nil
+            rolloverTask = nil
+            pendingTitle = nil
             startup = nil
-            if let endedCapture { onCaptureFinished?(endedCapture, failure != nil) }
             state = failure == nil ? .idle : .failed
-            message = failure ?? "Saving to Photos…"
+            notice = failure.map(Message.problem) ?? Message(text: "Saving to Photos…", kind: .progress)
             // Into Photos on its own, so the stop (and the screen waiting on it) never waits for it.
             if failure == nil, let finishedID {
                 savingIDs.insert(finishedID)
-                Task { await self.moveToPhotos(id: finishedID) }
+                Task { await self.moveToPhotos(id: finishedID, title: finishedTitle) }
             }
             await refreshRecordings()
         }
@@ -234,7 +318,7 @@ struct CurrentCapture: Sendable {
         repeat {
             rescan = false
             do { recordings = try await library.list(excludingID: draft?.id) }
-            catch { message = "Recordings could not be read: \(error.localizedDescription)" }
+            catch { notice = .problem("Recordings could not be read: \(error.localizedDescription)") }
         } while rescan
         isScanning = false
         await readFreeSpace()
@@ -250,19 +334,18 @@ struct CurrentCapture: Sendable {
     func save(id: String) async {
         guard !savingIDs.contains(id) else { return }
         savingIDs.insert(id)
-        await moveToPhotos(id: id)
+        await moveToPhotos(id: id, title: recordingTitle?(id))
     }
 
     /// The id is already in `savingIDs`; this takes it out when done.
-    private func moveToPhotos(id: String) async {
-        let title = recordingTitle?(id)
+    private func moveToPhotos(id: String, title: String?) async {
         do {
             _ = try await library.saveToPhotos(id: id, title: title)
-            message = "Saved to Photos: \(title ?? "Scorebug")"
+            notice = Message(text: "Saved to Photos: \(title ?? "Scorebug")", kind: .saved)
         } catch PhotoImportError.accessDenied {
-            message = "Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save."
+            notice = .problem("Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save.")
         } catch {
-            message = "Not saved to Photos: \(error.localizedDescription) The video is still in Scorebug."
+            notice = .problem("Not saved to Photos: \(error.localizedDescription) The video is still in Scorebug.")
         }
         savingIDs.remove(id)
         await refreshRecordings()
@@ -271,7 +354,7 @@ struct CurrentCapture: Sendable {
     /// Ready to play at once; nil (with a message) when the recording can't be read.
     func playback(id: String) async -> ArchivePlayback? {
         do { return try await library.playback(id: id) }
-        catch { message = "Couldn't play that video: \(error.localizedDescription)"; return nil }
+        catch { notice = .problem("Couldn't play that video: \(error.localizedDescription)"); return nil }
     }
 
     func thumbnail(id: String) async -> URL? { await library.thumbnail(id: id) }

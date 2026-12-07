@@ -3,7 +3,8 @@ import XCTest
 @testable import ScorebugCore
 
 final class MatchClientTests: XCTestCase {
-    private let snapshotJSON = ##"{"id":"match-1","createdAt":"2026-09-14T01:00:00.123Z","revision":2,"teams":{"home":{"name":"Home","shortName":"HOM","color":"#112233"},"away":{"name":"Away","shortName":"AWY","color":"#445566"}},"rules":{"bestOf":3,"pointsToWin":25,"decidingPointsToWin":15,"winBy":2,"pointCap":null},"score":{"home":1,"away":0,"set":2,"homeSets":1,"awaySets":0},"completedSets":[{"set":1,"home":25,"away":23,"winner":"home","overrideReason":null}],"status":"active","endReason":null,"canUndo":true,"scorer":{"deviceId":"phone-1","epoch":1},"broadcast":{"desired":"stopped","generation":0},"scorebugStyle":"lowerThird","pendingSetEnd":null,"output":{"recordOnly":false}}"##
+    private let snapshotJSON = ##"{"id":"match-1","createdAt":"2026-09-14T01:00:00.123Z","revision":2,"teams":{"home":{"name":"Home","shortName":"HOM","color":"#112233"},"away":{"name":"Away","shortName":"AWY","color":"#445566"}},"rules":{"bestOf":3,"pointsToWin":25,"decidingPointsToWin":15,"winBy":2,"pointCap":null},"score":{"home":1,"away":0,"set":2,"homeSets":1,"awaySets":0},"completedSets":[{"set":1,"home":25,"away":23,"winner":"home","overrideReason":null}],"status":"active","endReason":null,"canUndo":true,"scorer":{"deviceId":"phone-1","epoch":1},"scorebugStyle":"lowerThird","pendingSetEnd":null,"scheduledAt":null,"order":3,"tournament":null,"court":"Court 2","startedAt":"2026-09-14T01:02:00.500Z","endedAt":null}"##
+    private let offStream = #"{"id":null,"state":"off","startedAt":null,"endsAt":null,"endingSoon":false,"onAirMatchId":null,"nextMatchId":null,"showCameraBetweenMatches":true,"camera":null,"health":null,"youtube":null}"#
     private let credential = MatchCredential(gameId: "match-1", deviceId: "phone-1", role: .score, token: "scoped-secret")
 
     func testSnapshotRoundTripPreservesWireNullsAndMillisecondDates() throws {
@@ -11,6 +12,10 @@ final class MatchClientTests: XCTestCase {
         let snapshot = try JSONDecoder().decode(MatchSnapshot.self, from: data)
         XCTAssertEqual(snapshot.createdAt, "2026-09-14T01:00:00.123Z")
         XCTAssertEqual(snapshot.completedSets.first?.winner, .home)
+        XCTAssertEqual(snapshot.order, 3)
+        XCTAssertNil(snapshot.scheduledAt)
+        XCTAssertEqual(snapshot.court, "Court 2")
+        XCTAssertEqual(snapshot.startedAt.map { $0.timeIntervalSince1970 }, 1_789_347_720.5)
         XCTAssertEqual(try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? NSDictionary,
                        try JSONSerialization.jsonObject(with: data) as? NSDictionary)
     }
@@ -23,6 +28,7 @@ final class MatchClientTests: XCTestCase {
             (.endSet(winner: .home, overrideReason: "Forfeit"), #"{"type":"end_set","winner":"home","overrideReason":"Forfeit"}"#),
             (.endMatch(reason: "Finished"), #"{"type":"end_match","reason":"Finished"}"#),
             (.takeOver, #"{"type":"take_over"}"#),
+            (.startMatch, #"{"type":"start_match"}"#),
         ]
         for (operation, expected) in cases {
             let encoded = try JSONEncoder().encode(operation)
@@ -44,39 +50,35 @@ final class MatchClientTests: XCTestCase {
             XCTAssertGreaterThan(request.timeoutInterval, 0)
             XCTAssertLessThanOrEqual(request.timeoutInterval, 30)
             let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
-            XCTAssertEqual(Set(payload.keys), Set(["id", "deviceId", "teams", "rules"]))
+            XCTAssertEqual(Set(payload.keys), Set(["id", "deviceId", "teams", "rules", "start"]))
+            XCTAssertEqual(payload["start"] as? Bool, true)
             XCTAssertEqual(payload["id"] as? String, "match-1")
             XCTAssertTrue((payload["rules"] as? [String: Any])?["pointCap"] is NSNull)
         }
-        let result = try await client.create(MatchCreation(id: "match-1", deviceId: "phone-1", teams: snapshot.teams, rules: snapshot.rules), token: "session-secret")
+        let result = try await client.team("t1").create(MatchCreation(id: "match-1", deviceId: "phone-1", teams: snapshot.teams, rules: snapshot.rules, start: true), token: "session-secret")
         XCTAssertEqual(result.credential, credential)
         XCTAssertEqual(result.snapshot, snapshot)
     }
 
-    func testActiveJoinAndSnapshotReadTheirEnvelopes() async throws {
-        let active = try client(status: 200, body: #"{"snapshot":null,"serverTime":"2026-09-14T01:00:00Z"}"#) { request in
-            XCTAssertEqual(request.url?.path, "/control/v1/teams/t1/matches/active")
-            XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
-        }
-        let activeResponse = try await active.active(token: "session")
-        XCTAssertNil(activeResponse.snapshot)
+    func testJoinAndSnapshotReadTheirEnvelopes() async throws {
         let joinBody = "{\"snapshot\":\(snapshotJSON),\"credential\":{\"gameId\":\"match-1\",\"deviceId\":\"phone-1\",\"role\":\"score\",\"token\":\"scoped-secret\"},\"serverTime\":\"now\"}"
         let join = try client(status: 200, body: joinBody) { request in
             XCTAssertEqual(request.url?.path, "/control/v1/teams/t1/matches/match-1/join")
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
             let payload = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String]
-            XCTAssertEqual(payload, ["deviceId": "phone-1", "role": "score"])
+            XCTAssertEqual(payload, ["deviceId": "phone-1"])
         }
-        let joined = try await join.join(gameId: "match-1", deviceId: "phone-1", role: .score, token: "session")
+        let joined = try await join.team("t1").join("match-1", deviceId: "phone-1", token: "session")
         XCTAssertEqual(joined.credential, credential)
-        let reader = try client(status: 200, body: "{\"snapshot\":\(snapshotJSON),\"serverTime\":\"now\"}") { request in
+        let reader = try client(status: 200, body: "{\"snapshot\":\(snapshotJSON),\"stream\":\(offStream),\"serverTime\":\"now\"}") { request in
             XCTAssertEqual(request.url?.path, "/control/v1/matches/match-1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer scoped-secret")
         }
         let read = try await reader.snapshot(credential: credential)
         XCTAssertEqual(read.snapshot.id, "match-1")
+        XCTAssertEqual(read.stream?.state, .off)
+        XCTAssertEqual(read.stream?.showCameraBetweenMatches, true)
     }
 
     func testExecuteReturnsAcceptedAndConflictOutcomesWithExactCommandBody() async throws {
@@ -170,16 +172,15 @@ final class MatchClientTests: XCTestCase {
     func testNonHTTPResponseCannotBeDecodedAsSuccess() async throws {
         let client = MatchHTTPClient(endpoint: try ScoringEndpoint("http://localhost:3000"), transport: { request in
             (Data("{}".utf8), URLResponse(url: request.url!, mimeType: nil, expectedContentLength: 2, textEncodingName: nil))
-        }).team("t1")
-        do { _ = try await client.active(token: "session"); XCTFail("Should throw") }
+        })
+        do { _ = try await client.team("t1").schedule(token: "session"); XCTFail("Should throw") }
         catch let error as MatchClientError { XCTAssertEqual(error, .invalidResponse) }
     }
 
-    /// Scoped to team t1: member routes go under `/v1/teams/t1/matches`, match-token routes don't.
     private func client(status: Int, body: String, inspect: @escaping (URLRequest) throws -> Void = { _ in }) throws -> MatchHTTPClient {
         MatchHTTPClient(endpoint: try ScoringEndpoint("https://example.com/control/"), transport: { request in
             try inspect(request)
             return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
-        }).team("t1")
+        })
     }
 }

@@ -4,82 +4,72 @@ import { loadConfig, videoProfiles } from '../src/config.js';
 const base = {
   CONTROL_PLANE_URL: 'http://localhost:18787',
   HOME_TOKEN: 'test-only-home-token',
-  WORKER_ID: 'mac',
-  OUTPUT_ID: 'local-sink',
 };
 
-describe('media tool configuration', () => {
-  it('preserves explicit binary paths', () => {
-    const config = loadConfig({
-      ...base,
-      FFMPEG_PATH: '/opt/media/ffmpeg',
-    });
-    expect(config).toMatchObject({ FFMPEG_PATH: '/opt/media/ffmpeg' });
-  });
-  it('rejects empty explicit binary paths', () => {
-    expect(() => loadConfig({ ...base, FFMPEG_PATH: '' })).toThrow();
-  });
-  it('requires the worker identity and output', () => {
-    expect(loadConfig(base)).toMatchObject({
+describe('worker configuration', () => {
+  it('reads what the team object sets and defaults the rest', () => {
+    expect(loadConfig(base)).toEqual({
+      CONTROL_PLANE_URL: 'http://localhost:18787',
+      HOME_TOKEN: 'test-only-home-token',
       VIDEO_PROFILE: '1080p30',
-      WORKER_ID: 'mac',
-      OUTPUT_ID: 'local-sink',
+      SCORE_DELAY_MS: 3000,
+      FFMPEG_PATH: 'ffmpeg',
+      LOG_LEVEL: 'info',
     });
-    expect(() => loadConfig({ ...base, WORKER_ID: '' })).toThrow();
-    expect(() => loadConfig({ ...base, OUTPUT_ID: '../other' })).toThrow();
-    expect(() => loadConfig({ ...base, HOME_TOKEN: 'short' })).toThrow();
   });
-});
 
-it('supports an explicit reduced live output independently of the default profile', () => {
-  expect(loadConfig({ ...base, VIDEO_PROFILE: '540p30' }).VIDEO_PROFILE).toBe('540p30');
-  expect(videoProfiles['540p30']).toEqual({ width: 960, height: 540, fps: 30, bitrateKbps: 1500 });
-  expect(loadConfig(base).VIDEO_PROFILE).toBe('1080p30');
-});
-
-it('supports the measured360 publishing candidate without changing the default', () => {
-  expect(loadConfig({ ...base, VIDEO_PROFILE: '360p30' }).VIDEO_PROFILE).toBe('360p30');
-  expect(videoProfiles['360p30']).toEqual({ width: 640, height: 360, fps: 30, bitrateKbps: 600 });
-  expect(loadConfig(base).VIDEO_PROFILE).toBe('1080p30');
-});
-
-it('supports the experimental240 publishing candidate without changing the default', () => {
-  expect(loadConfig({ ...base, VIDEO_PROFILE: '240p30' }).VIDEO_PROFILE).toBe('240p30');
-  expect(videoProfiles['240p30']).toEqual({ width: 426, height: 240, fps: 30, bitrateKbps: 350 });
-  expect(loadConfig(base).VIDEO_PROFILE).toBe('1080p30');
-});
-
-describe('hosted tuning', () => {
-  it('defaults when unset', () => {
-    const config = loadConfig(base);
-    expect(config).toMatchObject({
-      SCORE_DELAY_MS: 0,
-      INPUT_PROBE: 'default',
-      OUTPUT_TIMEOUT_MS: 10_000,
-      RETRY_MAX_ATTEMPTS: 3,
-    });
-    expect(config.INPUT_READ_TIMEOUT_MS).toBeUndefined();
-    expect(config.RETRY_FREE_AFTER_MS).toBeUndefined();
-  });
-  it('reads the hosted container values', () => {
+  it('reads the container values', () => {
     expect(
       loadConfig({
         ...base,
-        SCORE_DELAY_MS: '1100',
-        INPUT_PROBE: 'fast',
-        INPUT_READ_TIMEOUT_MS: '4000',
-        OUTPUT_TIMEOUT_MS: '15000',
-        RETRY_MAX_ATTEMPTS: '6',
-        RETRY_FREE_AFTER_MS: '3000',
+        CONTROL_PLANE_URL: 'http://api.internal/',
+        VIDEO_PROFILE: '720p30',
+        SCORE_DELAY_MS: '1500',
+        FFMPEG_PATH: '/opt/media/ffmpeg',
+        LOG_LEVEL: 'debug',
       }),
-    ).toMatchObject({
-      SCORE_DELAY_MS: 1100,
-      INPUT_PROBE: 'fast',
-      INPUT_READ_TIMEOUT_MS: 4000,
-      OUTPUT_TIMEOUT_MS: 15000,
-      RETRY_MAX_ATTEMPTS: 6,
-      RETRY_FREE_AFTER_MS: 3000,
+    ).toEqual({
+      CONTROL_PLANE_URL: 'http://api.internal/',
+      HOME_TOKEN: 'test-only-home-token',
+      VIDEO_PROFILE: '720p30',
+      SCORE_DELAY_MS: 1500,
+      FFMPEG_PATH: '/opt/media/ffmpeg',
+      LOG_LEVEL: 'debug',
     });
+  });
+
+  it('keeps nothing else from the environment', () => {
+    const config = loadConfig({ ...base, WORKER_ID: 'match', SCORE_DIR: '/tmp/scorebug' });
+    expect(Object.keys(config).sort()).toEqual([
+      'CONTROL_PLANE_URL',
+      'FFMPEG_PATH',
+      'HOME_TOKEN',
+      'LOG_LEVEL',
+      'SCORE_DELAY_MS',
+      'VIDEO_PROFILE',
+    ]);
+  });
+
+  it('rejects bad values', () => {
+    expect(() => loadConfig({ ...base, HOME_TOKEN: 'short' })).toThrow();
+    expect(() => loadConfig({ ...base, CONTROL_PLANE_URL: 'not a url' })).toThrow();
+    expect(() => loadConfig({ ...base, FFMPEG_PATH: '' })).toThrow();
     expect(() => loadConfig({ ...base, SCORE_DELAY_MS: '-1' })).toThrow();
+    expect(() => loadConfig({ ...base, VIDEO_PROFILE: '4k' })).toThrow();
+  });
+
+  it('sizes each profile', () => {
+    expect(videoProfiles['720p30']).toEqual({
+      width: 1280,
+      height: 720,
+      fps: 30,
+      bitrateKbps: 3000,
+    });
+    expect(videoProfiles['1080p30']).toEqual({
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      bitrateKbps: 6000,
+    });
   });
 });

@@ -12,13 +12,13 @@ import XCTest
         feedback = []; savedLayouts = []
     }
 
-    private func makeBoard(scorer: String = "phone", kind: MatchSession.Kind = .filming, takeOver: Bool = false,
+    private func makeBoard(scorer: String = "phone", takeOver: Bool = false,
                            snapshot: MatchSnapshot? = nil) async -> ScoreboardModel {
         await server.addMatch(snapshot ?? makeSnapshot(scorer: scorer))
         let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
         let server = server!
-        let session = MatchSession(kind: kind, endpoint: "https://score.example.com", credential: credential,
-                                   recordOnly: false, layout: CourtLayout(), startedAt: Date())
+        let session = MatchSession(endpoint: "https://score.example.com", credential: credential,
+                                   layout: CourtLayout(), startedAt: Date())
         let client = MatchHTTPClient(endpoint: try! ScoringEndpoint(session.endpoint), transport: { try await server.respond($0) })
         let board = ScoreboardModel(session: session, client: client, pendingStore: MemoryPendingCommandStore(), takeOverOnStart: takeOver)
         board.feedback = { [unowned self] in feedback.append($0) }
@@ -142,12 +142,12 @@ import XCTest
     }
 
     func testInvitedScorerTakesOverOnceAndTheFilmingPhoneCanTakeBack() async {
-        let board = await makeBoard(scorer: "filming-phone", kind: .scoring, takeOver: true)
+        let board = await makeBoard(scorer: "filming-phone", takeOver: true)
         await settle(board)
         XCTAssertTrue(board.ownsScoring)
         XCTAssertEqual(board.snapshot?.scorer.epoch, 2)
 
-        let other = await makeBoard(scorer: "filming-phone", kind: .filming, takeOver: false)
+        let other = await makeBoard(scorer: "filming-phone", takeOver: false)
         XCTAssertTrue(other.scoringElsewhere)
         other.tap(.left)
         XCTAssertEqual(other.problem, "Another device is scoring. Tap Take over to score here.")
@@ -161,8 +161,8 @@ import XCTest
         await server.addMatch(makeSnapshot(scorer: "filming-phone"))
         let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
         let server = server!
-        let session = MatchSession(kind: .scoring, endpoint: "https://score.example.com", credential: credential,
-                                   recordOnly: true, layout: CourtLayout(), startedAt: Date())
+        let session = MatchSession(endpoint: "https://score.example.com", credential: credential,
+                                   layout: CourtLayout(), startedAt: Date())
         let board = ScoreboardModel(session: session,
                                     client: MatchHTTPClient(endpoint: try! ScoringEndpoint(session.endpoint),
                                                             transport: { try await server.respond($0) }),

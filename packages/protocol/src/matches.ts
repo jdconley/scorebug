@@ -1,6 +1,5 @@
 import type { Score, Teams } from './messages.js';
 import type { ScorebugStyle } from './scorebug.js';
-import type { MatchOutput } from './setup.js';
 
 export type Side = 'home' | 'away';
 export type MatchRules = {
@@ -31,6 +30,11 @@ export type ScoringOperation =
 export type MatchOperation =
   | ScoringOperation
   | { type: 'take_over' }
+  /**
+   * Starts an upcoming match: from any scoring device, which takes the scorer seat. On an active
+   * match only the scorer may send it; either way it puts the match on air.
+   */
+  | { type: 'start_match' }
   /** Presentation only: changes the broadcast graphic, never score or undo history. */
   | { type: 'set_scorebug_style'; style: ScorebugStyle };
 export type MatchCommand = {
@@ -42,6 +46,8 @@ export type MatchCommand = {
   issuedAt: string;
   operation: MatchOperation;
 };
+/** Upcoming until started (`start_match` or its first point), ended when scoring ends. */
+export type MatchStatus = 'upcoming' | 'active' | 'ended';
 export type MatchSnapshot = {
   id: string;
   createdAt: string;
@@ -50,18 +56,23 @@ export type MatchSnapshot = {
   rules: MatchRules;
   score: Score;
   completedSets: SetResult[];
-  status: 'active' | 'ended';
+  status: MatchStatus;
   endReason: string | null;
   canUndo: boolean;
   scorer: { deviceId: string; epoch: number };
-  broadcast: { desired: 'stopped' | 'running'; generation: number };
   scorebugStyle: ScorebugStyle;
   /**
    * Set point reached under the match rules: prompt the scorer to confirm with
    * `end_set`. Further points remain allowed and recompute this.
    */
   pendingSetEnd: { winner: Side } | null;
-  output: MatchOutput;
+  scheduledAt: string | null;
+  /** Position on the team's schedule; timed matches still sort by time first. */
+  order: number;
+  tournament: string | null;
+  court: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
 };
 export type CommandOutcome = {
   commandId: string;
@@ -72,6 +83,11 @@ export type CommandOutcome = {
 export type MatchCredential = {
   gameId: string;
   deviceId: string;
-  role: 'score' | 'capture';
+  role: 'score';
   token: string;
 };
+
+/** A match's name everywhere it is shown: `<home> vs <away>`. */
+export function matchTitle(match: { teams: Teams }): string {
+  return `${match.teams.home.name} vs ${match.teams.away.name}`;
+}

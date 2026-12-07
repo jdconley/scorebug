@@ -47,6 +47,8 @@ enum RecordingRowState: Equatable {
     }
 }
 
+/// One recording file in the making. A camera session's files share one `RollingArchiveSink`;
+/// each draft's `sink` is the file's own.
 struct RecordingDraft: Sendable {
     let id: String
     let directory: URL
@@ -128,6 +130,13 @@ actor RecordingLibrary {
         catch { sink.cancel(); throw error }
         active[id] = status
         return RecordingDraft(id: id, directory: directory, sink: sink)
+    }
+
+    /// Removes a draft that never recorded (a rollover that didn't switch to it) and its folder.
+    /// Cancel its sink first.
+    func discard(id: String) {
+        guard active.removeValue(forKey: id) != nil, let directory = try? recordingURL(id) else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     func finish(id: String, failure: String?) throws {

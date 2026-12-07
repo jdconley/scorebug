@@ -95,84 +95,15 @@ import XCTest
         XCTAssertEqual(team.error, "Only a team owner can do that.")
     }
 
-    // MARK: New match and Home
+    // MARK: Home
 
-    func testNewMatchSaysWhyGoLiveIsOff() async {
-        let access = TeamAccess(endpoint: "https://scorebug.live", token: app.account!.token, teamId: "t1", deviceId: "d1")
-        let team = Team(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB")
-        func model(owner: Bool) async -> NewMatchModel {
-            let model = NewMatchModel(team: team, isOwner: owner, access: access,
-                                      preferences: AppPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!),
-                                      clientFactory: factory())
-            await model.loadChannel()
-            return model
-        }
-        let unset = await model(owner: true)
-        XCTAssertEqual(unset.goLiveBlocked, "Connect a YouTube channel on the team screen to go live.")
-        XCTAssertEqual(unset.streamLabel, "No channel")
-        let member = await model(owner: false)
-        XCTAssertEqual(member.goLiveBlocked, "Your team owner hasn't picked a YouTube channel yet.")
-
-        await server.addChannel("c1", title: "Wildcats Volleyball", by: "jd@example.com", team: "t1", status: .needsReconnect)
-        let reconnect = await model(owner: false)
-        XCTAssertEqual(reconnect.goLiveBlocked, "Ask your team owner to reconnect YouTube.")
-        await server.setChannelStatus("c1", .liveDisabled)
-        let waiting = await model(owner: true)
-        XCTAssertEqual(waiting.goLiveBlocked, "Wildcats Volleyball can't live stream yet. YouTube makes new channels wait 24 hours.")
-        await server.setChannelStatus("c1", .ready)
-        let ready = await model(owner: true)
-        XCTAssertNil(ready.goLiveBlocked)
-        XCTAssertEqual(ready.streamLabel, "Wildcats Volleyball")
-    }
-
-    func testHomeShowsChannelsAndTheOpenMatchWatchLink() async throws {
+    func testHomeShowsEachTeamsChannel() async throws {
         await server.addChannel("c1", title: "Wildcats Volleyball", by: "jd@example.com", team: "t1")
-        await server.addMatch(makeSnapshot(id: "m1"), team: "t1")
-        let link = MatchYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
-                                channelTitle: "Wildcats Volleyball", channelThumbnail: nil, privacy: "public")
-        await server.setWatchLink("m1", link)
+        await server.addTeam("t2", name: "Summit 14 Red", member: "p-jd", role: .member)
         let home = HomeModel(clientFactory: factory())
         await home.refresh(app)
         XCTAssertEqual(home.channels["t1"]??.channelTitle, "Wildcats Volleyball")
-        XCTAssertEqual(home.watchLinks["t1"], link)
-    }
-
-    // MARK: The match's watch link
-
-    func testWatchLinkAppearsAfterTheFirstGoLive() async throws {
-        await server.addMatch(makeSnapshot(id: "m1"), team: "t1")
-        let credential = await server.issueCredential(gameId: "m1", deviceId: "d1", role: .score)
-        let session = MatchSession(kind: .filming, endpoint: "https://scorebug.live", credential: credential,
-                                   recordOnly: false, layout: CourtLayout(), startedAt: Date(), teamId: "t1")
-        let model = WatchLinkModel(clientFactory: factory())
-        let watching = Task { await model.watch(session, every: .milliseconds(20)) }
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertNil(model.url, "no link before Go Live")
-        await server.setWatchLink("m1", MatchYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
-                                                     channelTitle: "Wildcats", channelThumbnail: nil, privacy: "public"))
-        await watching.value
-        XCTAssertEqual(model.url?.absoluteString, "https://www.youtube.com/watch?v=abc123")
-        XCTAssertEqual(model.shareText(teams: "Cascade vs Summit"),
-                       "Watch Cascade vs Summit live on YouTube: https://www.youtube.com/watch?v=abc123")
-        let reads = await server.requests.filter { $0.path == "/v1/matches/m1" }.count
-        model.found(MatchYouTube(broadcastId: "other", watchUrl: "https://www.youtube.com/watch?v=other",
-                                 channelTitle: "W", channelThumbnail: nil, privacy: "public"))
-        XCTAssertEqual(model.youtube?.broadcastId, "abc123", "the link never changes within a match")
-        XCTAssertGreaterThan(reads, 1)
-    }
-
-    func testGoLiveRefusalsReadPlainly() {
-        let cases: [(String, String)] = [
-            ("youtube_not_set", "Your team has no YouTube channel yet, so this match can't go live. Recording continues."),
-            ("youtube_needs_reconnect", "YouTube needs reconnecting. Ask your team owner to reconnect it. Recording continues."),
-            ("youtube_live_disabled", "This YouTube channel can't live stream yet. YouTube makes new channels wait 24 hours. Recording continues."),
-            ("youtube_unavailable", "YouTube isn't answering right now. Try going live again in a minute. Recording continues."),
-            ("stream_unavailable", "Scorebug couldn't start the stream. Try going live again. Recording continues."),
-            ("container_unavailable", "Scorebug couldn't start the stream. Try going live again. Recording continues."),
-            ("busy", "Scorebug is busy, try again shortly. Recording continues."),
-            ("time_limit", "This match reached the 4-hour streaming limit. Recording continues."),
-        ]
-        for (code, message) in cases { XCTAssertEqual(CaptureControlError(rejection: code).goLiveMessage, message, code) }
-        XCTAssertNil(CaptureControlError(rejection: "something_else").goLiveMessage)
+        XCTAssertEqual(home.channels.keys.sorted(), ["t1", "t2"])
+        XCTAssertNil(home.channels["t2"]!, "read, and no channel set")
     }
 }

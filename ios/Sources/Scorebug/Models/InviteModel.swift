@@ -15,18 +15,18 @@ import ScorebugCore
 
     /// Any team member signed in on this phone can mint a code for the team's match;
     /// a phone that joined with a code can't.
-    func create(session: MatchSession, access: TeamAccess?) async {
+    func create(gameId: String, access: TeamAccess?) async {
         guard !busy else { return }
-        guard let access, session.teamId == access.teamId else {
+        guard let access else {
             error = "Only a team member's phone can invite scorers."
             return
         }
         busy = true; error = nil
         defer { busy = false }
         do {
-            let server = try ScoringEndpoint(session.endpoint)
+            let server = try ScoringEndpoint(access.endpoint)
             let issued = try await clientFactory(server).team(access.teamId)
-                .createInvite(gameId: session.credential.gameId, token: access.token)
+                .createInvite(gameId: gameId, token: access.token)
             guard case .matchJoin? = ScorebugLink(string: issued.link, hosts: ScorebugLink.hosts(for: server)) else {
                 throw MatchClientError.invalidResponse
             }

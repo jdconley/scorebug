@@ -1,5 +1,9 @@
+import { env as workerEnv } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { realStream } from '../src/worker/stream.js';
+import type { Env } from '../src/worker/env.js';
+import { parseInputName, realStream, teamInputName } from '../src/worker/stream.js';
+import { sweep } from '../src/worker/sweep.js';
+import { resetFakes } from './fake-media.js';
 
 const env = { CF_ACCOUNT_ID: 'acct', STREAM_API_TOKEN: 'token' };
 
@@ -22,10 +26,12 @@ describe('realStream', () => {
           streamId: 'playabc',
           passphrase: 'play',
         },
+        rtmps: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'pushkey' },
         rtmpsPlayback: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'playkey' },
       }),
     );
     const input = await stream.createInput('scorebug:t:g');
+    expect(input.ingestUrl).toBe('rtmps://live.cloudflare.com:443/live/pushkey');
     expect(input.readUrl).toBe('rtmps://live.cloudflare.com:443/live/playkey');
     expect(input.publishUrl).toMatch(
       /^srt:\/\/live\.cloudflare\.com:778\?passphrase=pub&streamid=abc&latency=2000$/,
@@ -41,5 +47,125 @@ describe('realStream', () => {
       }),
     );
     await expect(stream.createInput('scorebug:t:g')).rejects.toThrow('stream_error');
+  });
+});
+
+type Recorded = { url: string; method: string; body: unknown };
+
+function recorder(responses: Response[]): { fetcher: typeof fetch; calls: Recorded[] } {
+  const calls: Recorded[] = [];
+  const fetcher = (async (url: string, init?: RequestInit) => {
+    calls.push({
+      url,
+      method: init?.method ?? 'GET',
+      body: init?.body ? JSON.parse(init.body as string) : undefined,
+    });
+    return responses.shift() ?? new Response('{}');
+  }) as unknown as typeof fetch;
+  return { fetcher, calls };
+}
+
+const json = (result: unknown, status = 200) =>
+  new Response(JSON.stringify({ result, success: status < 400 }), { status });
+
+describe('live outputs', () => {
+  const base = 'https://api.cloudflare.com/client/v4/accounts/acct/stream/live_inputs';
+
+  it('adds a live output to YouTube and removes it', async () => {
+    const { fetcher, calls } = recorder([
+      json({ uid: 'out1' }),
+      new Response(null, { status: 200 }),
+      new Response('{}', { status: 404 }),
+    ]);
+    const stream = realStream(env, fetcher);
+    await expect(
+      stream.addOutput('in1', 'rtmps://a.rtmps.youtube.com/live2', 'key-1'),
+    ).resolves.toBe('out1');
+    expect(calls[0]).toEqual({
+      url: `${base}/in1/outputs`,
+      method: 'POST',
+      body: { url: 'rtmps://a.rtmps.youtube.com/live2', streamKey: 'key-1', enabled: true },
+    });
+    await stream.deleteOutput('in1', 'out1');
+    expect(calls[1]).toMatchObject({ url: `${base}/in1/outputs/out1`, method: 'DELETE' });
+    await expect(stream.deleteOutput('in1', 'gone')).resolves.toBeUndefined();
+  });
+
+  it('lists an input’s live outputs', async () => {
+    const { fetcher, calls } = recorder([
+      json([
+        { uid: 'out1', url: 'rtmps://a.rtmps.youtube.com/live2', streamKey: 'k', enabled: true },
+        { uid: 'out2', url: 'rtmps://b/live2', streamKey: 'k2', enabled: true },
+      ]),
+      new Response('{}', { status: 404 }),
+    ]);
+    const stream = realStream(env, fetcher);
+    await expect(stream.outputs('in1')).resolves.toEqual([{ uid: 'out1' }, { uid: 'out2' }]);
+    expect(calls[0]).toEqual({ url: `${base}/in1/outputs`, method: 'GET', body: undefined });
+    await expect(stream.outputs('gone')).resolves.toEqual([]);
+  });
+
+  it('refuses an output Stream did not create', async () => {
+    const stream = realStream(env, recorder([json({})]).fetcher);
+    await expect(stream.addOutput('in1', 'rtmps://x/live2', 'k')).rejects.toThrow('stream_error');
+  });
+
+  it('reads an input with its container ingest URL', async () => {
+    const { fetcher, calls } = recorder([
+      json({
+        uid: 'in1',
+        srt: { url: 'srt://live.cloudflare.com:778', streamId: 'in1', passphrase: 'pub' },
+        rtmps: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'k' },
+        rtmpsPlayback: { url: 'rtmps://live.cloudflare.com:443/live/', streamKey: 'p' },
+      }),
+      new Response('{}', { status: 404 }),
+    ]);
+    const stream = realStream(env, fetcher);
+    const input = await stream.input('in1');
+    expect(calls[0]).toMatchObject({ url: `${base}/in1`, method: 'GET' });
+    expect(input).toMatchObject({
+      uid: 'in1',
+      ingestUrl: 'rtmps://live.cloudflare.com:443/live/k',
+      readUrl: 'rtmps://live.cloudflare.com:443/live/p',
+    });
+    await expect(stream.input('missing')).resolves.toBeNull();
+  });
+});
+
+describe('persistent inputs', () => {
+  it('names persistent inputs per team and kind', () => {
+    expect(teamInputName('t1', 'camera')).toBe('scorebug:t1:camera');
+    expect(parseInputName('scorebug:t1:view')).toEqual({ teamId: 't1', kind: 'view' });
+    expect(parseInputName('scorebug:t1:game-9')).toEqual({ teamId: 't1', kind: null });
+    expect(parseInputName('scorebug:t1')).toBeNull();
+    expect(parseInputName('scorebug:t1:view:x')).toBeNull();
+    expect(parseInputName('other:t1:view')).toBeNull();
+    expect(parseInputName(null)).toBeNull();
+  });
+
+  it('the sweep keeps persistent inputs and deletes leftovers', async () => {
+    const fakes = resetFakes();
+    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    const camera = fakes.stream.add(teamInputName('t1', 'camera'), twoHoursAgo);
+    const view = fakes.stream.add(teamInputName('t1', 'view'), twoHoursAgo);
+    const leftover = fakes.stream.add('scorebug:t1:game-9', twoHoursAgo);
+    const swept: string[] = [];
+    // The team object reports what it keeps; Task 3 makes that the persistent inputs.
+    const team = {
+      getByName: (teamId: string) => ({
+        sweep: async () => {
+          swept.push(teamId);
+          return { inputs: [camera, view] };
+        },
+      }),
+    };
+    const result = await sweep({ ...workerEnv, TEAM: team } as unknown as Env, {
+      stream: fakes.stream,
+      youtube: fakes.youtube,
+    });
+    expect(swept).toEqual(['t1']);
+    expect(fakes.stream.deleted).toEqual([leftover]);
+    expect([...fakes.stream.inputs.keys()].sort()).toEqual([camera, view].sort());
+    expect(result).toMatchObject({ teams: 1, deletedInputs: 1, failedTeams: 0 });
   });
 });

@@ -1,4 +1,4 @@
-import { setMediaAdaptersForTests, type MatchContainer } from '../src/worker/media-adapters.js';
+import { setMediaAdaptersForTests, type StreamContainer } from '../src/worker/media-adapters.js';
 import {
   StreamError,
   type ListedInput,
@@ -57,7 +57,8 @@ export class FakeYouTube implements YouTubeApi {
     this.access(token);
     this.calls.push('createStream');
     const id = `stream-${++this.next}`;
-    const info = { id, ingestUrl: `rtmps://a.rtmps.youtube.example/live2/key-${id}` };
+    const rtmpsUrl = 'rtmps://a.rtmps.youtube.example/live2';
+    const info = { id, ingestUrl: `${rtmpsUrl}/key-${id}`, rtmpsUrl, streamKey: `key-${id}` };
     this.streams.set(id, info);
     return { ...info };
   }
@@ -89,32 +90,47 @@ export class FakeYouTube implements YouTubeApi {
   }
 }
 
+type FakeOutput = { uid: string; url: string; streamKey: string };
+
 export class FakeStream implements StreamApi {
-  readonly inputs = new Map<string, { name: string; connected: boolean; createdAt: number }>();
+  readonly inputs = new Map<string, { name: string; createdAt: number }>();
+  /** Live outputs by input uid. */
+  readonly liveOutputs = new Map<string, FakeOutput[]>();
   readonly deleted: string[] = [];
+  readonly calls: string[] = [];
   failCreate = false;
+  failAddOutput = false;
+  failDeleteOutput = false;
   private next = 0;
+  private nextOutput = 0;
 
   add(name: string, createdAt = Date.now()): string {
     const uid = `input${++this.next}`;
-    this.inputs.set(uid, { name, connected: false, createdAt });
+    this.inputs.set(uid, { name, createdAt });
     return uid;
   }
-  async createInput(name: string): Promise<LiveInput> {
-    if (this.failCreate) throw new StreamError('stream_unavailable');
-    const uid = this.add(name);
+  private liveInput(uid: string): LiveInput {
     return {
       uid,
       publishUrl: `srt://live.cloudflare.example:778?passphrase=pub-${uid}&streamid=${uid}-publish`,
       readUrl: `rtmps://live.cloudflare.example:443/live/play-${uid}`,
+      ingestUrl: `rtmps://live.cloudflare.example:443/live/ingest-${uid}`,
     };
   }
-  async deleteInput(uid: string) {
-    this.inputs.delete(uid);
-    this.deleted.push(uid);
+  async createInput(name: string): Promise<LiveInput> {
+    this.calls.push('createInput');
+    if (this.failCreate) throw new StreamError('stream_unavailable');
+    return this.liveInput(this.add(name));
   }
-  async connected(uid: string) {
-    return this.inputs.get(uid)?.connected ?? null;
+  async input(uid: string): Promise<LiveInput | null> {
+    this.calls.push('input');
+    return this.inputs.has(uid) ? this.liveInput(uid) : null;
+  }
+  async deleteInput(uid: string) {
+    this.calls.push('deleteInput');
+    this.inputs.delete(uid);
+    this.liveOutputs.delete(uid);
+    this.deleted.push(uid);
   }
   async listInputs(): Promise<ListedInput[]> {
     return [...this.inputs].map(([uid, input]) => ({
@@ -123,21 +139,49 @@ export class FakeStream implements StreamApi {
       createdAt: input.createdAt,
     }));
   }
+  async addOutput(inputUid: string, url: string, streamKey: string): Promise<string> {
+    this.calls.push('addOutput');
+    if (this.failAddOutput) throw new StreamError('stream_unavailable');
+    if (!this.inputs.has(inputUid)) throw new StreamError('stream_error');
+    const uid = `output${++this.nextOutput}`;
+    this.liveOutputs.set(inputUid, [
+      ...(this.liveOutputs.get(inputUid) ?? []),
+      { uid, url, streamKey },
+    ]);
+    return uid;
+  }
+  async outputs(inputUid: string): Promise<{ uid: string }[]> {
+    this.calls.push('outputs');
+    return (this.liveOutputs.get(inputUid) ?? []).map(({ uid }) => ({ uid }));
+  }
+  async deleteOutput(inputUid: string, outputUid: string) {
+    this.calls.push('deleteOutput');
+    if (this.failDeleteOutput) throw new StreamError('stream_unavailable');
+    const left = (this.liveOutputs.get(inputUid) ?? []).filter(
+      (output) => output.uid !== outputUid,
+    );
+    this.liveOutputs.set(inputUid, left);
+  }
 }
 
-export class FakeContainer implements MatchContainer {
+export class FakeContainer implements StreamContainer {
   running = false;
   readonly starts: Record<string, string>[] = [];
-  destroys = 0;
+  stops = 0;
+  renews = 0;
+  failStop = false;
   async start(env: Record<string, string>) {
     this.starts.push({ ...env });
     this.running = true;
   }
-  async destroy() {
-    this.destroys++;
+  async stop() {
+    if (this.failStop) throw new Error('container_stop_failed');
+    this.stops++;
     this.running = false;
   }
-  async renew() {}
+  async renew() {
+    this.renews++;
+  }
 }
 
 export type Fakes = { youtube: FakeYouTube; stream: FakeStream; container: FakeContainer };

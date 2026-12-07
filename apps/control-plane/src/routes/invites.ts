@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { formatInviteCode, type MatchCredential } from '@scorebug/protocol';
+import { formatInviteCode } from '@scorebug/protocol';
 import { bearerToken, clientKey } from '../auth.js';
 import { MatchStoreError, type MatchStore } from '../matches-store.js';
 import type { RedeemGuard } from '../rate-limit.js';
@@ -54,23 +54,17 @@ const guessFailures = new Set(['invite_invalid', 'invite_revoked', 'invite_expir
 
 type InviteEnv = { Variables: { issuer: string } };
 
-/** Mounted at /v1/matches/:id/invites. Team members (see MatchAccess) or the match's
- * capture device. */
+/** Mounted at /v1/matches/:id/invites. Team members only (see MatchAccess). */
 export function inviteRoutes(store: MatchStore, access: MatchAccess) {
   const app = new Hono<InviteEnv>();
   app.use('*', async (c, next) => {
-    const token = bearerToken(c);
-    const gameId = c.req.param('id') ?? '';
-    let issuer = access.issuer(c);
+    const issuer = access.issuer(c);
     if (!issuer) {
-      const credential: Omit<MatchCredential, 'token'> | undefined = store.authenticate(
-        gameId,
-        token,
-      );
-      if (credential?.role === 'capture') issuer = `capture:${credential.deviceId}`;
-      else if (credential) return c.json({ error: 'forbidden' }, 403);
+      // A scorer's match credential is known but not enough.
+      if (store.authenticate(c.req.param('id') ?? '', bearerToken(c)))
+        return c.json({ error: 'forbidden' }, 403);
+      return c.json({ error: 'unauthorized' }, 401);
     }
-    if (!issuer) return c.json({ error: 'unauthorized' }, 401);
     c.set('issuer', issuer);
     await next();
   });

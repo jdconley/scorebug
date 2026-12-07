@@ -17,10 +17,6 @@ public struct MatchHTTPClient: MatchScoringClient {
 
     private let endpoint: ScoringEndpoint
     private let transport: Transport
-    /// Set by `team(_:)`: create, active, join, invites and broadcast commands go through
-    /// `/v1/teams/:teamId/matches`, authorized by the person's session token. Match-token
-    /// routes (snapshot, commands, media) use `/v1/matches/:id` and need no team.
-    public private(set) var teamId: String?
 
     // Reuse one owned session across clients. Waiting lets the first
     // LAN request survive the privacy prompt; the resource timeout also bounds
@@ -48,53 +44,24 @@ public struct MatchHTTPClient: MatchScoringClient {
         self.transport = transport
     }
 
-    /// The same client, with member routes scoped to one team.
-    public func team(_ teamId: String) -> MatchHTTPClient {
-        var copy = self
-        copy.teamId = teamId
-        return copy
-    }
+    /// The team's schedule, stream and camera routes (`/v1/teams/:teamId/…`), authorized by the
+    /// person's session token. Match-token routes (snapshot, commands) stay on this client.
+    public func team(_ teamId: String) -> TeamClient { TeamClient(client: self, teamId: teamId) }
 
     public var serverURL: URL { endpoint.url }
-
-    /// `["teams", teamId, "matches"]`. Member routes exist only under a team.
-    private func memberRoot() throws -> [String] {
-        guard let teamId, Self.isIdentifier(teamId) else { throw MatchClientError.invalidIdentifier }
-        return ["teams", teamId, "matches"]
-    }
 
     static func isIdentifier(_ component: String) -> Bool {
         !component.isEmpty && component.utf8.count <= 128 && component.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
             || (48...57).contains($0) || $0 == 45 || $0 == 95 })
     }
 
-    /// Repeating the same creation (same ID) after a lost response is safe.
-    public func create(_ creation: MatchCreation, token: String) async throws -> MatchSessionResponse {
-        try await send(root: try memberRoot(), path: [], method: "POST", token: token, body: JSONEncoder().encode(creation))
-    }
-
     // MARK: Match join codes (docs/api.md)
-
-    /// The team member's session token.
-    public func createInvite(gameId: String, token: String) async throws -> MatchInviteIssued {
-        try await send(root: try memberRoot(), path: [gameId, "invites"], method: "POST", token: token, body: Data("{}".utf8))
-    }
 
     /// Unauthenticated. Returns a per-match score credential; send `take_over` before scoring.
     public func redeemInvite(code: String, deviceId: String) async throws -> InviteRedeemed {
         struct Request: Encodable { let code: String; let deviceId: String }
         return try await send(root: ["invites"], path: ["redeem"], method: "POST", token: nil,
                               body: JSONEncoder().encode(Request(code: code, deviceId: deviceId)))
-    }
-
-    public func active(token: String) async throws -> ActiveMatchResponse {
-        try await send(root: try memberRoot(), path: ["active"], token: token)
-    }
-
-    public func join(gameId: String, deviceId: String, role: MatchRole, token: String) async throws -> MatchSessionResponse {
-        struct Join: Encodable { let deviceId: String; let role: MatchRole }
-        return try await send(root: try memberRoot(), path: [gameId, "join"], method: "POST", token: token,
-                              body: JSONEncoder().encode(Join(deviceId: deviceId, role: role)))
     }
 
     public func snapshot(credential: MatchCredential) async throws -> MatchSnapshotResponse {
@@ -110,67 +77,6 @@ public struct MatchHTTPClient: MatchScoringClient {
     public func receipt(commandId: String, credential: MatchCredential) async throws -> CommandOutcome? {
         do {
             return try await send(path: [credential.gameId, "commands", commandId], token: credential.token)
-        } catch MatchClientError.http(status: 404, code: "command_not_found") {
-            return nil
-        }
-    }
-
-    public func mediaSnapshot(credential: MatchCredential) async throws -> MediaSnapshotResponse {
-        try await send(path: [credential.gameId, "media"], token: credential.token)
-    }
-
-    public func reportRecording(_ report: RecordingReport, credential: MatchCredential) async throws -> RecordingReportResponse {
-        try await send(path: [credential.gameId, "media", "recordings"], method: "POST", token: credential.token,
-                       body: JSONEncoder().encode(report))
-    }
-
-    /// Stream health for diagnosis; the server only logs it.
-    public func reportStreamStats(_ report: StreamStatsReport, credential: MatchCredential) async throws {
-        let _: NoContent = try await send(path: [credential.gameId, "media", "stats"], method: "POST", token: credential.token,
-                                          body: JSONEncoder().encode(report))
-    }
-
-    /// Request access only for the current recording, broadcast generation and publishing attempt.
-    /// The caller must still check its own lifecycle after this await: a matching
-    /// response can arrive after the local recording has stopped.
-    public func publishAccess(recordingId: String, generation: Int, publishingAttemptId: UUID, credential: MatchCredential) async throws -> PublishAccess {
-        struct Request: Encodable { let recordingId: String; let generation: Int; let publishingAttemptId: String }
-        struct Response: Decodable {
-            let gameId: String
-            let generation: Int
-            let recordingId: String
-            let publishUrl: String
-            let serverTime: String
-            let publishingAttemptId: String
-        }
-        let attempt = publishingAttemptId.uuidString.lowercased()
-        let response: Response = try await send(path: [credential.gameId, "media", "publish"], method: "POST", token: credential.token,
-                                               body: JSONEncoder().encode(Request(recordingId: recordingId, generation: generation, publishingAttemptId: attempt)))
-        // The stream ID is Cloudflare Stream's own; the server authenticates it. The app needs
-        // exactly one, intact, and the grant bound to this exact publishing attempt.
-        guard response.gameId == credential.gameId, response.recordingId == recordingId, response.generation == generation,
-              response.publishingAttemptId == attempt,
-              let components = URLComponents(string: response.publishUrl), components.scheme == "srt",
-              let host = components.host, !host.isEmpty,
-              let port = components.port, (1...65535).contains(port),
-              components.user == nil, components.password == nil, components.fragment == nil,
-              let streamIDs = components.queryItems?.filter({ $0.name == "streamid" }), streamIDs.count == 1,
-              let streamID = streamIDs.first?.value, !streamID.isEmpty, streamID.count <= 512,
-              streamID.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }),
-              let url = components.url else { throw MatchClientError.invalidResponse }
-        return PublishAccess(gameId: response.gameId, generation: response.generation, recordingId: response.recordingId,
-                             publishUrl: url, serverTime: response.serverTime, publishingAttemptId: publishingAttemptId)
-    }
-
-    /// The member's session token controls publishing; a 409 is a normal domain outcome.
-    public func executeBroadcast(_ command: BroadcastCommand, token: String) async throws -> BroadcastOutcome {
-        try await send(root: try memberRoot(), path: [command.gameId, "media", "commands"], method: "POST", token: token,
-                       body: JSONEncoder().encode(command), additionalStatuses: [409])
-    }
-
-    public func broadcastReceipt(gameId: String, commandId: String, token: String) async throws -> BroadcastOutcome? {
-        do {
-            return try await send(root: try memberRoot(), path: [gameId, "media", "commands", commandId], token: token)
         } catch MatchClientError.http(status: 404, code: "command_not_found") {
             return nil
         }
@@ -211,3 +117,104 @@ public struct MatchHTTPClient: MatchScoringClient {
 
 /// A 2xx reply whose body doesn't matter (204 No Content, or a body we ignore).
 struct NoContent: Decodable {}
+
+extension MatchHTTPClient {
+    /// One team's member routes. Every identifier is checked before anything is sent.
+    public struct TeamClient: Sendable {
+        public let client: MatchHTTPClient
+        public let teamId: String
+
+        private struct StreamEnvelope: Decodable { let stream: TeamStreamView }
+        private static let empty = Data("{}".utf8)
+
+        private func send<Response: Decodable>(_ path: [String], method: String = "GET", token: String,
+                                               body: Data? = nil) async throws -> Response {
+            try await client.send(root: ["teams"], path: [teamId] + path, method: method, token: token, body: body)
+        }
+
+        // MARK: Schedule
+
+        public func schedule(token: String) async throws -> ScheduleResponse {
+            try await send(["schedule"], token: token)
+        }
+
+        /// Repeating the same creation (same ID) after a lost response is safe.
+        public func create(_ creation: MatchCreation, token: String) async throws -> MatchSessionResponse {
+            try await send(["matches"], method: "POST", token: token, body: JSONEncoder().encode(creation))
+        }
+
+        /// Upcoming matches only: 409 `match_started` otherwise.
+        public func edit(_ id: String, _ edit: MatchEdit, token: String) async throws -> MatchSnapshot {
+            struct Response: Decodable { let snapshot: MatchSnapshot }
+            let response: Response = try await send(["matches", id], method: "PATCH", token: token, body: JSONEncoder().encode(edit))
+            return response.snapshot
+        }
+
+        /// Upcoming matches only: 409 `match_started` otherwise.
+        public func delete(_ id: String, token: String) async throws {
+            let _: NoContent = try await send(["matches", id], method: "DELETE", token: token)
+        }
+
+        /// Puts these upcoming matches in this sequence, after every other match.
+        public func reorder(_ ids: [String], token: String) async throws -> ScheduleResponse {
+            struct Request: Encodable { let ids: [String] }
+            return try await send(["schedule", "order"], method: "POST", token: token, body: JSONEncoder().encode(Request(ids: ids)))
+        }
+
+        /// A score credential for this device; send `start_match` or `take_over` to take the seat.
+        public func join(_ id: String, deviceId: String, token: String) async throws -> MatchSessionResponse {
+            struct Request: Encodable { let deviceId: String }
+            return try await send(["matches", id, "join"], method: "POST", token: token,
+                                  body: JSONEncoder().encode(Request(deviceId: deviceId)))
+        }
+
+        public func createInvite(gameId: String, token: String) async throws -> MatchInviteIssued {
+            try await send(["matches", gameId, "invites"], method: "POST", token: token, body: Self.empty)
+        }
+
+        // MARK: Stream
+
+        /// Any member. A refused start throws `StreamRefusal` with the server's code.
+        public func startStream(token: String) async throws -> TeamStreamView {
+            do {
+                let envelope: StreamEnvelope = try await send(["stream", "start"], method: "POST", token: token, body: Self.empty)
+                return envelope.stream
+            } catch MatchClientError.http(status: 409, code: let code?) {
+                throw StreamRefusal(code: code)
+            }
+        }
+
+        /// Owner only.
+        public func endStream(token: String) async throws -> TeamStreamView {
+            let envelope: StreamEnvelope = try await send(["stream", "end"], method: "POST", token: token, body: Self.empty)
+            return envelope.stream
+        }
+
+        /// Owner only: two more hours past the cap. 409 `stream_off` when there is no stream.
+        public func extendStream(token: String) async throws -> TeamStreamView {
+            let envelope: StreamEnvelope = try await send(["stream", "extend"], method: "POST", token: token, body: Self.empty)
+            return envelope.stream
+        }
+
+        /// Owner only: show the camera, rather than the dead-time background, between matches.
+        public func setShowCamera(_ show: Bool, token: String) async throws -> TeamStreamView {
+            struct Request: Encodable { let showCameraBetweenMatches: Bool }
+            let envelope: StreamEnvelope = try await send(["stream"], method: "PATCH", token: token,
+                                                          body: JSONEncoder().encode(Request(showCameraBetweenMatches: show)))
+            return envelope.stream
+        }
+
+        // MARK: Camera
+
+        /// Makes this phone the team's camera (the take-over); the previous camera hears `moved`.
+        public func claimCamera(deviceId: String, deviceName: String, token: String) async throws -> CameraState {
+            struct Request: Encodable { let deviceId: String; let deviceName: String }
+            return try await send(["camera"], method: "POST", token: token,
+                                  body: JSONEncoder().encode(Request(deviceId: deviceId, deviceName: deviceName)))
+        }
+
+        public func heartbeat(_ beat: CameraHeartbeat, token: String) async throws -> CameraState {
+            try await send(["camera", "heartbeat"], method: "POST", token: token, body: JSONEncoder().encode(beat))
+        }
+    }
+}

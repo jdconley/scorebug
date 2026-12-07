@@ -280,6 +280,60 @@ final class MatchCoordinatorTests: XCTestCase {
         XCTAssertEqual(recovered.snapshot?.status, .ended)
     }
 
+    func testStartingAnUpcomingMatchTakesTheSeatFromAnyScoringDevice() async throws {
+        let server = try server()
+        await server.makeUpcoming(scorer: "other-device")
+        let coordinator = try coordinator(server, store: MemoryStore())
+        _ = try await coordinator.refresh()
+        do { _ = try await coordinator.submit(.awardPoint(side: .home)); XCTFail("Only the scorer scores") }
+        catch let error as MatchCoordinatorError { XCTAssertEqual(error, .scoringNotAllowed) }
+        let started = try await coordinator.submit(.startMatch)
+        XCTAssertTrue(started.outcome?.accepted == true)
+        let commands = await server.commands
+        XCTAssertEqual(commands.map(\.operation), [.startMatch])
+        XCTAssertEqual(commands.first?.scorerEpoch, 1)
+    }
+
+    func testStartMatchOnAnActiveMatchNeedsTheScorer() async throws {
+        let server = try server()
+        await server.changeContext("scorer")
+        let coordinator = try coordinator(server, store: MemoryStore())
+        _ = try await coordinator.refresh()
+        do { _ = try await coordinator.submit(.startMatch); XCTFail("Only the scorer restarts an active match") }
+        catch let error as MatchCoordinatorError { XCTAssertEqual(error, .scoringNotAllowed) }
+        let commands = await server.commands
+        XCTAssertTrue(commands.isEmpty)
+    }
+
+    func testAMatchInAStatusThisBuildDoesNotKnowIsNeverScored() async throws {
+        let server = try server()
+        await server.setStatus(.unknown)
+        let coordinator = try coordinator(server, store: MemoryStore())
+        _ = try await coordinator.refresh()
+        for operation in [MatchOperation.awardPoint(side: .home), .takeOver, .startMatch] {
+            do { _ = try await coordinator.submit(operation); XCTFail("Must not score \(operation)") }
+            catch let error as MatchCoordinatorError { XCTAssertEqual(error, .scoringNotAllowed) }
+        }
+        let commands = await server.commands
+        XCTAssertTrue(commands.isEmpty)
+    }
+
+    func testALostStartOfAnUpcomingMatchIsRetried() async throws {
+        let store = MemoryStore()
+        let server = try server()
+        await server.makeUpcoming(scorer: "other-device")
+        await server.setMode(.loseBeforeApply)
+        let coordinator = try coordinator(server, store: store)
+        _ = try await coordinator.refresh()
+        do { _ = try await coordinator.submit(.startMatch); XCTFail("Expected lost reply") } catch is URLError { }
+        await server.setMode(.normal)
+        let result = try await coordinator.recover()
+        XCTAssertTrue(result.outcome?.accepted == true)
+        let commands = await server.commands
+        XCTAssertEqual(commands.count, 2)
+        XCTAssertEqual(commands.first, commands.last)
+    }
+
     func testOverlappingSubmissionsCannotBothSend() async throws {
         let server = try server()
         await server.setMode(.hold)
@@ -355,6 +409,12 @@ private actor FakeMatchServer {
         for id in receipts.keys { receipts[id]?.commandId = "wrong-command" }
     }
     func advance(seconds: Double) { date.addTimeInterval(seconds) }
+    func setStatus(_ status: MatchStatus) { snapshot.status = status }
+    func makeUpcoming(scorer: String) {
+        snapshot.status = .upcoming
+        snapshot.startedAt = nil
+        snapshot.scorer.deviceId = scorer
+    }
     func changeContext(_ change: String) {
         switch change {
         case "revision": snapshot.revision += 1

@@ -5,8 +5,8 @@ This is the HTTP API of the hosted Worker at `https://scorebug.live`
 
 Requests and responses are JSON. JSON responses carry `Cache-Control: no-store`.
 Authenticated requests send `Authorization: Bearer <token>`. Most responses include
-`serverTime`. Shared types live in `packages/protocol` (`matches.ts`, `media.ts`,
-`setup.ts`, `worker-status.ts`).
+`serverTime`. Shared types live in `packages/protocol` (`matches.ts`, `team-stream.ts`,
+`setup.ts`).
 
 ## Conventions
 
@@ -22,7 +22,7 @@ route:
 | 503    | `server_misconfigured` | `SERVER_SECRET` is missing or shorter than 32 characters (every `/v1` route and `/admin`) |
 | 500    | `internal`             | Unhandled error                                                                           |
 
-The match, scoring, media and worker routes validate bodies with
+The match, scoring, stream, camera and worker routes validate bodies with
 `@hono/zod-validator`, so their 400 body is the validator's own error object
 rather than `invalid_request`.
 
@@ -33,25 +33,41 @@ minute shared by `POST /v1/invites/redeem` and `POST /v1/team-invites/accept`.
 
 ## Credentials
 
-| Credential                 | How a phone gets it                                                  | Used for                                                                    |
-| -------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Session token              | `POST /v1/auth/session` after Google sign-in                         | `/v1/me`, `/v1/teams/...`, `/v1/youtube/...`, `/v1/team-invites/accept`     |
-| Match `score` credential   | Creating a match, joining as `score`, or redeeming a match join code | Scoring commands for that match                                             |
-| Match `capture` credential | Joining as `capture` (the filming phone)                             | Recording reports, the SRT publish URL, and match join codes for that match |
+| Credential               | How a phone gets it                                                             | Used for                                                                |
+| ------------------------ | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Session token            | `POST /v1/auth/device`, then Apple or Google sign-in on the same session        | `/v1/me`, `/v1/teams/...`, `/v1/youtube/...`, `/v1/team-invites/accept` |
+| Match `score` credential | Creating a match, joining it as a team member, or redeeming a match join code   | Scoring commands and reads for that match                               |
+| Worker bearer            | None: a fixed placeholder the stream container sends through its `api.internal` | `/v1/worker/...` (see [Worker endpoints](#worker-endpoints))            |
 
 Session tokens are long-lived until revoked. D1 stores only their SHA-256 hashes.
-Match credentials are scoped to one match and one device ID, and any match
-credential can read that match.
+A match credential is scoped to one match and one device ID, and there is only one kind:
+`score`. Any match credential can read that match. Everything about the stream and the camera
+goes through the team routes with a session token.
 
-## Sign-in
+## Accounts and sign-in
 
-Sign-in is a server redirect with a ticket and a verifier. The app makes a random
+A phone starts with a device account: a person with no name or email, vouched for by App
+Attest. Apple and Google identities link to it later. The Apple and Google routes below take the
+current session (if any) as `Authorization: Bearer <token>`, and what they link to depends on it.
+
+**Device account.** `POST /v1/auth/device/challenge` → `{ challenge }`. The phone has App Attest
+vouch for the challenge, then
+`POST /v1/auth/device { challenge, keyId, attestation, deviceName? }` →
+`201 { token, person, serverTime }`. A bad challenge gets `401 challenge_invalid`; a refused
+or reused attestation, `401 attestation_invalid`.
+
+**Sign in with Apple.**
+`POST /v1/auth/apple { identityToken, nonce, authorizationCode?, givenName?, familyName?, deviceName? }`
+→ `200 { token, person, serverTime }`. A refused token gets `401 apple_token_invalid`. With
+`authorizationCode` and the server's Apple key, the server keeps a refresh token so account
+deletion can revoke it.
+
+**Sign in with Google** is a server redirect with a ticket and a verifier. The app makes a random
 `verifier` (43–128 characters of `A-Z a-z 0-9 . _ ~ -`) and sends
 `challenge = base64url(SHA-256(verifier))`.
 
 1. The app opens `GET /v1/auth/google/start?challenge=<challenge>` in
-   `ASWebAuthenticationSession`. Optional `invite=<team invite code>` joins that
-   team at sign-in. The response is a 302 to Google.
+   `ASWebAuthenticationSession`. The response is a 302 to Google.
 2. Google returns to `GET /v1/auth/google/callback`, which redirects to
    `scorebug://auth?status=<status>[&ticket=<ticket>]`. `status` is `ok`,
    `cancelled` or `error`. A ticket comes only with `ok`; it is
@@ -62,14 +78,18 @@ Sign-in is a server redirect with a ticket and a verifier. The app makes a rando
    optional) → `200 { token, person, serverTime }`. A wrong, used or expired ticket,
    or a verifier that does not match, gets `401 ticket_invalid`.
 
-`person` is `{ id, email, name, picture }`.
+**Linking.** A new identity links to the current person, or makes one when there is no session.
+An identity that already belongs to someone signs in as them; if the current person is a device
+account, its teams and YouTube connections move over and it is deleted. A person with identities
+of their own is never folded away (`409 identity_in_use`), and a person has one identity per
+provider (`409 provider_linked`). The response's session replaces the one the request came
+with. At sign-in the person joins every team with a live invite bound to a verified email of the
+identity.
+
+`person` is `{ id, email, name, picture }`; `email`, `name` and `picture` are `null` on a device
+account. Any Google account with a verified email signs in; an unverified one gets `error`.
 
 `DELETE /v1/auth/session` revokes the bearer session → `204`.
-
-Any Google account with a verified email signs in; an unverified one gets
-`error`. At sign-in the person joins every team with a live invite bound to
-their email, and the team of the `invite` passed at start when it is live and
-not bound to another email.
 
 `/admin` is a server-rendered page for the emails in `ADMIN_EMAILS`. It signs in
 through the same callback (`purpose=admin`) with a cookie-held verifier, stores
@@ -82,21 +102,24 @@ nothing for an account that is not an admin, and lists every team.
 ```json
 {
     "person": { "id": "…", "email": "…", "name": "…", "picture": "…" },
+    "identities": [{ "provider": "google", "email": "…" }],
     "teams": [{ "id": "…", "name": "…", "shortName": "…", "color": "#2563EB", "role": "owner" }],
     "serverTime": "…"
 }
 ```
 
+`PATCH /v1/me { name: string | null }` sets the name teammates see → `{ person, serverTime }`.
+
 `DELETE /v1/me` (session) deletes the account for good → `204`. In order:
 
-1. Teams with no other member are deleted: every open match's media is torn down
-   (container, Stream input, YouTube broadcast), then the team object's storage,
-   and the team's invites, match routing and membership rows.
-2. On every other team, each match broadcasting to one of the person's YouTube
-   connections is stopped, its broadcast ended and forgotten; the next Go Live
-   needs the team's new channel (`youtube_not_set` until an owner picks one).
+1. Teams with no other member are deleted: the team stream ends (container, live output,
+   YouTube broadcast), both of the team's Stream inputs are deleted, then the team object's
+   storage, and the team's invites, match routing and membership rows.
+2. On every other team, a stream broadcasting to one of the person's YouTube connections
+   keeps running to its view input, but its broadcast ends and is forgotten; the next stream
+   needs the team's new channel (a stream without a channel has no broadcast).
 3. Google grants for the person's connections and unclaimed grants are revoked
-   (best effort).
+   (best effort), and so is Sign in with Apple's refresh token.
 4. In one D1 transaction: on teams they owned alone, the longest-standing member
    becomes owner; then their memberships, invites bound to their email, YouTube
    connections (teams streaming to one lose their channel) and grants, sign-in
@@ -178,25 +201,53 @@ stream key never leave the server.
 YouTube failures map to `409 youtube_needs_reconnect`, `409 youtube_no_channel`,
 `503 youtube_quota` or `503 youtube_unavailable`.
 
-## Matches
+## Schedule and matches
 
-Each team's matches live in its team object. There are two ways in:
+Each team's matches live in its team object, on one schedule. There are two ways in:
 
-- **Member routes**, `/v1/teams/:teamId/matches/...`, with a session token. The
-  Worker checks membership and forwards to the team object as that member.
+- **Member routes**, `/v1/teams/:teamId/...`, with a session token. The Worker checks
+  membership and forwards to the team object as that member.
 - **Match-token routes**, `/v1/matches/:id/...`, with a match credential. The Worker
   finds the team through `match_index`; an unknown match gets `404 match_not_found`.
 
 | Method | Path                                  | Auth             | Response                                    |
 | ------ | ------------------------------------- | ---------------- | ------------------------------------------- |
+| GET    | `/v1/teams/:teamId/schedule`          | member           | `ScheduleResponse`                          |
+| POST   | `/v1/teams/:teamId/schedule/order`    | member           | `ScheduleResponse`                          |
 | POST   | `/v1/teams/:teamId/matches`           | member           | `201 { snapshot, credential, serverTime }`  |
-| GET    | `/v1/teams/:teamId/matches/active`    | member           | `{ snapshot \| null }`                      |
-| POST   | `/v1/teams/:teamId/matches/:id/join`  | member           | `{ credential, snapshot }`                  |
-| GET    | `/v1/matches/:id`                     | match credential | `{ snapshot, youtube }`                     |
+| PATCH  | `/v1/teams/:teamId/matches/:id`       | member           | `{ snapshot, serverTime }`                  |
+| DELETE | `/v1/teams/:teamId/matches/:id`       | member           | `204`                                       |
+| POST   | `/v1/teams/:teamId/matches/:id/join`  | member           | `{ credential, snapshot, serverTime }`      |
+| GET    | `/v1/matches/:id`                     | match credential | `{ snapshot, stream, serverTime }`          |
 | POST   | `/v1/matches/:id/commands`            | `score`          | `CommandOutcome`, 200 if accepted, else 409 |
 | GET    | `/v1/matches/:id/commands/:commandId` | `score`          | `CommandOutcome`; `404 command_not_found`   |
 
-### Creating and joining
+Any member can use every schedule and match route. Starting a match is a scoring command.
+
+### The schedule
+
+`GET /v1/teams/:teamId/schedule` →
+
+```json
+{
+    "matches": [],
+    "stream": {},
+    "defaultRules": null,
+    "serverTime": "…"
+}
+```
+
+- `matches` is every match not ended, next first, then the matches that ended in the last 24
+  hours, newest first. "Next first" is by `scheduledAt` when set, then by `order`.
+- `stream` is the [team stream](#team-stream) as it stands.
+- `defaultRules` is the rules of the most recently created match, or `null`: the format a new
+  match starts from.
+
+`POST .../schedule/order` `{ "ids": ["…"] }` puts those upcoming matches in that sequence,
+after every other match, and returns the schedule. Unknown, repeated or already started IDs get
+`409 invalid_order`.
+
+### Creating, editing and deleting
 
 `POST /v1/teams/:teamId/matches`:
 
@@ -216,28 +267,35 @@ Each team's matches live in its team object. There are two ways in:
         "pointCap": null
     },
     "scorebugStyle": "bar",
-    "recordOnly": false
+    "start": false,
+    "scheduledAt": "2026-12-12T17:30:00-08:00",
+    "tournament": "Winter Classic",
+    "court": "Court 3"
 }
 ```
 
 - `id` and `deviceId` are 1–128 characters of `A-Z a-z 0-9 _ -`; `id` may not be
-  `active`.
+  `schedule` or `order`.
 - `teams.home` is team 1 and `teams.away` is team 2. `shortName` is at most 8
   characters and defaults to the first 8 of the name.
 - `bestOf` is 3 or 5. `pointCap` is `null` or at least both set targets.
 - `scorebugStyle` is `bar` (default), `lowerThird` or `setCard`.
-- `recordOnly: true` makes a match with no broadcast; a later start command is
-  refused. Otherwise the match streams to the team's YouTube channel.
+- `start` is required. `true` puts the match on air at once; `false` adds it to the schedule as
+  upcoming.
+- `scheduledAt` (an ISO time with offset, stored in UTC), `tournament` and `court` (at most 80
+  characters) are optional and may be `null`.
 - Unknown fields get `400`.
 - The response's `credential` is a `score` credential for `deviceId`.
 
-Errors: `409 match_id_taken` (another team holds the ID), `409 match_in_flight`
-(the team already has an active match), `409 match_id_reused`. Retrying a create
-with the same ID from the same team is safe.
+Errors: `409 match_id_taken` (another team holds the ID), `409 match_id_reused` (this
+team made it with a different body). Retrying a create with the same body is safe.
 
-`POST /v1/teams/:teamId/matches/:id/join` `{ deviceId, role: "score" | "capture" }`
-issues a match credential. Joining as `capture` also creates the match's Stream
-input ahead of Go Live.
+`PATCH .../matches/:id` takes any of `teams`, `rules`, `scheduledAt`, `tournament`, `court`.
+`DELETE .../matches/:id` deletes the match with its credentials, join codes and command
+receipts, and frees its ID. Both work only while the match is upcoming; after that they get
+`409 match_started`.
+
+`POST .../matches/:id/join` `{ deviceId }` issues a `score` credential for that device.
 
 ### Scoring commands
 
@@ -264,44 +322,54 @@ Operations:
 | `end_set`            | `winner?`, `overrideReason?`               |
 | `end_match`          | `reason`                                   |
 | `take_over`          | (become the scorer)                        |
+| `start_match`        | (start an upcoming match, as its scorer)   |
 | `set_scorebug_style` | `style`                                    |
 
-The outcome is `{ commandId, accepted, error, snapshot }`. `gameId` and `deviceId`
+The outcome is `{ commandId, accepted, error, snapshot, stream }`. `gameId` and `deviceId`
 must match the credential (else `403 forbidden`). A retry of the same `commandId`
 replays its first outcome, and `GET /v1/matches/:id/commands/:commandId` looks it
 up after a lost response. Only the current scorer can score; another device sends
-`take_over` with the snapshot's `scorer.epoch` first.
+`take_over` with the snapshot's `scorer.epoch` first. `start_match` on an upcoming match works
+from any device with a credential and takes the scorer seat. A refusal's `error` is one of
+`scoring_access_required`, `match_ended`, `clock_skew`, `command_expired` (older than 10 s),
+`revision_conflict`, `scorer_changed`, or a scoring rule's own code.
 
 ### Snapshot
 
 `MatchSnapshot` (`packages/protocol/src/matches.ts`) has `id`, `createdAt`,
-`revision`, `teams`, `rules`, `score`, `completedSets`, `status` (`active` or
-`ended`), `endReason`, `canUndo`, `scorer: { deviceId, epoch }`,
-`broadcast: { desired, generation }`, `scorebugStyle`, `pendingSetEnd` and `output`.
+`revision`, `teams`, `rules`, `score`, `completedSets`, `status` (`upcoming`, `active` or
+`ended`), `endReason`, `canUndo`, `scorer: { deviceId, epoch }`, `scorebugStyle`,
+`pendingSetEnd`, `scheduledAt`, `order`, `tournament`, `court`, `startedAt` and `endedAt`.
 
+- A match is `upcoming` until it is started (`start_match`, or its first scoring command) and
+  `ended` when scoring ends.
 - `pendingSetEnd: { winner } | null` is set when the current set is won under the
   rules. The apps prompt the scorer to confirm with `end_set`. Further points stay
   allowed and recompute it.
-- `output: { recordOnly }`.
 
-`GET /v1/matches/:id`, `GET /v1/matches/:id/media/status`
-and media command responses add `youtube`: the match's broadcast,
-`{ broadcastId, watchUrl, channelTitle, channelThumbnail, privacy: "public" }`,
-or `null` before the first Go Live. The link does not change for the life of the
-match.
+### What is on air
+
+The team stream has at most one match on air, `onAirMatchId`, set by the match commands:
+
+- Creating a match with `start: true`, `start_match`, or the first scoring command on an
+  upcoming match puts that match on air.
+- A scoring command on an active match puts it on air only when nothing is on air.
+- When the on-air match ends, nothing is on air until the next match starts.
+
+`onAirMatchId` is kept while the stream is off, so the camera phone can still name a recording.
 
 ## Match join codes
 
-A team member or the match's `capture` device mints a code so other phones can
-score without an account.
+A team member mints a code so other phones can score without an account.
 
-| Method | Path                                    | Auth                | Response                                |
-| ------ | --------------------------------------- | ------------------- | --------------------------------------- |
-| POST   | `/v1/teams/:teamId/matches/:id/invites` | member              | `201 { invite, code, link, expiresAt }` |
-| POST   | `/v1/matches/:id/invites`               | `capture`           | same                                    |
-| GET    | `.../invites`                           | member or `capture` | `{ invites }` (no codes)                |
-| DELETE | `.../invites/:inviteId`                 | member or `capture` | `{ invite }`; `404 invite_not_found`    |
-| POST   | `/v1/invites/redeem`                    | none                | `{ credential, snapshot, serverTime }`  |
+| Method | Path                                    | Auth   | Response                                |
+| ------ | --------------------------------------- | ------ | --------------------------------------- |
+| POST   | `/v1/teams/:teamId/matches/:id/invites` | member | `201 { invite, code, link, expiresAt }` |
+| GET    | `/v1/teams/:teamId/matches/:id/invites` | member | `{ invites, serverTime }` (no codes)    |
+| DELETE | `.../invites/:inviteId`                 | member | `{ invite }`; `404 invite_not_found`    |
+| POST   | `/v1/invites/redeem`                    | none   | `{ credential, snapshot, serverTime }`  |
+
+A match credential on `/v1/matches/:id/invites` gets `403 forbidden`: only members mint codes.
 
 - Create body: optional `{ "expiresInMinutes": 1-1440 }`, default 6 hours. At most
   16 live codes per match; more gets `409 invite_limit`. An ended match gets
@@ -318,131 +386,158 @@ score without an account.
   `410 invite_revoked`, `410 match_ended`, `409 device_id_taken` (the device ID
   already holds another credential for this match).
 
-## Media and broadcast
+## Team stream
 
-| Method | Path                                                      | Auth             | Response                                                               |
-| ------ | --------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------- |
-| GET    | `/v1/matches/:id/media`                                   | match credential | `{ snapshot: MediaSnapshot }`                                          |
-| GET    | `/v1/matches/:id/media/status`                            | match credential | `{ status, youtube }`                                                  |
-| POST   | `/v1/matches/:id/media/recordings`                        | `capture`        | `{ recording }`                                                        |
-| POST   | `/v1/matches/:id/media/publish`                           | `capture`        | `{ gameId, generation, recordingId, publishUrl, publishingAttemptId }` |
-| POST   | `/v1/teams/:teamId/matches/:id/media/commands`            | member           | `BroadcastOutcome`, 200 if accepted, else 409                          |
-| GET    | `/v1/teams/:teamId/matches/:id/media/commands/:commandId` | member           | `BroadcastOutcome`; `404 command_not_found`                            |
+A team has one stream, all day. These routes need a session token and go to the team object.
+Every response is `{ stream: TeamStreamView, serverTime }`.
 
-`MediaSnapshot` is `{ gameId, recordings, broadcast: { desired, generation, selection } }`.
+| Method | Path                              | Who    | Body                                 |
+| ------ | --------------------------------- | ------ | ------------------------------------ |
+| POST   | `/v1/teams/:teamId/stream/start`  | member |                                      |
+| POST   | `/v1/teams/:teamId/stream/end`    | owner  |                                      |
+| POST   | `/v1/teams/:teamId/stream/extend` | owner  |                                      |
+| PATCH  | `/v1/teams/:teamId/stream`        | owner  | `{ showCameraBetweenMatches: bool }` |
 
-**Recordings.** `POST .../media/recordings`
-`{ recordingId, sequence, status: "recording" | "stopped" | "interrupted", startedAt }`
-reports the phone's local recording. It never changes scoring.
+Any member starts the stream. Only an owner ends it, extends it, or changes "Show camera between
+matches"; a member gets `403 owner_required`.
 
-**Go Live and stop.** `POST .../media/commands`:
+- **Start.** Needs no camera and no YouTube channel. With a team channel it also makes the
+  stream's YouTube broadcast (public, titled `<tournament> · <Team>` for the on-air or next match's
+  tournament, else `<Team> · <Mon D>`) and the Stream live output that feeds it. A refusal
+  undoes everything the start made and answers `409 { error }`:
+
+    | Error                     | Meaning                                                             |
+    | ------------------------- | ------------------------------------------------------------------- |
+    | `stream_live`             | The stream is already starting, live or ending                      |
+    | `busy`                    | `LIVE_STREAM_CAP` team streams are already running across all teams |
+    | `container_unavailable`   | The runtime has no container                                        |
+    | `stream_unavailable`      | A Stream input or output could not be created                       |
+    | `youtube_needs_reconnect` | The channel's owner must connect it again                           |
+    | `youtube_live_disabled`   | Live streaming is not enabled on the channel                        |
+    | `youtube_unavailable`     | A YouTube API call failed                                           |
+
+- **End.** Stops the container, removes the live output, ends the YouTube broadcast and frees the
+  live slot. The two Stream inputs stay. Ending an off stream does nothing.
+- **Extend.** Moves `endsAt` to two hours past the later of itself and now. `409 stream_off` when
+  the stream is not starting or live. The app offers it from 30 minutes before `endsAt`.
+- **Show camera between matches** is kept across streams. With it off, the stream shows a
+  background and the "Next" card between matches; with it on, the camera.
+
+`TeamStreamView` (`packages/protocol/src/team-stream.ts`):
 
 ```json
 {
-    "commandId": "…",
-    "gameId": "…",
-    "expectedGeneration": 0,
-    "issuedAt": "…",
-    "operation": {
-        "type": "start",
-        "selection": { "captureDeviceId": "…", "recordingId": "…" }
+    "id": "…",
+    "state": "live",
+    "startedAt": "2026-12-12T16:00:00.000Z",
+    "endsAt": "2026-12-13T06:00:00.000Z",
+    "endingSoon": false,
+    "onAirMatchId": "…",
+    "nextMatchId": "…",
+    "showCameraBetweenMatches": false,
+    "camera": { "deviceId": "…", "deviceName": "Bench iPhone", "epoch": 2, "lastSeenAt": "…" },
+    "health": { "status": "good", "rung": "1080p", "backlogMs": 120, "updatedAt": "…" },
+    "youtube": {
+        "broadcastId": "…",
+        "watchUrl": "https://youtube.com/watch?v=…",
+        "channelTitle": "…",
+        "channelThumbnail": null
     }
 }
 ```
 
-or `"operation": { "type": "stop" }`. `selection` names only the capture device and
-its recording; the server fills in the worker (`match`) and output (`youtube`), and
-the snapshot's `selection` carries all four.
-`expectedGeneration` must be the current `broadcast.generation`. A retry of the
-same `commandId` replays its first outcome.
+- `id` is `null` while the stream is off. `state` is `off`, `starting` (the container is coming
+  up), `live` (the container's first live report) or `ending`.
+- `endsAt` is 14 hours after the start. The stream ends itself then. `endingSoon` is true within
+  30 minutes of `endsAt` while the stream runs.
+- `onAirMatchId` and `nextMatchId` (the first match not ended, other than the on-air one) are
+  match IDs, or `null`.
+- `camera` is the latest phone to claim the camera, or `null`. It survives the stream ending.
+- `health` is `null` unless the stream runs. `status` is `good`, `fair`, `poor` or `offline`;
+  `rung` and `backlogMs` come from the camera phone's latest report. It is `offline` without a
+  fresh (10 s) report from both the camera and the container, or when the container has no
+  camera. It is `poor` when the output is not live, the camera is at 360p, the phone's send
+  backlog is 1.5 s or more, or it is dropping video; `fair` at 540p or a 0.5 s backlog.
+- `youtube` is the stream's broadcast, or `null` without one. The link does not change for
+  the life of the stream.
 
-Before a start is accepted, the team object prepares YouTube, Stream and a
-live slot. If it cannot, it answers `409` with
-`{ commandId, accepted: false, error, snapshot, youtube }` and records nothing, so
-a retry can succeed. `error` is one of:
+## Camera phone
 
-| Error                     | Meaning                                                    |
-| ------------------------- | ---------------------------------------------------------- |
-| `youtube_not_set`         | The team has no YouTube channel                            |
-| `youtube_needs_reconnect` | The channel's owner must connect it again                  |
-| `youtube_live_disabled`   | Live streaming is not enabled on the channel               |
-| `youtube_unavailable`     | A YouTube API call failed                                  |
-| `stream_unavailable`      | The Stream input could not be created                      |
-| `container_unavailable`   | The runtime has no container                               |
-| `busy`                    | `LIVE_MATCH_CAP` matches are already live across all teams |
-| `time_limit`              | The match passed its 4-hour live limit                     |
+One phone at a time is the team's camera: the latest to claim it. Any member's phone can claim it
+(the take-over). These routes need a session token and both answer `CameraState`.
 
-**Publish URL.** `POST .../media/publish`
-`{ recordingId, generation, publishingAttemptId }` returns
-`{ gameId, generation, recordingId, publishUrl, publishingAttemptId, serverTime }`.
-`publishingAttemptId` is required: a lowercase UUID the phone makes for each publishing
-attempt, echoed back so the phone can match the URL to its attempt. `publishUrl` is
-the SRT URL of the match's Stream live input, with its stream ID and passphrase.
-It answers `403 capture_not_selected` if this device and recording are not the
-selected capture, `409 broadcast_changed` if the broadcast stopped or moved to
-another generation, and `503 stream_unavailable` if the Stream input could not be
-created.
+| Method | Path                                 | Body                          |
+| ------ | ------------------------------------ | ----------------------------- |
+| POST   | `/v1/teams/:teamId/camera`           | `{ deviceId, deviceName }`    |
+| POST   | `/v1/teams/:teamId/camera/heartbeat` | `{ deviceId, epoch, stats? }` |
 
-**Status.** `GET .../media/status`:
+- **Claim.** Makes this phone the camera with the next `epoch` and forgets the old camera's stats.
+  `deviceName` is 1–60 characters. The old camera hears `role: "moved"` on its next heartbeat.
+- **Heartbeat.** Every 2 seconds while the phone is the camera. `stats` goes with it while the
+  phone publishes:
+
+    ```json
+    {
+        "publishingAttemptId": "<lowercase UUID, one per SRT connection>",
+        "rung": "1080p",
+        "thermal": "nominal",
+        "rttMs": 40,
+        "sendRateMbps": 6.1,
+        "senderBufferMs": 120,
+        "sentPackets": 1000,
+        "retransmittedPackets": 3,
+        "droppedPackets": 0,
+        "queueDropped": 0
+    }
+    ```
+
+    `rung` is `360p`, `540p`, `720p` or `1080p`; `thermal` is `nominal`, `fair`, `serious` or
+    `critical`. Packet counts are cumulative for one `publishingAttemptId`. A heartbeat from a
+    phone that is not the current camera changes nothing.
+
+`CameraState`:
 
 ```json
 {
-    "status": {
-        "gameId": "…",
-        "generation": 3,
-        "workerId": "match",
-        "phase": "live",
-        "output": { "width": 1920, "height": 1080, "fps": 30, "bitrateKbps": 6000 },
-        "state": "producing_output",
-        "observation": {
-            "gameId": "…",
-            "generation": 3,
-            "state": "producing_output",
-            "reason": null,
-            "attempt": 1,
-            "frame": 1800,
-            "outTimeUs": 60000000,
-            "scoreRevision": 12
-        },
-        "observedAt": "2026-11-15T20:00:00.000Z",
-        "expiresAt": "2026-11-15T20:00:05.000Z"
-    },
-    "youtube": null,
-    "serverTime": "2026-11-15T20:00:00.400Z"
+    "role": "camera",
+    "movedTo": null,
+    "epoch": 2,
+    "publishUrl": "srt://…",
+    "onAir": { "matchId": "…", "title": "Eagles vs Hawks" },
+    "next": { "matchId": "…", "title": "Eagles vs Bears", "scheduledAt": null },
+    "teamName": "Eagles",
+    "stream": {},
+    "serverTime": "…"
 }
 ```
 
-`phase` is what the app shows: `idle` (no broadcast requested), `starting`, `live`,
-`reconnecting` (the worker is stopping or restarting FFmpeg, for example after the
-phone's video dropped) or `error` (failed, or no report for five seconds). `state` and
-`observation` are the worker's detailed state; `state` can also be
-`not_requested`, `unknown` (no report yet) or `stale`. Status is held in memory,
-so it reads `starting` after a restart until the next report.
+- `role` is `camera`, or `moved` when another phone took over; `movedTo` then names that phone.
+- `publishUrl` is the SRT URL of the team's persistent camera input, with its stream ID and
+  passphrase. It is set only for the current camera while the stream is starting or live, so a
+  phone publishes whenever it has one. It asks for 2 s of SRT latency.
+- `onAir` and `next` are what the phone names its recordings and live screen after.
+- `stream` is the [team stream](#team-stream).
 
 ## Worker endpoints
 
-The broadcast worker uses these. They are not public: the
-match container reaches them only at `http://api.internal/v1/worker/...`, an
-outbound intercept that forwards to its own team object. The container's bearer is
-a fixed placeholder; the intercept is the authentication. The worker ID is
-`match` and the output ID is `youtube`.
+The team stream container uses these. They are not public: the container reaches them only at
+`http://api.internal/v1/worker/...`, an outbound intercept that forwards to its own team
+object. The bearer is a fixed placeholder (`Authorization: Bearer <HOME_TOKEN>`) that every
+request must carry; the intercept is the authentication. A wrong one gets `401 unauthorized`.
 
-| Method | Path                              | Body or query                                    | Response                         |
-| ------ | --------------------------------- | ------------------------------------------------ | -------------------------------- |
-| POST   | `/v1/worker/sessions`             | `{ workerId, runId }`                            | `{ sessionId, serverTime }`      |
-| POST   | `/v1/worker/observations`         | `{ workerId, sessionId, sequence, observation }` | `{ accepted: true, serverTime }` |
-| GET    | `/v1/worker/snapshot?workerId=`   |                                                  | `{ assignment }`                 |
-| GET    | `/v1/worker/connection?workerId=` |                                                  | `{ connection }`                 |
+| Method | Path                | Body                                   | Response                |
+| ------ | ------------------- | -------------------------------------- | ----------------------- |
+| GET    | `/v1/worker/state`  |                                        | `{ state, serverTime }` |
+| POST   | `/v1/worker/status` | `{ streamId, output, camera, frames }` | `204`                   |
 
-- A new `runId` for the same worker retires the old session; its reports get
-  `409 worker_session_retired`. `409 worker_session_unknown` means register again.
-  Reports for another match or generation get `409 broadcast_changed`.
-- `observation` is
-  `{ gameId, generation, state, reason, attempt, frame, outTimeUs, scoreRevision, output? }`,
-  with `output` as `{ width, height, fps, bitrateKbps }`.
-- `assignment` is the match, its media state and `output: { publishUrl }`, or `null`.
-  `publishUrl` is the YouTube RTMPS ingest with its stream key. There is an
-  assignment only while this worker's broadcast runs and the match has its YouTube
-  broadcast.
-- `connection` is `{ gameId, generation, readUrl }` or `null`. `readUrl` is the
-  Stream input's RTMPS playback URL.
+- `state` is `null` unless the stream is starting or live. Otherwise it is
+  `{ streamId, cameraUrl, publishUrl, scene, serverTime }`: `cameraUrl` is the camera input's
+  RTMPS playback URL (`null` before the input exists), `publishUrl` the view input's RTMPS ingest
+  URL with its stream key, and `scene` what to draw.
+- `scene` is `{ kind: "match", revision, overlay }`, the on-air match's scorebug, or
+  `{ kind: "between", showCamera, card }`. `card` is
+  `{ kind: "next", title, scheduledAt, detail }` for the next match, else
+  `{ kind: "team", name }`.
+- `status` is `output`: `starting`, `live` or `retrying`; `camera`: `connected` or `absent`;
+  `frames`: frames encoded. The worker sends it about every 2 seconds. The first `live` report
+  makes a starting stream live. A report for another stream's ID is ignored.

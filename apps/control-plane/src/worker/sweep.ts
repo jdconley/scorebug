@@ -12,8 +12,8 @@ export type SweepResult = { teams: number; deletedInputs: number; failedTeams: n
 /**
  * Daily backstop for the team objects' own guards. Visits every team that could have
  * something running (a live slot, a recent match, or a Stream input named for it), lets it
- * apply its guards and stop an orphaned container, then deletes Stream inputs no open match
- * uses. Every orphan it finds is logged as an error, which is the alert.
+ * apply its guards and stop an orphaned container, then deletes Stream inputs the team does
+ * not keep (leftover per-match inputs; each team's persistent camera and view inputs stay). Every orphan it finds is logged as an error, which is the alert.
  */
 export async function sweep(
   env: Env,
@@ -56,7 +56,7 @@ export async function sweep(
   for (const input of ours) {
     if (referenced.has(input.uid) || unreachable.has(input.teamId)) continue;
     if (now - input.createdAt < INPUT_GRACE_MS) continue;
-    console.error('sweep_orphan_input', input.uid, input.teamId, input.gameId);
+    console.error('sweep_orphan_input', input.uid, input.teamId, input.name);
     try {
       await adapters.stream.deleteInput(input.uid);
       deletedInputs++;

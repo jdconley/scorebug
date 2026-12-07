@@ -4,8 +4,16 @@ import type { Env } from './env.js';
 export const YOUTUBE_SCOPE = 'https://www.googleapis.com/auth/youtube';
 
 export type Channel = { id: string; title: string; thumbnail: string | null };
-/** `ingestUrl` is the RTMPS address with the stream key appended: a secret. */
-export type LiveStreamInfo = { id: string; ingestUrl: string };
+/**
+ * `rtmpsUrl` is `rtmpsIngestionAddress` and `streamKey` is `streamName`; `ingestUrl` is the
+ * two joined. The key makes it a secret.
+ */
+export type LiveStreamInfo = {
+  id: string;
+  ingestUrl: string;
+  rtmpsUrl: string;
+  streamKey: string;
+};
 export type Broadcast = { id: string; watchUrl: string };
 export type BroadcastRequest = { title: string; scheduledStartTime: string };
 
@@ -62,7 +70,12 @@ function streamInfo(resource: StreamResource | undefined): LiveStreamInfo | null
   const address = resource?.cdn?.ingestionInfo?.rtmpsIngestionAddress;
   const name = resource?.cdn?.ingestionInfo?.streamName;
   if (!resource?.id || !address || !name) return null;
-  return { id: resource.id, ingestUrl: `${address.replace(/\/$/, '')}/${name}` };
+  return {
+    id: resource.id,
+    ingestUrl: `${address.replace(/\/$/, '')}/${name}`,
+    rtmpsUrl: address,
+    streamKey: name,
+  };
 }
 
 export function realYouTube(
@@ -205,6 +218,7 @@ export function realYouTube(
           snippet: { title, scheduledStartTime: request.scheduledStartTime },
           status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
           contentDetails: {
+            enableEmbed: true,
             enableAutoStart: true,
             enableAutoStop: false,
             latencyPreference: 'low',

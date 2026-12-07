@@ -2,7 +2,8 @@ import CryptoKit
 import XCTest
 
 /// The local Worker's API (ios/AppUITests/LocalWorker), called from the test runner by the screen
-/// tour and the store media tests: who the stand-in Google signs in as, and team setup.
+/// tour and the store media tests: who the stand-in Google signs in as, and team setup (two read
+/// the team code and ID from the app).
 extension XCTestCase {
     var localWorker: URL {
         URL(string: ProcessInfo.processInfo.environment["SCOREBUG_TEST_API_URL"] ?? "http://127.0.0.1:8787")!
@@ -28,6 +29,45 @@ extension XCTestCase {
         let token = try XCTUnwrap(session["token"] as? String)
         if let invite { _ = try call("POST", "/v1/team-invites/accept", token: token, body: ["code": invite]) }
         return token
+    }
+
+    /// From the team page (in the app): a team code from a new invite link.
+    func inviteCode(_ app: XCUIApplication) -> String {
+        app.buttons["team.invite"].tap()
+        XCTAssertTrue(app.buttons["invite.createLink"].waitForExistence(timeout: 5))
+        app.buttons["invite.createLink"].tap()
+        let code = app.staticTexts["invite.teamCode"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        let value = code.label.replacingOccurrences(of: "Code ", with: "").replacingOccurrences(of: " ", with: "")
+        app.buttons["Done"].tap()
+        return value
+    }
+
+    /// The team the app's Schedule shows, from its Team button.
+    func shownTeamId(_ app: XCUIApplication) throws -> String {
+        let button = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.team.'")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        return String(button.identifier.dropFirst("home.team.".count))
+    }
+
+    /// Reports the team stream's container as sending, as the real one does every few seconds;
+    /// the first report takes the stream live.
+    func streamContainer(team: String, token: String) throws -> () throws -> Void {
+        let schedule = try request("GET", "/v1/teams/\(team)/schedule", token: token)
+        let streamId = try XCTUnwrap((schedule["stream"] as? [String: Any])?["id"] as? String)
+        return {
+            _ = try self.request("POST", "/dev/teams/\(team)/worker-status",
+                                 body: ["streamId": streamId, "output": "live", "camera": "connected", "frames": 900])
+        }
+    }
+
+    /// Waits for `element`, keeping the container's reports coming.
+    func waitFeeding(_ element: XCUIElement, _ container: () throws -> Void, timeout: Int = 40) throws -> Bool {
+        for _ in 0..<(timeout / 2) {
+            try container()
+            if element.waitForExistence(timeout: 2) { return true }
+        }
+        return false
     }
 
     func call(_ method: String, _ path: String, token: String, body: [String: Any]) throws -> [String: Any] {

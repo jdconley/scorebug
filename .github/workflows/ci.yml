@@ -47,7 +47,7 @@ jobs:
         run: pnpm format:check
 
   docker:
-    name: Match container image
+    name: Team stream container image
     runs-on: ubuntu-latest
     needs: ts
     steps:

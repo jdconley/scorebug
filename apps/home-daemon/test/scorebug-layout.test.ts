@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ScorebugOverlay } from '@scorebug/protocol';
-import {
-  buildScorebugSvg,
-  contrastText,
-  escapeXml,
-  fitText,
-  overlayRegions,
-  packRegions,
-} from '../src/scorebug/layout.js';
+import { buildScorebugSvg, contrastText, escapeXml, fitText } from '../src/scorebug/layout.js';
 import { demultiply, renderScorebugRgba } from '../src/scorebug/render.js';
 import { scorebugFontMetrics } from '../src/scorebug/fonts.js';
 
@@ -179,57 +172,8 @@ describe('output sizes and bands', () => {
       'viewBox="0 0 1917 1080"',
     );
   });
-  it('packs an even-aligned box per style, scaled with the output', () => {
-    expect(overlayRegions(hd)).toEqual({
-      canvas: { width: 1448, height: 424 },
-      regions: [
-        { style: 'bar', frame: { x: 32, y: 24, width: 520, height: 244 }, canvas: { x: 0, y: 0 } },
-        {
-          style: 'setCard',
-          frame: { x: 1240, y: 24, width: 648, height: 252 },
-          canvas: { x: 520, y: 0 },
-        },
-        {
-          style: 'lowerThird',
-          frame: { x: 236, y: 854, width: 1448, height: 172 },
-          canvas: { x: 0, y: 252 },
-        },
-      ],
-    });
-    for (const size of [
-      { width: 426, height: 240 },
-      { width: 1280, height: 720 },
-      { width: 3840, height: 2160 },
-    ]) {
-      const { canvas, regions } = overlayRegions(size);
-      for (const { frame, canvas: at } of regions) {
-        for (const value of [frame.x, frame.y, frame.width, frame.height, at.x, at.y])
-          expect(value % 2).toBe(0);
-        expect(frame.x + frame.width).toBeLessThanOrEqual(size.width);
-        expect(frame.y + frame.height).toBeLessThanOrEqual(size.height);
-        expect(at.x + frame.width).toBeLessThanOrEqual(canvas.width);
-        expect(at.y + frame.height).toBeLessThanOrEqual(canvas.height);
-      }
-      // About a quarter of the frame is ever blended.
-      const area = regions.reduce((sum, { frame }) => sum + frame.width * frame.height, 0);
-      expect(area / (size.width * size.height)).toBeLessThan(0.28);
-    }
-  });
-  it('copies each frame box into its packed canvas position', () => {
-    const size = { width: 4, height: 4 };
-    const image = Buffer.alloc(64);
-    for (let pixel = 0; pixel < 16; pixel++) image[pixel * 4] = pixel;
-    const packed = packRegions(image, size, {
-      canvas: { width: 2, height: 3 },
-      regions: [
-        { style: 'bar', frame: { x: 2, y: 1, width: 2, height: 2 }, canvas: { x: 0, y: 0 } },
-        { style: 'lowerThird', frame: { x: 0, y: 3, width: 1, height: 1 }, canvas: { x: 1, y: 2 } },
-      ],
-    });
-    expect([...packed].filter((_, index) => index % 4 === 0)).toEqual([6, 7, 10, 11, 0, 12]);
-  });
   it.each(['bar', 'lowerThird', 'setCard'] as const)(
-    'rasterizes %s with straight alpha and paints only inside its box',
+    'rasterizes %s with straight alpha at the output size',
     async (style) => {
       for (const size of [hd, { width: 1280, height: 720 }]) {
         const pixels = await renderScorebugRgba(
@@ -237,21 +181,10 @@ describe('output sizes and bands', () => {
           size,
         );
         expect(pixels.length).toBe(size.width * size.height * 4);
-        const box = overlayRegions(size).regions.find((region) => region.style === style)!.frame;
-        const stride = size.width * 4;
         let painted = 0;
-        for (let row = 0; row < size.height; row++)
-          for (let column = 0; column < size.width; column++) {
-            if (!pixels[row * stride + column * 4 + 3]) continue;
-            painted++;
-            const inside =
-              column >= box.x &&
-              column < box.x + box.width &&
-              row >= box.y &&
-              row < box.y + box.height;
-            if (!inside) expect({ style, size, row, column }).toBeUndefined();
-          }
-        expect(painted).toBeGreaterThan(box.width * box.height * 0.3);
+        for (let index = 3; index < pixels.length; index += 4) if (pixels[index]) painted++;
+        expect(painted).toBeGreaterThan(size.width * size.height * 0.02);
+        expect(painted).toBeLessThan(size.width * size.height * 0.28);
       }
     },
   );

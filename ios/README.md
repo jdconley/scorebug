@@ -22,7 +22,7 @@ Swift packages in `Packages/`:
 ## What the app does
 
 The app talks to the hosted service at `https://scorebug.live`, the Worker in
-`apps/control-plane/src/worker`. The app never says home or away: the New match sheet and the
+`apps/control-plane/src/worker`. The app never says home or away: the match editor and the
 scoring screens use Team 1, Team 2 and the team names.
 
 1. **Welcome.** No sign-in wall. The first time, the app makes a device account for this phone: App
@@ -33,9 +33,18 @@ scoring screens use Team 1, Team 2 and the team names.
    keep these: it links to this phone's account or, when that Apple ID or Google account already
    has an account, signs in to it and moves this phone's teams there. An account with no team comes
    back to Welcome.
-2. **Home.** Each of your teams, with its open match (**Film** or **Score**) and **New match**. Below
-   them: **Join with a code**, the last match, **Recordings** and **New team**. The gear opens
-   Settings.
+2. **Home (the Schedule).** One team's day; tap the team name to switch teams, **Join with a code**
+   or make a **New team**. The people button opens Team and the gear opens Settings. At the top, the
+   team's one stream, kept short: **Start stream** (any member), then one line with LIVE, its
+   health (`Good · 1080p`) and when it ends (`Ends 10:45 PM`, or `Ends in 25 min` in amber), and
+   one with the camera phone (or **No camera**) and **Share** for the YouTube link. Tap the card
+   for the stream's details: **Show camera between matches**, **Add 2 hours** and **End stream**
+   (owners). Below, **Today**: the match on air, the next one, later ones (time, court,
+   tournament) and those ended in the last day with their final score. Tap a match to score it;
+   swipe or hold an upcoming one to edit or delete it; **Reorder** drags the ones at any time
+   (timed ones keep time order). **Add match**
+   opens the match editor. **Recordings** is at the end. **Score** and **Camera** stay at the
+   bottom edge.
 3. **Team.** Tap a team on Home. The owner connects the team's YouTube channel once with **Connect a
    YouTube channel**, and can switch channels, **Reconnect YouTube**, or **Check again** while a new
    channel waits out YouTube's 24 hours before it can stream. Members go live on that channel with no
@@ -45,30 +54,44 @@ scoring screens use Team 1, Team 2 and the team names.
 4. **Links.** `https://scorebug.live/invite/<code>` opens a team invite and
    `https://scorebug.live/join/<code>` joins one match as a scorer. The app always asks before it
    joins. The Worker serves the `apple-app-site-association` file for these universal links.
-5. **New match.** Team 1 starts as your team. Set each team's name, short name (up to 8 characters,
-   filled in from the name) and color, the format (best of 3 or best of 5), the scorebug style on the
-   stream (Bar, Lower third or Set card) and **Stream to** (the team's channel or Record only). The
-   sheet remembers the last opponent. Streaming is off, with the reason, when the team has no channel
-   or the channel needs attention. **Open camera** creates the match; nothing records yet.
-6. **Live (landscape).** Opens on the camera preview. The lens buttons (or a pinch, or a drag on
-   them) zoom across the back cameras, before and during filming. Tap to focus, hold to lock, drag
-   up or down for exposure. The format chip (`1080p · 30`) sets resolution, frame rate (24 to 120,
-   as the phone allows), stabilization and a grid; it's fixed while filming. The shutter starts the
-   recording and, when streaming, the stream: SRT to the match's own Cloudflare Stream input, at 30
-   frames a second whatever is recorded; the server burns in the score and sends it to YouTube. Once
-   filming, tap the left or right half of the picture to give the team on that side a point; the
-   arrow undoes. **•••** has **Swap sides**, **Invite scorer** (a QR code, a six-character code and a
-   share link), **Share watch link** (the match's YouTube link) and **How it works**, the animation
-   shown the first time. The shutter again offers **End match** or **Stop recording** (the match stays
-   open). The video is saved at once; the match and its stream close in the background. A stream
-   problem shows as a banner, sometimes with **Go live again**, and never stops the recording.
+5. **Match editor.** Team 1 starts as your team. Set each team's name, short name (up to 8
+   characters, filled in from the name) and color, an optional time, court and tournament (the
+   latest match's tournament to start), the format (best of 3 or best of 5, starting from the team's
+   latest) and the scorebug style on the stream (Bar, Lower third or Set card). **Add to schedule**
+   or **Start now** (scores it on this phone and puts it on air). An upcoming match opens the same
+   editor with **Save changes** and **Delete match**.
+6. **Camera (landscape).** Opening it makes this phone the team's camera (a relaunch resumes the
+   claim without taking it back). Over the picture: at the top, leave (until filming), the status
+   (**LIVE** when the team stream is live and this phone is sending it, **REC** when it only
+   records, **OFF**), the time filmed and the stream's health (`Good · 1080p`) or a word on it
+   (`Stream off`, `Reconnecting…`), the format chip (`1080p · 30`: resolution, frame rate,
+   stabilization and a grid; fixed while filming) and **•••**. On the right, the lens buttons (or a
+   pinch, or a drag on them) and the shutter, which starts and stops the camera session: it
+   records, and publishes SRT to the team's camera input whenever the stream is starting or live,
+   at 30 frames a second whatever is recorded. At the bottom, the match on air with its score, or
+   between matches the next one with **Start match** (one phone can film and score). Tap to focus,
+   hold to lock, drag up or down for exposure; once a match is going, tap the left or right half
+   of the picture to give the team on that side a point, and the arrow undoes. When the match on
+   air changes, the recording rolls over to a new file and a toast says "Saved to Photos: Eagles
+   vs Hawks" (a problem, like a video that didn't save, stays up until dismissed). When another
+   phone takes the camera, the status reads "Streaming moved to <phone>" with **Take over**; this
+   phone keeps recording (REC, still rolling over at each match end) until its shutter stops it.
+   **•••** has **Swap sides**, **End set**,
+   **End match**, **Invite scorer** (a QR code, a six-character code and a share link), **Share
+   watch link** and **How it works**, the animation shown the first time.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
    **Undo last point**, or **Keep playing**. After a set ends: "Teams switching sides?" with **Yes,
    switch** or **Keep sides**.
-8. **Second phone.** A team member taps **Score** on Home. Anyone else joins with the code or the
-   link. The scorer screen is portrait, with two large team-colored halves, **Undo**, **Swap sides**
-   and the same set-point prompts. Scoring moves to the phone that last took it; the other phone
-   shows **Take over**.
+8. **Scorer.** A team member taps **Score** on Home (or a match in the list). Anyone else joins one
+   match with the code or the link. The scorer is portrait. At the top: leave, the stream's status
+   (`Live · Good`, `Live · Poor`, `Starting…`, `Off` or `No camera`) and **•••** (**End set**,
+   **End match**, **Share watch link**). Below, the match picker: every match not over, the one on
+   air or else the next one first (a code scorer has only its match). Once the match has started,
+   two large team-colored halves, **Undo**, **Swap sides** and the same set-point prompts. Between
+   matches, the next one ("Next · 9:30 AM · Court 3") with **Start match**, which puts it on air;
+   if another match is still going it asks "End Eagles vs Hawks first?" (**End it** or **Keep
+   both**). After a match ends, **Done** moves on to the next one. Scoring moves to the phone that
+   last took it; the other phone shows **Take over**.
 9. **Recordings.** Each recording, grouped by day, with its teams and result, time, length and
    resolution, and one state: **In Photos**, **Saving to Photos…**, **Not saved** (with **Save to
    Photos**) or **Interrupted** (with **Recover**). Every recording moves into Photos when it stops,
@@ -142,11 +165,25 @@ the phone.
 `AppUITests/AccountScreensTests.swift` walks Welcome, the sign-in sheet, Create a team, joining by
 team code and Settings before and after signing in. `AppUITests/ScreenTourTests.swift` signs in with
 a new account, creates a team, connects
-YouTube, invites a member, joins a second team by code, scores its match and goes live. It saves a
-screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
+YouTube, invites a member, joins a second team by code, scores its match and goes live. Its
+`testScheduleTour` shows the Schedule on its own: an empty day, the match editor, and a live day with
+a healthy stream (the local Worker's `POST /dev/teams/<teamId>/worker-status` stands in for the
+stream container), the stream's details, and Reorder dragging two matches at any time. It checks
+that the match on air and the next one show above the Score bar, then ends the stream. It uses new
+accounts each run, so it can repeat in light and dark on each phone. `testScorerTour` does the same
+for the scorer: between matches with the next one, the match picker, a match on air with the stream
+good, poor and without a camera, the menu and End set, Start match while another match is going
+("End it"), End match and the final, the empty day, and a guest scoring one match with its code.
+`testCameraTour` films in landscape: before filming, live between matches with the next one, a
+match on air, the rollover toast after End match, and "Streaming moved to Bench iPhone" (still
+recording) after a second claim through the API, then the shutter saving that video. It needs the clip and the SRT listener `ios/AppStore/capture.sh`
+sets up: stage `input.mov` in the app's `Library/Application Support/Scorebug/QA/`, run
+`srt-live-transmit "srt://:9000?mode=listener" file://con > /dev/null` and start the Worker with
+`--var "DEV_PUBLISH_URL:srt://127.0.0.1:9000?streamid=tour"`.
+It saves a screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and
-the Worker tests' in-memory YouTube, Stream and match container. Go live returns a watch link, but
-the SRT stream goes nowhere. Use `127.0.0.1`, not `localhost`.
+the Worker tests' in-memory YouTube, Stream and team stream container. Starting the stream returns
+a watch link, but the SRT stream goes nowhere. Use `127.0.0.1`, not `localhost`.
 
 Start the local Worker:
 

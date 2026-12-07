@@ -251,12 +251,12 @@ final class AccountClientTests: XCTestCase {
         var paths: [String] = []
         let base = MatchHTTPClient(endpoint: try ScoringEndpoint("http://localhost:8787"), transport: { request in
             paths.append(request.url!.path)
-            return (Data(##"{"snapshot":null,"serverTime":"t"}"##.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
         })
-        _ = try await base.team("t1").active(token: "s")
-        XCTAssertEqual(paths, ["/v1/teams/t1/matches/active"])
-        for client in [base, base.team("../x")] {
-            do { _ = try await client.active(token: "s"); XCTFail("Should throw") }
+        try await base.team("t1").delete("m1", token: "s")
+        XCTAssertEqual(paths, ["/v1/teams/t1/matches/m1"])
+        for team in ["", "../x"] {
+            do { try await base.team(team).delete("m1", token: "s"); XCTFail("Should throw") }
             catch let error as MatchClientError { XCTAssertEqual(error, .invalidIdentifier) }
         }
         XCTAssertEqual(paths.count, 1, "nothing is sent without a valid team")

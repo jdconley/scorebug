@@ -35,11 +35,11 @@ export interface Env {
   CF_ACCOUNT_ID: string;
   /** Stream:Edit API token. A secret. */
   STREAM_API_TOKEN: string;
-  /** Service-wide live cap: concurrent live matches across every team, to bound the bill. */
-  LIVE_MATCH_CAP: string;
-  /** Hold score changes this long in the match container (Stream intake delay). */
+  /** Service-wide live cap: concurrent team streams across every team, to bound the bill. */
+  LIVE_STREAM_CAP: string;
+  /** Hold score changes this long in the team stream container (Stream intake delay). */
   SCORE_DELAY_MS: string;
-  /** The match container's video profile: 1080p30, or 720p30 as the fallback. */
+  /** The team stream container's video profile: 1080p30, or 720p30 as the fallback. */
   VIDEO_PROFILE: string;
 }
 

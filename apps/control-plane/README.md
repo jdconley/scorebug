@@ -4,15 +4,15 @@ The Scorebug API: a Cloudflare Worker behind `https://scorebug.live` (`src/worke
 `wrangler.jsonc`). It handles accounts (device accounts checked with App Attest, Sign in with
 Apple and Google sign-in, linked to one person), teams, team invites, YouTube channels,
 the public pages and the `/admin` page. Storage is D1 (`migrations/`). Each team has a
-`TeamObject` Durable Object that holds its matches and runs the match container, built
-from `apps/home-daemon/Dockerfile`, which pulls the match from Cloudflare Stream and
-pushes it to YouTube.
+`TeamObject` Durable Object that holds its matches and runs the team stream's container,
+built from `apps/home-daemon/Dockerfile`, which pulls the camera from Cloudflare Stream and
+pushes the composed stream back to Stream (and from there to YouTube).
 
-The team object serves the match routes in `src/routes/` (matches, scoring commands,
-media, match join codes and the container's worker API) over its own SQLite storage.
-They use `src/matches-store.ts`, `src/scoring.ts`, `src/media-store.ts` and
-`src/worker-observations.ts`. `src/worker/hosted-media.ts` creates the match's Stream
-input and YouTube broadcast and starts and stops the container. See
+The team object serves the match routes in `src/routes/` (the schedule, matches, scoring
+commands and match join codes) over its own SQLite storage. They use
+`src/matches-store.ts` and `src/scoring.ts`. `src/worker/team-stream.ts` runs the team's one
+stream: its persistent Stream inputs, the YouTube broadcast and live output, the container,
+and the 14-hour cap. See
 [docs/architecture.md](../../docs/architecture.md) for how the pieces fit and
 [docs/api.md](../../docs/api.md) for the HTTP API.
 
@@ -27,7 +27,7 @@ pnpm --filter @scorebug/control-plane dev:worker
 `wrangler dev` reads secrets and a localhost `PUBLIC_URL` from `.dev.vars`, and runs
 D1 and the Durable Objects locally. Google sign-in needs the real
 `GOOGLE_CLIENT_SECRET`. Local containers are off (`dev.enable_containers` is
-`false`), so Go Live answers `container_unavailable` unless you turn them on and
+`false`), so starting a stream answers `container_unavailable` unless you turn them on and
 have Docker running.
 
 ## Test
@@ -49,17 +49,17 @@ Durable Object storage with the migrations applied. Google, YouTube and Stream a
 
 Vars, in `wrangler.jsonc`:
 
-| Var                 | Purpose                                                                   |
-| ------------------- | ------------------------------------------------------------------------- |
-| `PUBLIC_URL`        | `https://scorebug.live`: OAuth callback, invite and join links            |
-| `APP_AUTH_REDIRECT` | `scorebug://auth`: where sign-in and channel connections return           |
-| `APP_STORE_URL`     | The app's App Store page; empty shows "Coming soon" on the site           |
-| `GOOGLE_CLIENT_ID`  | Google OAuth client                                                       |
-| `APPLE_APP_ID`      | `<team ID>.<bundle ID>`: App Attest's app and Sign in with Apple's client |
-| `CF_ACCOUNT_ID`     | Cloudflare account that owns the Stream live inputs                       |
-| `LIVE_MATCH_CAP`    | Service-wide live cap: concurrent live matches across every team (5)      |
-| `SCORE_DELAY_MS`    | How long the match container holds score changes (Stream's intake delay)  |
-| `VIDEO_PROFILE`     | The match container's video profile, `1080p30` or `720p30`                |
+| Var                 | Purpose                                                                        |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `PUBLIC_URL`        | `https://scorebug.live`: OAuth callback, invite and join links                 |
+| `APP_AUTH_REDIRECT` | `scorebug://auth`: where sign-in and channel connections return                |
+| `APP_STORE_URL`     | The app's App Store page; empty shows "Coming soon" on the site                |
+| `GOOGLE_CLIENT_ID`  | Google OAuth client                                                            |
+| `APPLE_APP_ID`      | `<team ID>.<bundle ID>`: App Attest's app and Sign in with Apple's client      |
+| `CF_ACCOUNT_ID`     | Cloudflare account that owns the Stream live inputs                            |
+| `LIVE_STREAM_CAP`   | Service-wide live cap: concurrent team streams across every team (5)           |
+| `SCORE_DELAY_MS`    | How long the team stream container holds score changes (Stream's intake delay) |
+| `VIDEO_PROFILE`     | The team stream container's video profile, `1080p30` or `720p30`               |
 
 Secrets, set with `wrangler secret put` and never committed:
 
@@ -87,5 +87,5 @@ cron trigger runs the sweep in `src/worker/sweep.ts`.
 `.github/workflows/deploy.yml` deploys on every push to `main` that
 touches this package, `apps/home-daemon`, `packages/protocol` or the lockfile. It
 runs `wrangler d1 migrations apply scorebug --remote`, then `wrangler deploy`,
-which also builds and pushes the match container image. Deploys queue rather than
+which also builds and pushes the team stream container image. Deploys queue rather than
 cancel, so a migration is never left without its code.

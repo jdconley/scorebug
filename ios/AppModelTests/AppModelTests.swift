@@ -53,7 +53,7 @@ import XCTest
     AppModel(store: store, preferences: AppPreferences(defaults: defaults), server: try! ScoringEndpoint("https://scorebug.live"),
              clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) },
              browser: browser ?? FakeSignInBrowser(server: server), attester: attester ?? FakeAttester(), apple: apple ?? FakeAppleSheet(),
-             deviceName: { "JD's iPhone" }, newID: newID ?? { UUID().uuidString.lowercased() })
+             deviceModel: { "iPhone" }, newID: newID ?? { UUID().uuidString.lowercased() })
 }
 
 @MainActor final class AppModelTests: XCTestCase {
@@ -100,7 +100,7 @@ import XCTest
         XCTAssertEqual(attester.challenges, ["challenge-1"], "the key is attested against the server's challenge")
         let device = await server.requests.first { $0.path == "/v1/auth/device" }
         XCTAssertNil(device?.token)
-        XCTAssertEqual(device?.body?["deviceName"] as? String, "JD's iPhone")
+        XCTAssertEqual(device?.body?["deviceName"] as? String, "iPhone", "no name yet: the model alone")
         XCTAssertFalse(app.canSignOut, "a device account has nothing to sign back in with")
 
         let again = await app.ensureAccount()
@@ -208,7 +208,7 @@ import XCTest
         let exchange = await server.requests.first { $0.path == "/v1/auth/session" }
         let verifier = try XCTUnwrap(exchange?.body?["verifier"] as? String)
         XCTAssertEqual(PKCE.challenge(for: verifier), challenge)
-        XCTAssertEqual(exchange?.body?["deviceName"] as? String, "JD's iPhone")
+        XCTAssertEqual(exchange?.body?["deviceName"] as? String, "iPhone")
         XCTAssertEqual(exchange?.token, device.token)
 
         let relaunched = makeApp()
@@ -254,6 +254,7 @@ import XCTest
         XCTAssertTrue(renamed)
         XCTAssertEqual(app.account?.person.name, "Sam")
         XCTAssertEqual(app.me?.person.name, "Sam")
+        XCTAssertEqual(app.phoneName, "Sam's iPhone", "teammates tell this phone apart by its person")
         let empty = await app.rename("   ")
         XCTAssertFalse(empty)
     }
@@ -326,12 +327,11 @@ import XCTest
         XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), account)
     }
 
-    func testDeleteAccountIsRefusedMidMatch() async {
+    func testDeleteAccountIsRefusedMidMatch() async throws {
+        await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         let app = makeApp()
         await app.signInWithGoogle()
-        app.begin(MatchSession(kind: .scoring, endpoint: "https://scorebug.live",
-                               credential: MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t"),
-                               recordOnly: true, layout: CourtLayout(), startedAt: Date(), teamId: "t1"))
+        app.begin(.scorer(try XCTUnwrap(app.access(teamId: "t1"))))
         let deleted = await app.deleteAccount()
         XCTAssertFalse(deleted)
         XCTAssertNotNil(app.account)
@@ -423,15 +423,15 @@ import XCTest
         let app = makeApp()
         XCTAssertTrue(app.open("https://scorebug.live/join/k7p-4qx"))
         await app.confirmPendingLink()
-        guard case .scoring(let session) = app.route else { return XCTFail("\(app.route) \(String(describing: app.error))") }
+        guard case .guest(let session) = app.route else { return XCTFail("\(app.route) \(String(describing: app.error))") }
         XCTAssertEqual(session.credential.role, .score)
         XCTAssertEqual(session.credential.gameId, "m1")
         XCTAssertEqual(session.credential.deviceId, app.deviceId)
         XCTAssertEqual(session.endpoint, "https://scorebug.live")
-        XCTAssertNil(session.teamId)
         XCTAssertNil(app.account, "a match code never signs anyone in")
+        XCTAssertEqual(makeApp().route, .guest(session), "a relaunch reopens the match")
 
-        app.finish(lastSnapshot: nil)
+        app.finish()
         XCTAssertEqual(app.route, .welcome, "a phone with no team goes back to welcome")
     }
 
@@ -462,38 +462,30 @@ import XCTest
 
     // MARK: Sessions
 
-    func testSessionSurvivesRelaunchAndLayoutIsSaved() async {
+    func testGuestMatchSurvivesRelaunchAndLayoutIsSaved() async {
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         let app = makeApp()
         await app.signInWithGoogle()
         let credential = MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t")
-        app.begin(MatchSession(kind: .filming, endpoint: "https://scorebug.live", credential: credential,
-                               recordOnly: false, layout: CourtLayout(), startedAt: Date(), teamId: "t1"))
+        app.begin(.guest(MatchSession(endpoint: "https://scorebug.live", credential: credential,
+                                      layout: CourtLayout(), startedAt: Date())))
         var swapped = CourtLayout(); swapped.swap()
         app.saveLayout(swapped)
         let relaunched = makeApp()
-        guard case .filming(let session) = relaunched.route else { return XCTFail() }
+        guard case .guest(let session) = relaunched.route else { return XCTFail() }
         XCTAssertEqual(session.layout.leftTeam, .team2)
-        XCTAssertEqual(session.teamId, "t1")
 
-        relaunched.finish(lastSnapshot: makeSnapshot(home: 15, away: 12, set: 3, homeSets: 2, awaySets: 1, status: .ended))
+        relaunched.finish()
         XCTAssertEqual(relaunched.route, .home)
-        XCTAssertEqual(relaunched.preferences.lastMatch?.title, "CASCADE 2–1 SUMMIT")
-        XCTAssertEqual(relaunched.preferences.lastMatch?.final, true)
-        XCTAssertFalse(MatchRecap(snapshot: makeSnapshot(home: 5, homeSets: 1, status: .ended), date: Date()).final,
-                       "ended early is not a final")
-        let early = MatchRecap(snapshot: makeSnapshot(home: 7, away: 4, status: .ended), date: Date())
-        XCTAssertEqual(early.title, "CASCADE 7–4 SUMMIT", "a match ended early shows the set's points, not 0–0 sets")
-        XCTAssertEqual(early.status, "Ended early in set 1")
-        XCTAssertNil(try store.value(MatchSession.self, for: StoreKey.session))
+        XCTAssertNil(try store.value(SavedRoute.self, for: StoreKey.route))
     }
 
     func testSignOutIsRefusedMidMatch() async {
         let app = makeApp()
         await app.signInWithGoogle()
-        app.begin(MatchSession(kind: .scoring, endpoint: "https://scorebug.live",
-                               credential: MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t"),
-                               recordOnly: true, layout: CourtLayout(), startedAt: Date(), teamId: "t1"))
+        app.begin(.guest(MatchSession(endpoint: "https://scorebug.live",
+                                      credential: MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t"),
+                                      layout: CourtLayout(), startedAt: Date())))
         await app.signOut()
         XCTAssertNotNil(app.account)
     }
@@ -519,33 +511,13 @@ import XCTest
         return HomeModel(clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) })
     }
 
-    func testEachTeamShowsItsOwnActiveMatch() async {
-        await server.addMatch(makeSnapshot(id: "m1", scorer: "other-phone"), team: "t1")
-        await server.addMatch(makeSnapshot(id: "m2", status: .ended), team: "t2")
+    func testHomeListsTheTeamsAndTheirRoles() async {
         let home = makeHome()
         await home.refresh(app)
         XCTAssertEqual(app.teams.map(\.role), [.owner, .member])
-        XCTAssertEqual(home.activeMatches.keys.sorted(), ["t1"])
-        XCTAssertEqual(home.activeMatches["t1"]?.id, "m1")
         let paths = await server.requests.map(\.path)
-        XCTAssertTrue(paths.contains("/v1/teams/t1/matches/active"))
-        XCTAssertTrue(paths.contains("/v1/teams/t2/matches/active"))
-    }
-
-    func testOpeningATeamMatchJoinsWithTheSessionToken() async throws {
-        await server.addMatch(makeSnapshot(id: "m1", scorer: "other-phone"), team: "t1")
-        let home = makeHome()
-        await home.refresh(app)
-        let snapshot = try XCTUnwrap(home.activeMatches["t1"])
-        let sessionValue = await home.open(snapshot, team: app.teams[0], kind: .scoring, app: app)
-        let session = try XCTUnwrap(sessionValue)
-        XCTAssertEqual(session.kind, .scoring)
-        XCTAssertEqual(session.teamId, "t1")
-        XCTAssertEqual(session.credential.role, .score)
-        XCTAssertEqual(session.credential.deviceId, app.deviceId)
-        XCTAssertTrue(session.recordOnly, "a scorer phone never streams")
-        let filmValue = await home.open(snapshot, team: app.teams[0], kind: .filming, app: app)
-        XCTAssertEqual(filmValue?.recordOnly, false)
+        XCTAssertTrue(paths.contains("/v1/teams/t1"))
+        XCTAssertFalse(paths.contains { $0.contains("/matches") }, "the schedule lives on the team's own screens")
     }
 
     func testCreateTeamTrimsTheNameAndMakesYouTheOwner() async {
@@ -638,12 +610,9 @@ import XCTest
         await server.signedIn("jd@example.com", token: "session", team: "t1")
         await server.addMatch(makeSnapshot(), team: "t1")
         let model = InviteModel(clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) })
-        let session = MatchSession(kind: .filming, endpoint: "https://scorebug.live",
-                                   credential: MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t"),
-                                   recordOnly: false, layout: CourtLayout(), startedAt: Date(), teamId: "t1")
-        await model.create(session: session, access: nil)
+        await model.create(gameId: "m1", access: nil)
         XCTAssertEqual(model.error, "Only a team member's phone can invite scorers.")
-        await model.create(session: session, access: TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "d"))
+        await model.create(gameId: "m1", access: TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "d"))
         XCTAssertEqual(model.invite?.code, "K7P-4QX")
         XCTAssertTrue(model.shareText?.contains("https://scorebug.live/join/K7P4QX") == true)
         XCTAssertTrue(model.shareText?.contains("K7P-4QX") == true)

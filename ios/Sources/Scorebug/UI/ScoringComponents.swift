@@ -1,46 +1,65 @@
 import ScorebugCore
 import SwiftUI
 
-extension ScoreboardModel {
-    /// Production scoreboard: real HTTP client and the durable on-disk outbox.
-    static func make(session: MatchSession, takeOverOnStart: Bool = false) -> ScoreboardModel {
-        let endpoint = (try? ScoringEndpoint(session.endpoint)) ?? (try! ScoringEndpoint("http://localhost"))
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Scorebug", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return ScoreboardModel(session: session, client: MatchHTTPClient(endpoint: endpoint),
-                               pendingStore: JSONFilePendingCommandStore(url: directory.appendingPathComponent("pending-command.json")),
-                               takeOverOnStart: takeOverOnStart)
-    }
-}
+/// The team stream in a word or two, on a scoring phone: "Live · Good", "Starting…", "Off",
+/// "No camera" (live, but no camera phone is sending).
+struct StreamChip: View {
+    let stream: TeamStreamView
 
-/// "CASCADE 18  SET 3  15 SUMMIT", ordered by court side.
-struct CompactScore: View {
-    @ObservedObject var board: ScoreboardModel
-    var body: some View {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        HStack(spacing: 14) {
-            TeamChip(team: board.info(left), size: 22)
-            Text("\(board.points(left))").font(Theme.score(36)).monospacedDigit()
-            VStack(spacing: 0) {
-                Text("SET \(board.snapshot?.score.set ?? 1)").font(Theme.score(15, weight: .semibold)).kerning(1)
-                Text("\(board.sets(left))–\(board.sets(right))").font(Theme.score(15, weight: .semibold))
-            }
-            .foregroundStyle(Theme.secondary)
-            Text("\(board.points(right))").font(Theme.score(36)).monospacedDigit()
-            TeamChip(team: board.info(right), size: 22, trailingBar: true)
+    private enum Look { case live(StreamHealth.Status), starting, ending, off, noCamera }
+
+    private var look: Look {
+        switch stream.state {
+        case .starting: return .starting
+        case .ending: return .ending
+        case .off, .unknown: return .off
+        case .live:
+            guard stream.camera != nil, let status = stream.health?.status, status != .offline else { return .noCamera }
+            return .live(status)
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .padding(.horizontal, 16).padding(.vertical, 6)
-        .background(Theme.scrim, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibility)
-        .accessibilityIdentifier("live.score")
     }
-    private var accessibility: String {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        return "\(board.info(left)?.name ?? "") \(board.points(left)), \(board.info(right)?.name ?? "") \(board.points(right)), set \(board.snapshot?.score.set ?? 1)"
+
+    var body: some View {
+        HStack(spacing: 7) {
+            switch look {
+            case .live: Circle().fill(Theme.live).frame(width: 8, height: 8)
+            case .starting, .ending: ProgressView().controlSize(.mini).tint(Theme.text)
+            case .off: StatusDot(color: Theme.secondary)
+            case .noCamera: Image(systemName: "video.slash.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.warn)
+            }
+            label.font(.subheadline.weight(.semibold)).lineLimit(1)
+        }
+        .padding(.horizontal, 12).frame(height: 34)
+        .background(Theme.surface, in: Capsule())
+        .overlay {
+            if case .live = look { Capsule().stroke(Theme.live.opacity(0.55), lineWidth: 1.5) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stream")
+        .accessibilityValue(text)
+        .accessibilityIdentifier("scorer.stream")
+    }
+
+    private var label: Text {
+        switch look {
+        case .live(let status):
+            guard let word = status.word else { return Text("Live").foregroundStyle(Theme.text) }
+            return Text("Live · ").foregroundStyle(Theme.text) + Text(word).foregroundStyle(status.color)
+        case .noCamera: return Text(text).foregroundStyle(Theme.warn)
+        case .off: return Text(text).foregroundStyle(Theme.secondary)
+        case .starting, .ending: return Text(text).foregroundStyle(Theme.text)
+        }
+    }
+
+    private var text: String {
+        switch look {
+        case .live(let status): status.word.map { "Live · \($0)" } ?? "Live"
+        case .starting: "Starting…"
+        case .ending: "Ending…"
+        case .off: "Off"
+        case .noCamera: "No camera"
+        }
     }
 }
 
@@ -122,7 +141,6 @@ struct SwapSidesCard: View {
 /// Final result card shown when the match ends.
 struct MatchOverCard: View {
     @ObservedObject var board: ScoreboardModel
-    var savingVideo = false
     let done: () -> Void
     var body: some View {
         VStack(spacing: 16) {
@@ -140,12 +158,8 @@ struct MatchOverCard: View {
             if let snapshot = board.snapshot, !snapshot.completedSets.isEmpty {
                 Text(MatchSummary.setScores(snapshot)).font(.subheadline).foregroundStyle(Theme.muted)
             }
-            if savingVideo {
-                HStack(spacing: 8) { ProgressView(); Text("Saving the video…") }.font(.subheadline).foregroundStyle(Theme.muted)
-            }
             Button("Done", action: done)
                 .buttonStyle(BigButtonStyle(height: 48))
-                .disabled(savingVideo)
                 .accessibilityIdentifier("matchOver.done")
         }
         .padding(22)
@@ -157,7 +171,7 @@ struct MatchOverCard: View {
 
 /// Invite scorer: QR, short code and a share sheet for the join link.
 struct InviteSheet: View {
-    let session: MatchSession
+    let gameId: String
     let access: TeamAccess?
     @StateObject private var model = InviteModel()
     @Environment(\.dismiss) private var dismiss
@@ -185,7 +199,7 @@ struct InviteSheet: View {
                         Text("Works until the match ends.").font(.footnote).foregroundStyle(Theme.secondary)
                     } else if let error = model.error {
                         Text(error).foregroundStyle(Theme.warn).multilineTextAlignment(.center)
-                        Button("Try again") { Task { await model.create(session: session, access: access) } }
+                        Button("Try again") { Task { await model.create(gameId: gameId, access: access) } }
                             .buttonStyle(BigButtonStyle(kind: .surface, height: 48))
                     } else {
                         ProgressView().padding(40)
@@ -199,7 +213,7 @@ struct InviteSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .task { await model.create(session: session, access: access) }
+        .task { await model.create(gameId: gameId, access: access) }
     }
 }
 
@@ -233,5 +247,103 @@ struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.scaleEffect(configuration.isPressed ? 0.98 : 1).opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+    }
+}
+
+// MARK: Running the day
+
+/// What a scoring screen asks before it acts: End set, End match, or ending a match still going
+/// before starting the next. The Camera and the Scorer ask the same way.
+enum MatchQuestion: Equatable {
+    case endSet, endMatch
+    /// Start match while `MatchSnapshot` is still going: end it first, or keep both.
+    case endFirst(MatchSnapshot)
+
+    static func == (a: MatchQuestion, b: MatchQuestion) -> Bool {
+        switch (a, b) {
+        case (.endSet, .endSet), (.endMatch, .endMatch): true
+        case let (.endFirst(x), .endFirst(y)): x.id == y.id
+        default: false
+        }
+    }
+
+    /// Start match: at once, or first asking about the match still going.
+    @MainActor static func start(_ day: MatchDayModel, asking question: Binding<MatchQuestion?>) {
+        if let other = day.stillGoing { question.wrappedValue = .endFirst(other) } else { Task { await day.startMatch() } }
+    }
+}
+
+extension ScoreboardModel {
+    /// A set can be ended early by the side ahead, while this phone scores.
+    var canEndSet: Bool { canScore && points(.team1) != points(.team2) }
+
+    /// "CASCADE wins it 14–11."
+    var endSetMessage: String {
+        let home = points(.team1), away = points(.team2)
+        let leader: TeamSlot = home >= away ? .team1 : .team2
+        return "\(info(leader)?.shortName ?? "The leader") wins it \(max(home, away))–\(min(home, away))."
+    }
+}
+
+/// The confirmations for `MatchQuestion`. `id` prefixes the buttons' identifiers ("live",
+/// "scorer"): `<id>.endOther`, `<id>.keepBoth`, `<id>.endSet.confirm`, `<id>.endMatch.confirm`.
+private struct MatchQuestions: ViewModifier {
+    @ObservedObject var day: MatchDayModel
+    @Binding var question: MatchQuestion?
+    let id: String
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(going.map { "End \($0.title) first?" } ?? "", isPresented: asking { if case .endFirst = $0 { true } else { false } },
+                                titleVisibility: .visible, presenting: going) { other in
+                Button("End it", role: .destructive) { Task { await day.startMatch(ending: other.id) } }
+                    .accessibilityIdentifier("\(id).endOther")
+                Button("Keep both") { Task { await day.startMatch() } }
+                    .accessibilityIdentifier("\(id).keepBoth")
+            }
+            .confirmationDialog("End set \(day.board?.snapshot?.score.set ?? 1) now?", isPresented: asking { $0 == .endSet },
+                                titleVisibility: .visible) {
+                Button("End set") { day.board?.endSetNow() }.accessibilityIdentifier("\(id).endSet.confirm")
+            } message: {
+                Text(day.board?.endSetMessage ?? "")
+            }
+            .confirmationDialog("End the match?", isPresented: asking { $0 == .endMatch }, titleVisibility: .visible) {
+                Button("End match", role: .destructive) { Task { await day.board?.endMatch() } }
+                    .accessibilityIdentifier("\(id).endMatch.confirm")
+            } message: {
+                Text(day.board.map { "It ends at sets \($0.sets(.team1))–\($0.sets(.team2))." } ?? "")
+            }
+    }
+
+    private var going: MatchSnapshot? { if case .endFirst(let match) = question { match } else { nil } }
+
+    private func asking(_ matches: @escaping (MatchQuestion) -> Bool) -> Binding<Bool> {
+        Binding(get: { question.map(matches) ?? false }, set: { if !$0 { question = nil } })
+    }
+}
+
+extension View {
+    /// Asks `question` when it's set: see `MatchQuestion`.
+    func matchQuestions(_ day: MatchDayModel, _ question: Binding<MatchQuestion?>, id: String) -> some View {
+        modifier(MatchQuestions(day: day, question: question, id: id))
+    }
+}
+
+/// The words sent with the team stream's YouTube link, wherever it's shared.
+enum WatchLinkText {
+    static func subject(_ team: String?) -> Text { Text("Watch \(team ?? "our match") live") }
+    static func message(_ team: String?, _ url: URL) -> Text {
+        Text("Watch \(team ?? "our volleyball match") live on YouTube: \(url.absoluteString)")
+    }
+}
+
+/// Share watch link in a scoring screen's menu, for the families watching.
+struct WatchLinkMenuItem: View {
+    let url: URL
+    let teamName: String?
+    var body: some View {
+        ShareLink(item: url, subject: WatchLinkText.subject(teamName), message: WatchLinkText.message(teamName, url)) {
+            Label("Share watch link", systemImage: "square.and.arrow.up")
+        }
     }
 }

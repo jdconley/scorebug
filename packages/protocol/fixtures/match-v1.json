@@ -20,7 +20,11 @@
       "decidingPointsToWin": 15,
       "winBy": 2,
       "pointCap": null
-    }
+    },
+    "start": true,
+    "scheduledAt": "2026-09-14T17:00:00.000Z",
+    "tournament": "Winter Classic",
+    "court": "Court 3"
   },
   "command": {
     "commandId": "fixture-point",
@@ -72,15 +76,14 @@
       "deviceId": "fixture-phone",
       "epoch": 1
     },
-    "broadcast": {
-      "desired": "stopped",
-      "generation": 0
-    },
     "scorebugStyle": "bar",
     "pendingSetEnd": null,
-    "output": {
-      "recordOnly": false
-    }
+    "scheduledAt": "2026-09-14T17:00:00.000Z",
+    "order": 1,
+    "tournament": "Winter Classic",
+    "court": "Court 3",
+    "startedAt": "2026-09-14T01:00:00.000Z",
+    "endedAt": null
   },
   "outcome": {
     "commandId": "fixture-point",
@@ -124,15 +127,14 @@
         "deviceId": "fixture-phone",
         "epoch": 1
       },
-      "broadcast": {
-        "desired": "stopped",
-        "generation": 0
-      },
       "scorebugStyle": "bar",
       "pendingSetEnd": null,
-      "output": {
-        "recordOnly": false
-      }
+      "scheduledAt": "2026-09-14T17:00:00.000Z",
+      "order": 1,
+      "tournament": "Winter Classic",
+      "court": "Court 3",
+      "startedAt": "2026-09-14T01:00:00.000Z",
+      "endedAt": null
     }
   }
 }

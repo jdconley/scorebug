@@ -6,7 +6,7 @@ struct RootView: View {
     @ObservedObject var app: AppModel
     @ObservedObject var film: FilmModel
     let camera: CameraModel
-    @ObservedObject var streaming: CaptureStreamingModel
+    @ObservedObject var streaming: CameraStreamModel
     @ObservedObject var watch: PhoneWatchLink
 
     var body: some View {
@@ -28,20 +28,30 @@ struct RootView: View {
             WelcomeView(app: app, camera: camera)
         case .home:
             HomeView(app: app, film: film, camera: camera)
-        case .filming(let session):
-            LiveScreen(app: app, session: session, film: film, camera: camera, streaming: streaming, watch: watch)
-                .id(session.credential.gameId)
-        case .scoring(let session):
-            ScorerScreen(app: app, session: session, watch: watch)
-                .id(session.credential.gameId)
+        case .scorer(let access):
+            ScorerScreen(app: app, source: .team(access, teamName: teamName(access), role: role(access)), watch: watch)
+                .id("scorer|\(access.teamId)")
+        case .camera(let access):
+            CameraScreen(app: app, access: access, teamName: teamName(access), role: role(access),
+                         film: film, camera: camera, streaming: streaming, watch: watch)
+                .id("camera|\(access.teamId)")
+        case .guest(let session):
+            ScorerScreen(app: app, source: .guest(session), watch: watch)
+                .id("guest|\(session.credential.gameId)")
         }
     }
+
+    /// Until `/v1/me` answers after a relaunch, a team's name and role aren't known; the screens
+    /// update them when it does.
+    private func teamName(_ access: TeamAccess) -> String { app.teams.first { $0.id == access.teamId }?.name ?? "" }
+    private func role(_ access: TeamAccess) -> TeamRole { app.teams.first { $0.id == access.teamId }?.role ?? .member }
+}
 
 /// Recording health, stream control and stream health polling while the app is active.
 private struct EngineMonitors: ViewModifier {
     @ObservedObject var film: FilmModel
     @ObservedObject var camera: CameraModel
-    @ObservedObject var streaming: CaptureStreamingModel
+    @ObservedObject var streaming: CameraStreamModel
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
@@ -60,9 +70,9 @@ private struct EngineMonitors: ViewModifier {
             film.canStop || film.state == .stopping
     }
 
-    /// Recording needs the app open; leaving it saves what was filmed.
+    /// Recording needs the app open; leaving it saves what was filmed, named like the shutter's.
     @MainActor private func stopIfBackgrounded(_ phase: ScenePhase) {
-        if phase == .background, film.canStop { Task { await film.stop() } }
+        if phase == .background, film.canStop { Task { await film.stop(namedBy: streaming) } }
     }
 
     @MainActor private func monitorRecording() async {
@@ -74,21 +84,19 @@ private struct EngineMonitors: ViewModifier {
         }
     }
 
+    /// The camera claim's heartbeat; it does nothing while this phone isn't the camera.
     @MainActor private func monitorStreamingControl() async {
         guard scenePhase == .active else { return }
-        await streaming.restore()
-        await ControlPollSchedule.run(interval: { streaming.controlPollInterval },
-                                      poll: { await streaming.pollBackgroundControl() })
+        await ControlPollSchedule.run(interval: { CameraStreamModel.heartbeatInterval }, poll: { await streaming.poll() })
     }
 
     @MainActor private func monitorStreamingHealth() async {
         guard scenePhase == .active else { return }
         while !Task.isCancelled {
             streaming.pollLocalHealth()
-            do { try await Task.sleep(for: CaptureStreamingModel.publishingHealthInterval) } catch { return }
+            do { try await Task.sleep(for: CameraStreamModel.localHealthInterval) } catch { return }
         }
     }
-}
 }
 
 /// A link never joins a team or a match without a tap. Joining a team asks for the name

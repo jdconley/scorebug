@@ -188,9 +188,25 @@ public struct NewMatchDraft: Codable, Equatable, Sendable {
 
     public var isValid: Bool { issues.isEmpty }
 
-    /// Team 1 is sent as `home`, Team 2 as `away`.
-    public func creation(id: String, deviceId: String, recordOnly: Bool) -> MatchCreation {
-        MatchCreation(id: id, deviceId: deviceId, teams: MatchTeams(home: team1.team, away: team2.team),
-                      rules: format.rules, scorebugStyle: style, recordOnly: recordOnly ? true : nil)
+    public var teams: MatchTeams { MatchTeams(home: team1.team, away: team2.team) }
+
+    /// Team 1 is sent as `home`, Team 2 as `away`. `start` scores it now rather than schedules it.
+    /// Details are trimmed and blank ones left out.
+    public func creation(id: String, deviceId: String, start: Bool, scheduledAt: Date? = nil,
+                         tournament: String? = nil, court: String? = nil) -> MatchCreation {
+        MatchCreation(id: id, deviceId: deviceId, teams: teams, rules: format.rules, scorebugStyle: style, start: start,
+                      scheduledAt: scheduledAt, tournament: Self.detail(tournament), court: Self.detail(court))
+    }
+
+    /// Every editable field of an upcoming match, as this draft has them.
+    public func edit(scheduledAt: Date?, tournament: String?, court: String?) -> MatchEdit {
+        MatchEdit(teams: teams, rules: format.rules, scheduledAt: scheduledAt,
+                  tournament: Self.detail(tournament), court: Self.detail(court))
+    }
+
+    /// The server takes 1–80 characters or null.
+    static func detail(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(80))
     }
 }

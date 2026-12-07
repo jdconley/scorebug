@@ -1,16 +1,22 @@
 import { formatSrtUrl } from '../srt-url.js';
 import type { Env } from './env.js';
 
-/** Live input names: `scorebug:<teamId>:<gameId>`, so the daily sweep can find their owner. */
+/**
+ * Persistent live input names: `scorebug:<teamId>:<kind>`, so the daily sweep can find their
+ * owner. `camera` takes the phone's SRT; `view` takes the container's composed RTMPS.
+ */
 export const INPUT_PREFIX = 'scorebug:';
-export const inputName = (teamId: string, gameId: string) => `${INPUT_PREFIX}${teamId}:${gameId}`;
-export function parseInputName(name: string | null | undefined): {
-  teamId: string;
-  gameId: string;
-} | null {
+export type InputKind = 'camera' | 'view';
+export const teamInputName = (teamId: string, kind: InputKind) =>
+  `${INPUT_PREFIX}${teamId}:${kind}`;
+/** `kind` is null for any other suffix, such as a leftover per-match input. */
+export function parseInputName(
+  name: string | null | undefined,
+): { teamId: string; kind: InputKind | null } | null {
   if (!name?.startsWith(INPUT_PREFIX)) return null;
-  const [teamId, gameId, extra] = name.slice(INPUT_PREFIX.length).split(':');
-  return teamId && gameId && extra === undefined ? { teamId, gameId } : null;
+  const [teamId, suffix, extra] = name.slice(INPUT_PREFIX.length).split(':');
+  if (!teamId || !suffix || extra !== undefined) return null;
+  return { teamId, kind: suffix === 'camera' || suffix === 'view' ? suffix : null };
 }
 
 /**
@@ -28,10 +34,12 @@ export type LiveInput = {
   /** The phone publishes here over SRT. */
   publishUrl: string;
   /**
-   * The match container pulls this RTMPS playback URL. Stream's SRT playback corrupts the
+   * The team container pulls this RTMPS playback URL. Stream's SRT playback corrupts the
    * iPhone's feed (every frame fails to decode a few macroblock rows in); RTMPS is clean.
    */
   readUrl: string;
+  /** RTMPS publish URL with the stream key: the container pushes its composed output here. */
+  ingestUrl: string;
 };
 export type ListedInput = { uid: string; name: string | null; createdAt: number };
 
@@ -44,11 +52,17 @@ export class StreamError extends Error {
 /** Cloudflare Stream live inputs, behind an interface so tests need no network. */
 export interface StreamApi {
   createInput(name: string): Promise<LiveInput>;
+  /** Null when the input does not exist. */
+  input(uid: string): Promise<LiveInput | null>;
   /** Missing inputs are fine. */
   deleteInput(uid: string): Promise<void>;
-  /** True while a publisher is connected; null when the input does not exist. */
-  connected(uid: string): Promise<boolean | null>;
   listInputs(): Promise<ListedInput[]>;
+  /** Simulcasts the input to an RTMP(S) destination. Returns the output's uid. */
+  addOutput(inputUid: string, url: string, streamKey: string): Promise<string>;
+  /** The input's live outputs; none when the input does not exist. */
+  outputs(inputUid: string): Promise<{ uid: string }[]>;
+  /** Missing outputs are fine. */
+  deleteOutput(inputUid: string, outputUid: string): Promise<void>;
 }
 
 type SrtEndpoint = { url?: string; streamId?: string; passphrase?: string };
@@ -58,8 +72,8 @@ type InputResource = {
   created?: string;
   meta?: { name?: string };
   srt?: SrtEndpoint;
+  rtmps?: RtmpsEndpoint;
   rtmpsPlayback?: RtmpsEndpoint;
-  status?: { current?: { state?: string } } | null;
 };
 
 function rtmpsUrl(endpoint: RtmpsEndpoint | undefined): string {
@@ -113,6 +127,13 @@ export function realStream(
     return text ? ((JSON.parse(text) as { result?: T }).result ?? null) : null;
   }
 
+  const liveInput = (input: InputResource & { uid: string }): LiveInput => ({
+    uid: input.uid,
+    publishUrl: srtUrl(input.srt),
+    readUrl: rtmpsUrl(input.rtmpsPlayback),
+    ingestUrl: rtmpsUrl(input.rtmps),
+  });
+
   return {
     async createInput(name) {
       const input = await call<InputResource>('POST', '', {
@@ -120,19 +141,14 @@ export function realStream(
         recording: { mode: 'off' },
       });
       if (!input?.uid) throw new StreamError('stream_error');
-      return {
-        uid: input.uid,
-        publishUrl: srtUrl(input.srt),
-        readUrl: rtmpsUrl(input.rtmpsPlayback),
-      };
+      return liveInput({ ...input, uid: input.uid });
+    },
+    async input(uid) {
+      const input = await call<InputResource>('GET', `/${encodeURIComponent(uid)}`);
+      return input?.uid ? liveInput({ ...input, uid: input.uid }) : null;
     },
     async deleteInput(uid) {
       await call('DELETE', `/${encodeURIComponent(uid)}`);
-    },
-    async connected(uid) {
-      const input = await call<InputResource>('GET', `/${encodeURIComponent(uid)}`);
-      if (!input) return null;
-      return input.status?.current?.state === 'connected';
     },
     async listInputs() {
       const inputs = (await call<InputResource[]>('GET', '')) ?? [];
@@ -143,6 +159,26 @@ export function realStream(
           name: input.meta?.name ?? null,
           createdAt: input.created ? Date.parse(input.created) : 0,
         }));
+    },
+    async addOutput(inputUid, url, streamKey) {
+      const output = await call<{ uid?: string }>(
+        'POST',
+        `/${encodeURIComponent(inputUid)}/outputs`,
+        { url, streamKey, enabled: true },
+      );
+      if (!output?.uid) throw new StreamError('stream_error');
+      return output.uid;
+    },
+    async outputs(inputUid) {
+      const outputs =
+        (await call<{ uid?: string }[]>('GET', `/${encodeURIComponent(inputUid)}/outputs`)) ?? [];
+      return outputs.flatMap((output) => (output.uid ? [{ uid: output.uid }] : []));
+    },
+    async deleteOutput(inputUid, outputUid) {
+      await call(
+        'DELETE',
+        `/${encodeURIComponent(inputUid)}/outputs/${encodeURIComponent(outputUid)}`,
+      );
     },
   };
 }

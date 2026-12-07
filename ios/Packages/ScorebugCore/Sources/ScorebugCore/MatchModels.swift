@@ -5,16 +5,20 @@ public enum MatchSide: String, Codable, Equatable, Sendable {
     case home, away
 }
 
+/// Upcoming until started (`start_match` or its first point), ended when scoring ends.
 public enum MatchStatus: String, Codable, Equatable, Sendable {
-    case active, ended
+    case upcoming, active, ended
+    /// A status from a newer server: show the match read-only; it is never scored.
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
 }
 
+/// A match credential only ever scores; the camera works from the member session.
 public enum MatchRole: String, Codable, Equatable, Sendable {
-    case score, capture
-}
-
-public enum BroadcastDesired: String, Codable, Equatable, Sendable {
-    case stopped, running
+    case score
 }
 
 public struct MatchTeam: Codable, Equatable, Sendable {
@@ -123,31 +127,21 @@ public struct MatchScorer: Codable, Equatable, Sendable {
     }
 }
 
-public struct MatchBroadcast: Codable, Equatable, Sendable {
-    public var desired: BroadcastDesired
-    public var generation: Int
-
-    public init(desired: BroadcastDesired, generation: Int) {
-        self.desired = desired
-        self.generation = generation
-    }
-}
-
 /// Broadcast graphic drawn by the worker. `bar` is the server default.
 public enum ScorebugStyle: String, Codable, Equatable, Sendable, CaseIterable {
     case bar, lowerThird, setCard
+
+    /// A style from a newer server reads as `bar`, the server default (no extra case, so pickers
+    /// offer only the styles this build can draw).
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .bar
+    }
 }
 
 /// Set point reached under the match rules; the scorer confirms with `end_set`.
 public struct PendingSetEnd: Codable, Equatable, Sendable {
     public var winner: MatchSide
     public init(winner: MatchSide) { self.winner = winner }
-}
-
-/// Whether the match streams to the team's YouTube channel or only records.
-public struct MatchOutput: Codable, Equatable, Sendable {
-    public var recordOnly: Bool
-    public init(recordOnly: Bool) { self.recordOnly = recordOnly }
 }
 
 public struct MatchSnapshot: Codable, Equatable, Sendable {
@@ -162,16 +156,21 @@ public struct MatchSnapshot: Codable, Equatable, Sendable {
     public var endReason: String?
     public var canUndo: Bool
     public var scorer: MatchScorer
-    public var broadcast: MatchBroadcast
     public var scorebugStyle: ScorebugStyle
     public var pendingSetEnd: PendingSetEnd?
-    public var output: MatchOutput
+    public var scheduledAt: Date?
+    /// Position on the team's schedule; timed matches still sort by time first.
+    public var order: Int
+    public var tournament: String?
+    public var court: String?
+    public var startedAt: Date?
+    public var endedAt: Date?
 
     public init(id: String, createdAt: String, revision: Int, teams: MatchTeams, rules: MatchRules, score: MatchScore,
                 completedSets: [MatchSetResult], status: MatchStatus, endReason: String?, canUndo: Bool,
-                scorer: MatchScorer, broadcast: MatchBroadcast, scorebugStyle: ScorebugStyle = .bar,
-                pendingSetEnd: PendingSetEnd? = nil,
-                output: MatchOutput = MatchOutput(recordOnly: false)) {
+                scorer: MatchScorer, scorebugStyle: ScorebugStyle = .bar, pendingSetEnd: PendingSetEnd? = nil,
+                scheduledAt: Date? = nil, order: Int = 0, tournament: String? = nil, court: String? = nil,
+                startedAt: Date? = nil, endedAt: Date? = nil) {
         self.id = id
         self.createdAt = createdAt
         self.revision = revision
@@ -183,15 +182,42 @@ public struct MatchSnapshot: Codable, Equatable, Sendable {
         self.endReason = endReason
         self.canUndo = canUndo
         self.scorer = scorer
-        self.broadcast = broadcast
         self.scorebugStyle = scorebugStyle
         self.pendingSetEnd = pendingSetEnd
-        self.output = output
+        self.scheduledAt = scheduledAt
+        self.order = order
+        self.tournament = tournament
+        self.court = court
+        self.startedAt = startedAt
+        self.endedAt = endedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, createdAt, revision, teams, rules, score, completedSets, status, endReason, canUndo, scorer, broadcast
-        case scorebugStyle, pendingSetEnd, output
+        case id, createdAt, revision, teams, rules, score, completedSets, status, endReason, canUndo, scorer
+        case scorebugStyle, pendingSetEnd, scheduledAt, order, tournament, court, startedAt, endedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        createdAt = try container.decode(String.self, forKey: .createdAt)
+        revision = try container.decode(Int.self, forKey: .revision)
+        teams = try container.decode(MatchTeams.self, forKey: .teams)
+        rules = try container.decode(MatchRules.self, forKey: .rules)
+        score = try container.decode(MatchScore.self, forKey: .score)
+        completedSets = try container.decode([MatchSetResult].self, forKey: .completedSets)
+        status = try container.decode(MatchStatus.self, forKey: .status)
+        endReason = try container.decodeIfPresent(String.self, forKey: .endReason)
+        canUndo = try container.decode(Bool.self, forKey: .canUndo)
+        scorer = try container.decode(MatchScorer.self, forKey: .scorer)
+        scorebugStyle = try container.decode(ScorebugStyle.self, forKey: .scorebugStyle)
+        pendingSetEnd = try container.decodeIfPresent(PendingSetEnd.self, forKey: .pendingSetEnd)
+        scheduledAt = try container.decodeServerDateIfPresent(forKey: .scheduledAt)
+        order = try container.decode(Int.self, forKey: .order)
+        tournament = try container.decodeIfPresent(String.self, forKey: .tournament)
+        court = try container.decodeIfPresent(String.self, forKey: .court)
+        startedAt = try container.decodeServerDateIfPresent(forKey: .startedAt)
+        endedAt = try container.decodeServerDateIfPresent(forKey: .endedAt)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -207,10 +233,14 @@ public struct MatchSnapshot: Codable, Equatable, Sendable {
         try container.encode(endReason, forKey: .endReason)
         try container.encode(canUndo, forKey: .canUndo)
         try container.encode(scorer, forKey: .scorer)
-        try container.encode(broadcast, forKey: .broadcast)
         try container.encode(scorebugStyle, forKey: .scorebugStyle)
         try container.encode(pendingSetEnd, forKey: .pendingSetEnd)
-        try container.encode(output, forKey: .output)
+        try container.encodeServerDate(scheduledAt, forKey: .scheduledAt)
+        try container.encode(order, forKey: .order)
+        try container.encode(tournament, forKey: .tournament)
+        try container.encode(court, forKey: .court)
+        try container.encodeServerDate(startedAt, forKey: .startedAt)
+        try container.encodeServerDate(endedAt, forKey: .endedAt)
     }
 }
 
@@ -280,20 +310,41 @@ public struct MatchCreation: Codable, Equatable, Sendable {
     public var teams: MatchTeams
     public var rules: MatchRules
     public var scorebugStyle: ScorebugStyle?
-    public var recordOnly: Bool?
+    /// Start it now (this device scores it) rather than add it to the schedule as upcoming.
+    public var start: Bool
+    public var scheduledAt: Date?
+    public var tournament: String?
+    public var court: String?
 
-    public init(id: String, deviceId: String, teams: MatchTeams, rules: MatchRules,
-                scorebugStyle: ScorebugStyle? = nil, recordOnly: Bool? = nil) {
+    public init(id: String, deviceId: String, teams: MatchTeams, rules: MatchRules, scorebugStyle: ScorebugStyle? = nil,
+                start: Bool, scheduledAt: Date? = nil, tournament: String? = nil, court: String? = nil) {
         self.id = id
         self.deviceId = deviceId
         self.teams = teams
         self.rules = rules
         self.scorebugStyle = scorebugStyle
-        self.recordOnly = recordOnly
+        self.start = start
+        self.scheduledAt = scheduledAt
+        self.tournament = tournament
+        self.court = court
     }
 
     // Optional fields are omitted, never sent as null: the server schema is strict.
-    private enum CodingKeys: String, CodingKey { case id, deviceId, teams, rules, scorebugStyle, recordOnly }
+    private enum CodingKeys: String, CodingKey { case id, deviceId, teams, rules, scorebugStyle, start, scheduledAt, tournament, court }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        deviceId = try container.decode(String.self, forKey: .deviceId)
+        teams = try container.decode(MatchTeams.self, forKey: .teams)
+        rules = try container.decode(MatchRules.self, forKey: .rules)
+        scorebugStyle = try container.decodeIfPresent(ScorebugStyle.self, forKey: .scorebugStyle)
+        start = try container.decode(Bool.self, forKey: .start)
+        scheduledAt = try container.decodeServerDateIfPresent(forKey: .scheduledAt)
+        tournament = try container.decodeIfPresent(String.self, forKey: .tournament)
+        court = try container.decodeIfPresent(String.self, forKey: .court)
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
@@ -301,7 +352,39 @@ public struct MatchCreation: Codable, Equatable, Sendable {
         try container.encode(teams, forKey: .teams)
         try container.encode(rules, forKey: .rules)
         try container.encodeIfPresent(scorebugStyle, forKey: .scorebugStyle)
-        try container.encodeIfPresent(recordOnly, forKey: .recordOnly)
+        try container.encode(start, forKey: .start)
+        if let scheduledAt { try container.encodeServerDate(scheduledAt, forKey: .scheduledAt) }
+        try container.encodeIfPresent(tournament, forKey: .tournament)
+        try container.encodeIfPresent(court, forKey: .court)
+    }
+}
+
+/// `PATCH /v1/teams/:teamId/matches/:id`, only while the match is upcoming (409 `match_started`
+/// otherwise). It replaces every editable field: a nil detail clears it.
+public struct MatchEdit: Encodable, Equatable, Sendable {
+    public var teams: MatchTeams
+    public var rules: MatchRules
+    public var scheduledAt: Date?
+    public var tournament: String?
+    public var court: String?
+
+    public init(teams: MatchTeams, rules: MatchRules, scheduledAt: Date?, tournament: String?, court: String?) {
+        self.teams = teams
+        self.rules = rules
+        self.scheduledAt = scheduledAt
+        self.tournament = tournament
+        self.court = court
+    }
+
+    private enum CodingKeys: String, CodingKey { case teams, rules, scheduledAt, tournament, court }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(teams, forKey: .teams)
+        try container.encode(rules, forKey: .rules)
+        try container.encodeServerDate(scheduledAt, forKey: .scheduledAt)
+        try container.encode(tournament, forKey: .tournament)
+        try container.encode(court, forKey: .court)
     }
 }
 
@@ -319,35 +402,13 @@ public struct MatchSessionResponse: Codable, Equatable, Sendable {
 
 public struct MatchSnapshotResponse: Codable, Equatable, Sendable {
     public var snapshot: MatchSnapshot
-    /// The match's YouTube broadcast, nil before its first Go Live.
-    public var youtube: MatchYouTube? = nil
+    /// The team stream as it stands.
+    public var stream: TeamStreamView?
     public var serverTime: String
 
-    public init(snapshot: MatchSnapshot, serverTime: String) {
+    public init(snapshot: MatchSnapshot, stream: TeamStreamView? = nil, serverTime: String) {
         self.snapshot = snapshot
+        self.stream = stream
         self.serverTime = serverTime
-    }
-}
-
-public struct ActiveMatchResponse: Codable, Equatable, Sendable {
-    public var snapshot: MatchSnapshot?
-    /// The match's YouTube broadcast, nil before its first Go Live.
-    public var youtube: MatchYouTube? = nil
-    public var serverTime: String
-
-    public init(snapshot: MatchSnapshot?, serverTime: String) {
-        self.snapshot = snapshot
-        self.serverTime = serverTime
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case snapshot, youtube, serverTime
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(snapshot, forKey: .snapshot)
-        try container.encodeIfPresent(youtube, forKey: .youtube)
-        try container.encode(serverTime, forKey: .serverTime)
     }
 }

@@ -16,19 +16,23 @@ struct TeamAccess: Equatable {
     var deviceId: String
 }
 
-/// A match this phone is filming or scoring; restored after a relaunch.
+/// One match this phone scores with a score credential: joined with a match code (restored
+/// after a relaunch), or a team match on the scorer or camera screen.
 struct MatchSession: Codable, Equatable {
-    enum Kind: String, Codable { case filming, scoring }
-    var kind: Kind
     var endpoint: String
     var credential: MatchCredential
-    var recordOnly: Bool
     var layout: CourtLayout
     var startedAt: Date
-    /// The team whose match this is; nil when joined with a match code (no account).
-    var teamId: String? = nil
 
     var endpointScope: String { "\(endpoint)|\(credential.deviceId)" }
+}
+
+/// The screen to reopen after a relaunch. Team routes keep only the team: the access is rebuilt
+/// from the account, so a newer session token is always the one used.
+enum SavedRoute: Codable, Equatable {
+    case scorer(teamId: String)
+    case camera(teamId: String)
+    case guest(MatchSession)
 }
 
 /// Small secrets in the device-only Keychain. Tests use `MemorySecureStore`.
@@ -48,7 +52,8 @@ extension SecureStore {
 
 enum StoreKey {
     static let account = "account"
-    static let session = "session"
+    /// The scorer, camera or match-code screen this phone was on.
+    static let route = "route"
     /// This install's device ID for match credentials, kept across sign-outs.
     static let deviceId = "device-id"
 }
@@ -100,47 +105,7 @@ final class MemorySecureStore: SecureStore {
     }
 }
 
-/// The last finished match, for the Home card.
-struct MatchRecap: Codable, Equatable {
-    struct Team: Codable, Equatable {
-        var name: String; var shortName: String; var color: String; var sets: Int
-        /// The big number: sets won, or the set's points when the match ended early.
-        var score: Int
-    }
-    var team1: Team
-    var team2: Team
-    var setScores: String
-    var final: Bool
-    var date: Date
-    /// "Set 2" when the match ended early, so the points have a set to belong to.
-    var endedInSet: Int?
-
-    init(snapshot: MatchSnapshot, date: Date) {
-        let headline = MatchSummary.headline(snapshot)
-        func team(_ slot: TeamSlot, score: Int) -> Team {
-            let info = snapshot.teams[slot]
-            return Team(name: info.name, shortName: info.shortName, color: info.color,
-                        sets: snapshot.score.sets(slot), score: score)
-        }
-        team1 = team(.team1, score: headline.team1); team2 = team(.team2, score: headline.team2)
-        setScores = MatchSummary.setScores(snapshot)
-        // "Final" only when a team actually won; the End button can stop a match early.
-        final = SetPointFlow.isDecided(snapshot)
-        endedInSet = final ? nil : snapshot.score.set
-        self.date = date
-    }
-
-    /// "CASCADE 2–1 SUMMIT", or the set's points for a match ended early.
-    var title: String { "\(team1.shortName) \(team1.score)–\(team2.score) \(team2.shortName)" }
-
-    /// "Final · 25–20, 25–18" or "Ended early in set 2 · 25–20".
-    var status: String {
-        let state = final ? "Final" : endedInSet.map { "Ended early in set \($0)" } ?? "Ended early"
-        return setScores.isEmpty ? state : "\(state) · \(setScores)"
-    }
-}
-
-/// Non-secret preferences: the last New match sheet, the last match card, the camera and (Debug) the server.
+/// Non-secret preferences: the last match editor, the camera and (Debug) the server.
 final class AppPreferences {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -156,10 +121,6 @@ final class AppPreferences {
         get { read("scorebug.lastDraft") }
         set { write(newValue, "scorebug.lastDraft") }
     }
-    var lastMatch: MatchRecap? {
-        get { read("scorebug.lastMatch") }
-        set { write(newValue, "scorebug.lastMatch") }
-    }
     var cameraSettings: CameraSettings {
         get { read("scorebug.camera") ?? CameraSettings() }
         set { write(newValue, "scorebug.camera") }
@@ -168,6 +129,11 @@ final class AppPreferences {
     var hasTeams: Bool {
         get { defaults.bool(forKey: "scorebug.hasTeams") }
         set { defaults.set(newValue, forKey: "scorebug.hasTeams") }
+    }
+    /// The team Home showed last, for a person on more than one.
+    var scheduleTeamId: String? {
+        get { defaults.string(forKey: "scorebug.scheduleTeamId") }
+        set { defaults.set(newValue, forKey: "scorebug.scheduleTeamId") }
     }
     /// The live screen has shown how it works once.
     var sawLiveTutorial: Bool {
@@ -179,9 +145,10 @@ final class AppPreferences {
         get { defaults.string(forKey: "scorebug.serverOverride") }
         set { defaults.set(newValue, forKey: "scorebug.serverOverride") }
     }
-    /// Recording ID → the match it filmed, for the Recordings list.
-    var recordingMatches: [String: MatchRecap] {
-        get { read("scorebug.recordingMatches") ?? [:] }
-        set { write(newValue, "scorebug.recordingMatches") }
+    /// Recording ID → what it's called ("Eagles vs Hawks", "Eagles warmup"), for Photos and the
+    /// Recordings list.
+    var recordingTitles: [String: String] {
+        get { read("scorebug.recordingTitles") ?? [:] }
+        set { write(newValue, "scorebug.recordingTitles") }
     }
 }

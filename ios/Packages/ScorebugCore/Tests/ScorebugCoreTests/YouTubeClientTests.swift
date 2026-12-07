@@ -78,16 +78,14 @@ final class YouTubeClientTests: XCTestCase {
         let unknown = try JSONDecoder().decode(TeamYouTube.self, from: Data(##"{"connectionId":"c","channelTitle":"W","status":"future","connectedBy":"p"}"##.utf8))
         XCTAssertEqual(unknown.status, .needsReconnect, "an unknown status never reads as ready")
 
-        let youtube = MatchYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
-                                   channelTitle: "Wildcats", channelThumbnail: nil, privacy: "public")
+        let youtube = StreamYouTube(broadcastId: "abc123", watchUrl: "https://www.youtube.com/watch?v=abc123",
+                                    channelTitle: "Wildcats", channelThumbnail: nil)
         XCTAssertEqual(youtube.url?.absoluteString, "https://www.youtube.com/watch?v=abc123")
         for bad in ["http://www.youtube.com/watch?v=x", "https://evil.example/watch?v=x", "https://youtube.com.evil.example/x", "nope"] {
             var other = youtube; other.watchUrl = bad
             XCTAssertNil(other.url, bad)
         }
-        let active = try JSONDecoder().decode(ActiveMatchResponse.self, from: Data(##"{"snapshot":null,"youtube":{"broadcastId":"abc123","watchUrl":"https://www.youtube.com/watch?v=abc123","channelTitle":"Wildcats","channelThumbnail":null,"privacy":"public"},"serverTime":"t"}"##.utf8))
-        XCTAssertEqual(active.youtube, youtube)
-        let notLiveYet = try JSONDecoder().decode(ActiveMatchResponse.self, from: Data(##"{"snapshot":null,"youtube":null,"serverTime":"t"}"##.utf8))
-        XCTAssertNil(notLiveYet.youtube)
+        let decoded = try JSONDecoder().decode(StreamYouTube.self, from: Data(##"{"broadcastId":"abc123","watchUrl":"https://www.youtube.com/watch?v=abc123","channelTitle":"Wildcats","channelThumbnail":null}"##.utf8))
+        XCTAssertEqual(decoded, youtube)
     }
 }

@@ -7,6 +7,7 @@ import { createWorkerApp } from '../../../apps/control-plane/src/worker/app.js';
 import type { DeviceAttestation } from '../../../apps/control-plane/src/worker/app-attest.js';
 import type { Env } from '../../../apps/control-plane/src/worker/env.js';
 import type { GoogleOAuth } from '../../../apps/control-plane/src/worker/google.js';
+import { WORKER_TOKEN } from '../../../apps/control-plane/src/worker/team-stream.js';
 export { TeamObject } from '../../../apps/control-plane/src/worker/team-object.js';
 export { WorkerApi } from '../../../apps/control-plane/src/worker/worker-api.js';
 
@@ -58,6 +59,18 @@ export default {
       email = body.email;
       name = body.name ?? body.email.split('@')[0];
       return new Response('ok');
+    }
+    // The stand-in container's status report (WorkerStatusReport), so a tour can show a
+    // healthy stream: POST /dev/teams/<teamId>/worker-status.
+    const status = url.pathname.match(/^\/dev\/teams\/([^/]+)\/worker-status$/);
+    if (status && request.method === 'POST') {
+      const result = await env.TEAM.getByName(status[1]).workerApi(
+        'POST',
+        '/v1/worker/status',
+        `Bearer ${WORKER_TOKEN}`,
+        await request.text(),
+      );
+      return new Response(result.body || null, { status: result.status });
     }
     return createWorkerApp({ env, google, attestation }).fetch(request, env, ctx);
   },

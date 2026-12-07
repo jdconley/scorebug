@@ -76,8 +76,9 @@ public enum ScoringEngine {
 
     public static func apply(_ operation: MatchOperation, to state: ScoringState, rules: MatchRules) throws -> ScoringState {
         if state.status == .ended { throw ScoringError(code: "match_ended") }
-        // Take-over changes the scorer, not the score; the server never validates rules for it.
-        if case .takeOver = operation { return state }
+        // Take-over and start change the scorer and the air, not the score; the server never
+        // validates rules for them.
+        if operation == .takeOver || operation == .startMatch { return state }
         try validate(rules)
 
         var next = state
@@ -136,7 +137,7 @@ public enum ScoringEngine {
                                                      overrideReason: overrideReason))
             next.history.append(frame(of: state))
             return next
-        case .endMatch, .undo, .takeOver:
+        case .endMatch, .undo, .takeOver, .startMatch:
             preconditionFailure("handled above")
         }
     }

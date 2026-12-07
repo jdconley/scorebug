@@ -17,7 +17,7 @@ final class MatchInviteClientTests: XCTestCase {
             XCTAssertEqual(request.httpBody, Data("{}".utf8))
         }
         let invite = try await create.team("team-1").createInvite(gameId: "fixture-game", token: "session")
-        do { _ = try await create.createInvite(gameId: "fixture-game", token: "session"); XCTFail("invites need a team") }
+        do { _ = try await create.team("../x").createInvite(gameId: "fixture-game", token: "session"); XCTFail("invites need a valid team") }
         catch let error as MatchClientError { XCTAssertEqual(error, .invalidIdentifier) }
         XCTAssertEqual(invite.code, "K7P-4QX")
         XCTAssertEqual(ScorebugLink(string: invite.link), .matchJoin(code: "K7P4QX"))
@@ -41,28 +41,34 @@ final class MatchInviteClientTests: XCTestCase {
             XCTAssertEqual(request.url?.path, "/base/v1/teams/team-1/matches")
             let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any]
             XCTAssertEqual(body?["scorebugStyle"] as? String, "lowerThird")
-            XCTAssertNil(body?["recordOnly"])
+            XCTAssertEqual(body?["start"] as? Bool, false)
+            XCTAssertNil(body?["scheduledAt"], "unset details are left out, never null")
         }
         let creation = MatchCreation(id: "fixture-game", deviceId: "p",
                                      teams: MatchTeams(home: MatchTeam(name: "A", shortName: "A", color: "#000000"),
                                                        away: MatchTeam(name: "B", shortName: "B", color: "#ffffff")),
-                                     rules: MatchFormat.bestOf3.rules, scorebugStyle: .lowerThird)
+                                     rules: MatchFormat.bestOf3.rules, scorebugStyle: .lowerThird, start: false)
         _ = try await client.team("team-1").create(creation, token: "session")
     }
 
-    func testSnapshotDecodesSetPointAndOutput() throws {
+    func testSnapshotDecodesSetPointAndScheduleFields() throws {
         var object = try JSONSerialization.jsonObject(with: Data(snapshotJSON.utf8)) as! [String: Any]
         object["pendingSetEnd"] = ["winner": "away"]
-        object["output"] = ["recordOnly": true]
         object["scorebugStyle"] = "setCard"
+        object["status"] = "upcoming"
+        object["startedAt"] = NSNull()
+        object["endedAt"] = NSNull()
         let snapshot = try JSONDecoder().decode(MatchSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
         XCTAssertEqual(snapshot.pendingSetEnd, PendingSetEnd(winner: .away))
-        XCTAssertTrue(snapshot.output.recordOnly)
         XCTAssertEqual(snapshot.scorebugStyle, .setCard)
+        XCTAssertEqual(snapshot.status, .upcoming)
+        XCTAssertNil(snapshot.startedAt)
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any]
-        XCTAssertEqual(encoded?["output"] as? [String: Bool], ["recordOnly": true])
+        XCTAssertTrue(encoded?["startedAt"] is NSNull, "wire nulls stay null")
+        XCTAssertNil(encoded?["broadcast"])
+        XCTAssertNil(encoded?["output"])
 
-        for key in ["output", "scorebugStyle"] {
+        for key in ["order", "scorebugStyle"] {
             var missing = object
             missing.removeValue(forKey: key)
             XCTAssertThrowsError(try JSONDecoder().decode(MatchSnapshot.self, from: JSONSerialization.data(withJSONObject: missing)), key)

@@ -12,39 +12,144 @@ const input = {
     away: { name: 'Away', shortName: 'A', color: '#445566' },
   },
   rules: { bestOf: 3, pointsToWin: 25, decidingPointsToWin: 15, winBy: 2, pointCap: null },
+  start: true,
 };
 function setup() {
   const value = createTestApp();
   apps.push(value);
   return { ...value, token: MEMBER_TOKEN };
 }
-async function post(
+async function send(
   app: ReturnType<typeof createTestApp>['app'],
+  method: string,
   path: string,
   body: unknown,
   token: string,
 ) {
   return app.request(path, {
-    method: 'POST',
+    method,
     headers: { ...phoneAuth(token), 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
-it('creates a camera-free match and discovers it without returning stream secrets', async () => {
+const post = (
+  app: ReturnType<typeof createTestApp>['app'],
+  path: string,
+  body: unknown,
+  token: string,
+) => send(app, 'POST', path, body, token);
+it('creates a match and lists it on the schedule without returning secrets', async () => {
   const { app, token } = setup();
   const response = await post(app, '/v1/matches', input, token);
   expect(response.status).toBe(201);
   const body = await response.json();
   expect(body.snapshot.score.home).toBe(0);
+  expect(body.snapshot.status).toBe('active');
   expect(body.credential.role).toBe('score');
   expect(body.credential.token).toHaveLength(43);
-  const active = await app.request('/v1/matches/active', { headers: phoneAuth(token) });
-  expect(active.status).toBe(200);
-  const text = await active.text();
-  expect(text).toContain('native-game');
+  const schedule = await app.request('/v1/matches/schedule', { headers: phoneAuth(token) });
+  expect(schedule.status).toBe(200);
+  const text = await schedule.text();
+  expect(JSON.parse(text)).toMatchObject({
+    matches: [{ id: 'native-game', status: 'active' }],
+    stream: { state: 'off' },
+    defaultRules: input.rules,
+  });
   expect(text).not.toMatch(/passphrase|youtubeStreamKey|token/);
+  expect(
+    (await app.request('/v1/matches/schedule', { headers: phoneAuth(body.credential.token) }))
+      .status,
+  ).toBe(401);
 });
-it('binds commands to scoped device credentials and rejects capture-only scoring', async () => {
+it('creates upcoming matches with schedule details', async () => {
+  const { app, token } = setup();
+  const response = await post(
+    app,
+    '/v1/matches',
+    {
+      ...input,
+      start: false,
+      scheduledAt: '2026-12-07T09:00:00-08:00',
+      tournament: '  Winter Classic ',
+      court: 'Court 3',
+    },
+    token,
+  );
+  expect(response.status).toBe(201);
+  expect((await response.json()).snapshot).toMatchObject({
+    status: 'upcoming',
+    startedAt: null,
+    scheduledAt: '2026-12-07T17:00:00.000Z',
+    tournament: 'Winter Classic',
+    court: 'Court 3',
+    order: 1,
+  });
+  for (const bad of [
+    { court: '   ' },
+    { tournament: 'x'.repeat(81) },
+    { scheduledAt: '2026-12-07 09:00' },
+    { start: undefined },
+  ])
+    expect((await post(app, '/v1/matches', { ...input, id: 'other', ...bad }, token)).status).toBe(
+      400,
+    );
+});
+it('edits, deletes and reorders upcoming matches only', async () => {
+  const { app, token } = setup();
+  const active = (await (await post(app, '/v1/matches', input, token)).json()).credential;
+  const upcoming = { ...input, start: false };
+  const first = (await (await post(app, '/v1/matches', { ...upcoming, id: 'up-1' }, token)).json())
+    .credential;
+  await post(app, '/v1/matches', { ...upcoming, id: 'up-2' }, token);
+
+  const edited = await send(app, 'PATCH', '/v1/matches/up-1', { court: 'Court 1' }, token);
+  expect(edited.status).toBe(200);
+  expect((await edited.json()).snapshot).toMatchObject({ court: 'Court 1', revision: 1 });
+  expect(
+    (await send(app, 'PATCH', '/v1/matches/up-1', { court: 'Court 1' }, active.token)).status,
+  ).toBe(401);
+  expect((await send(app, 'PATCH', '/v1/matches/up-1', { status: 'ended' }, token)).status).toBe(
+    400,
+  );
+  const started = await send(app, 'PATCH', '/v1/matches/native-game', { court: '1' }, token);
+  expect(started.status).toBe(409);
+  expect(await started.json()).toEqual({ error: 'match_started' });
+  expect((await send(app, 'DELETE', '/v1/matches/native-game', undefined, token)).status).toBe(409);
+
+  const reordered = await post(app, '/v1/matches/order', { ids: ['up-2', 'up-1'] }, token);
+  expect(reordered.status).toBe(200);
+  expect((await reordered.json()).matches.map((m: { id: string }) => m.id)).toEqual([
+    'native-game',
+    'up-2',
+    'up-1',
+  ]);
+  const refused = await post(app, '/v1/matches/order', { ids: ['native-game'] }, token);
+  expect(refused.status).toBe(409);
+  expect((await refused.json()).error).toBe('invalid_order');
+
+  expect((await send(app, 'DELETE', '/v1/matches/up-1', undefined, token)).status).toBe(204);
+  const gone = await app.request('/v1/matches/up-1', { headers: phoneAuth(first.token) });
+  expect(gone.status).toBe(404);
+  expect((await send(app, 'DELETE', '/v1/matches/up-1', undefined, token)).status).toBe(404);
+});
+it('joins as a scorer only', async () => {
+  const { app, token } = setup();
+  await post(app, '/v1/matches', input, token);
+  expect(
+    (
+      await post(
+        app,
+        '/v1/matches/native-game/join',
+        { deviceId: 'camera', role: 'capture' },
+        token,
+      )
+    ).status,
+  ).toBe(400);
+  const joined = await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b' }, token);
+  expect(joined.status).toBe(200);
+  expect((await joined.json()).credential).toMatchObject({ deviceId: 'watch-b' });
+});
+it('binds commands to scoped device credentials', async () => {
   const { app, token } = setup();
   const result = await (await post(app, '/v1/matches', input, token)).json();
   const cmd = {
@@ -73,25 +178,12 @@ it('binds commands to scoped device credentials and rejects capture-only scoring
     result.credential.token,
   );
   expect((await duplicate.json()).snapshot.score.home).toBe(1);
-  const capture = await (
-    await post(app, '/v1/matches/native-game/join', { deviceId: 'camera', role: 'capture' }, token)
-  ).json();
-  expect(
-    (
-      await post(
-        app,
-        '/v1/matches/native-game/commands',
-        { ...cmd, deviceId: 'camera' },
-        capture.credential.token,
-      )
-    ).status,
-  ).toBe(403);
 });
 it('supports a second native scorer joining, taking over and querying its uncertain command', async () => {
   const { app, token } = setup();
   await post(app, '/v1/matches', input, token);
   const joined = await (
-    await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b', role: 'score' }, token)
+    await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b' }, token)
   ).json();
   const cmd = {
     commandId: 'takeover-1',
@@ -128,16 +220,17 @@ it('keeps creation and join credentials stable when a response is lost and retri
       .status,
   ).toBe(200);
   const joined = await (
-    await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b', role: 'score' }, token)
+    await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b' }, token)
   ).json();
   const joinRetry = await (
-    await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b', role: 'score' }, token)
+    await post(app, '/v1/matches/native-game/join', { deviceId: 'watch-b' }, token)
   ).json();
   expect(joinRetry.credential).toEqual(joined.credential);
 });
-it('rejects a match ID reserved for active-match discovery', async () => {
+it('rejects match IDs reserved for schedule routes', async () => {
   const { app, token } = setup();
-  expect((await post(app, '/v1/matches', { ...input, id: 'active' }, token)).status).toBe(400);
+  for (const id of ['schedule', 'order'])
+    expect((await post(app, '/v1/matches', { ...input, id }, token)).status).toBe(400);
 });
 it('sets the scorebug style on create and changes it with a scorer command', async () => {
   const { app, token } = setup();
@@ -181,18 +274,8 @@ it('accepts an explicit scorebug style on create and rejects unknown styles', as
   ).json();
   expect(created.snapshot.scorebugStyle).toBe('lowerThird');
 });
-it('streams by default and refuses unknown create fields', async () => {
+it('refuses unknown create fields', async () => {
   const { app, token } = setup();
-  const unknown = await post(app, '/v1/matches', { ...input, destinationId: null }, token);
-  expect(unknown.status).toBe(400);
-  const created = await post(app, '/v1/matches', input, token);
-  expect(created.status).toBe(201);
-  expect((await created.json()).snapshot.output).toEqual({ recordOnly: false });
-});
-it('marks a record-only match in its output', async () => {
-  const { app, token } = setup();
-  const created = await (
-    await post(app, '/v1/matches', { ...input, recordOnly: true }, token)
-  ).json();
-  expect(created.snapshot.output).toEqual({ recordOnly: true });
+  for (const extra of [{ destinationId: null }, { recordOnly: true }])
+    expect((await post(app, '/v1/matches', { ...input, ...extra }, token)).status).toBe(400);
 });

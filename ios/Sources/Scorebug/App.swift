@@ -1,6 +1,5 @@
 import ScorebugCore
 import ScorebugMedia
-import Security
 import SwiftUI
 import UIKit
 
@@ -19,7 +18,7 @@ struct ScorebugApp: App {
     @StateObject private var app: AppModel
     @StateObject private var film: FilmModel
     @StateObject private var camera: CameraModel
-    @StateObject private var streaming: CaptureStreamingModel
+    @StateObject private var streaming: CameraStreamModel
     @StateObject private var watch = PhoneWatchLink()
     #if DEBUG
     private let recoveryLoopbackBridge: RecoveryLoopbackBridge?
@@ -30,19 +29,14 @@ struct ScorebugApp: App {
         // Simulator QA only: start from a fresh install state.
         if ProcessInfo.processInfo.environment["SCOREBUG_TEST_RESET"] == "1" {
             let keychain = KeychainStore()
-            for key in [StoreKey.account, StoreKey.session] { try? keychain.set(nil, for: key) }
-            // The streaming setup too, so a fresh local server starts with no leftover reports.
-            SecItemDelete([kSecClass as String: kSecClassGenericPassword,
-                           kSecAttrService as String: "live.scorebug.capture.setup"] as CFDictionary)
-            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Scorebug", isDirectory: true)
-            for file in ["pending-broadcast.json", "pending-command.json"] {
-                try? FileManager.default.removeItem(at: support.appendingPathComponent(file))
-            }
+            for key in [StoreKey.account, StoreKey.route] { try? keychain.set(nil, for: key) }
+            // The camera claim too, so a fresh local server isn't heartbeated with an old one.
+            try? CameraClaimKeychain().save(nil)
+            MatchOutbox.standard.removeAll()
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
         }
         #endif
-        let streaming = CaptureStreamingModel()
+        let streaming = CameraStreamModel()
         #if DEBUG && targetEnvironment(simulator)
         let backend = SimulatedCamera { profile in
             try SimulatorCaptureSource.make(environment: ProcessInfo.processInfo.environment,
@@ -56,13 +50,13 @@ struct ScorebugApp: App {
         let backend = DeviceCamera()
         let film = FilmModel(configuredSourceFactory: { try backend.recordingSource(profile: $0) })
         #endif
-        film.onCaptureChanged = { [weak streaming] context in streaming?.captureChanged(context, terminalStatus: nil) }
-        film.onCaptureFinished = { [weak streaming] context, interrupted in streaming?.captureFinished(context, interrupted: interrupted) }
+        film.onCaptureChanged = { [weak streaming] context in streaming?.captureChanged(context) }
         _film = StateObject(wrappedValue: film)
         _streaming = StateObject(wrappedValue: streaming)
         let preferences = AppPreferences()
-        // Each video goes to Photos named for the match it filmed.
-        film.recordingTitle = { [preferences] in preferences.recordingMatches[$0]?.recordingTitle }
+        // Each video goes to Photos named for the match it filmed (or "<Team> warmup").
+        film.recordingTitle = { [preferences] in preferences.recordingTitles[$0] }
+        film.onRecordingTitled = { [preferences] id, title in preferences.recordingTitles[id] = title }
         _camera = StateObject(wrappedValue: CameraModel(backend: backend, preferences: preferences))
         var server = try! ScoringEndpoint(ScorebugService.url.absoluteString)
         #if DEBUG
@@ -70,10 +64,9 @@ struct ScorebugApp: App {
         let environment = ProcessInfo.processInfo.environment["SCOREBUG_TEST_API_URL"].flatMap { $0.isEmpty ? nil : $0 }
         if let address = environment ?? preferences.serverOverride, let custom = try? ScoringEndpoint(address) { server = custom }
         #endif
-        streaming.server = server.url.absoluteString
         _app = StateObject(wrappedValue: AppModel(store: KeychainStore(), preferences: preferences, server: server,
                                                   browser: WebAuthenticationBrowser(), attester: AppAttester(),
-                                                  apple: AppleSignInController(), deviceName: { UIDevice.current.name }))
+                                                  apple: AppleSignInController(), deviceModel: { UIDevice.current.model }))
         #if DEBUG
         if let configuration = try? RecoveryLoopbackConfiguration(environment: ProcessInfo.processInfo.environment),
            let bridge = try? RecoveryLoopbackBridge(configuration: configuration) {

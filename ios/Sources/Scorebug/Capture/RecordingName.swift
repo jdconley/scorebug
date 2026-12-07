@@ -29,7 +29,12 @@ enum RecordingName {
     }
 }
 
-extension MatchRecap {
-    /// "Eagles vs Hawks": the full team names, for the recording's file name.
-    var recordingTitle: String { "\(team1.name) vs \(team2.name)" }
+/// What a closed recording is called: the last match that was on air while it recorded,
+/// else "<Team> warmup".
+enum RecordingTitle {
+    static func closing(lastOnAirTitle: String?, teamName: String) -> String {
+        if let lastOnAirTitle { return lastOnAirTitle }
+        let team = teamName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return team.isEmpty ? "Warmup" : "\(team) warmup"
+    }
 }

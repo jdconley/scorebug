@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import type { MatchCommand } from '@scorebug/protocol';
-import { MatchStore } from '../src/matches-store.js';
+import type { MatchCommand, MatchOperation } from '@scorebug/protocol';
+import { MatchStore, type MatchStoreOptions } from '../src/matches-store.js';
 import { openNodeSqlite } from './sqlite.js';
 
 const teams = {
@@ -31,8 +31,8 @@ function store(path = ':memory:') {
   return value;
 }
 function created(db: MatchStore) {
-  db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules });
-  return db.issueCredential('game-1', 'phone-a', 'score');
+  db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules, start: true });
+  return db.issueCredential('game-1', 'phone-a');
 }
 function command(overrides: Partial<MatchCommand> = {}): MatchCommand {
   return {
@@ -57,7 +57,7 @@ it('persists match, scorer, credential and applied command across a database reo
   expect(result.accepted).toBe(true);
   first.close();
   const second = store(path);
-  expect(second.active()?.score.home).toBe(1);
+  expect(second.get('game-1')?.score.home).toBe(1);
   expect(second.authenticate('game-1', credential.token)?.deviceId).toBe('phone-a');
   expect(second.execute(command())).toEqual(result);
   expect(second.get('game-1')?.revision).toBe(1);
@@ -83,8 +83,8 @@ it('rejects reuse of a command ID with changed content without overwriting its r
 it('serializes takeover against revision and rejects delayed commands from the old scorer', () => {
   const db = store();
   created(db);
-  db.issueCredential('game-1', 'phone-b', 'score');
-  db.issueCredential('game-1', 'watch-c', 'score');
+  db.issueCredential('game-1', 'phone-b');
+  db.issueCredential('game-1', 'watch-c');
   const takeover = db.execute(command({ deviceId: 'phone-b', operation: { type: 'take_over' } }));
   expect(takeover.accepted).toBe(true);
   expect(takeover.snapshot.scorer).toEqual({ deviceId: 'phone-b', epoch: 2 });
@@ -113,22 +113,16 @@ it('rejects stale new points but permits querying an uncertain applied command',
   );
   expect(db.get('game-1')?.revision).toBe(0);
 });
-it('does not let a capture-only credential acquire scoring authority', () => {
-  const db = store();
-  created(db);
-  db.issueCredential('game-1', 'camera', 'capture');
-  expect(db.execute(command({ deviceId: 'camera', operation: { type: 'take_over' } })).error).toBe(
-    'scoring_access_required',
-  );
-});
-it('enforces one active match and makes retried creation idempotent', () => {
+it('makes retried creation idempotent and refuses a reused ID with other content', () => {
   const db = store();
   created(db);
   db.execute(command());
-  expect(db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules }).revision).toBe(1);
-  expect(() => db.create({ id: 'game-2', deviceId: 'phone-a', teams, rules })).toThrow(
-    'match_in_flight',
+  expect(db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules, start: true }).revision).toBe(
+    1,
   );
+  expect(() =>
+    db.create({ id: 'game-1', deviceId: 'phone-a', teams, rules, start: false }),
+  ).toThrow('match_id_reused');
 });
 it('rolls back score and receipt together if the transaction cannot persist the outcome', () => {
   const dir = mkdtempSync(join(tmpdir(), 'scorebug-rollback-'));
@@ -157,7 +151,7 @@ it('preserves a receipt after expiry and a later scorer takeover', () => {
   stores.push(db);
   created(db);
   const first = db.execute(command());
-  db.issueCredential('game-1', 'phone-b', 'score');
+  db.issueCredential('game-1', 'phone-b');
   db.execute(
     command({
       commandId: 'takeover',
@@ -177,7 +171,7 @@ it('uses the same scoped credential after reopening with the server key', () => 
   const first = store(path);
   const credential = created(first);
   first.close();
-  expect(store(path).issueCredential('game-1', 'phone-a', 'score')).toEqual(credential);
+  expect(store(path).issueCredential('game-1', 'phone-a')).toEqual(credential);
 });
 it('serializes conflicting takeovers through separate SQLite connections', () => {
   const dir = mkdtempSync(join(tmpdir(), 'scorebug-takeover-'));
@@ -185,8 +179,8 @@ it('serializes conflicting takeovers through separate SQLite connections', () =>
   const path = join(dir, 'match.sqlite');
   const first = store(path);
   created(first);
-  first.issueCredential('game-1', 'phone-b', 'score');
-  first.issueCredential('game-1', 'watch-c', 'score');
+  first.issueCredential('game-1', 'phone-b');
+  first.issueCredential('game-1', 'watch-c');
   const second = store(path);
   expect(
     first.execute(command({ deviceId: 'phone-b', operation: { type: 'take_over' } })).accepted,
@@ -204,10 +198,10 @@ it('matches the shared native/TypeScript JSON contract fixture', () => {
     ),
   );
   // The shared v1 fixture is mirrored byte-for-byte in the Swift test bundle and
-  // carries scorebugStyle, pendingSetEnd and output, which the Swift app decodes.
+  // carries the schedule fields, scorebugStyle and pendingSetEnd, which the Swift app decodes.
   const db = store();
   expect(db.create(fixture.creation)).toEqual(fixture.snapshot);
-  db.issueCredential(fixture.creation.id, fixture.creation.deviceId, 'score');
+  db.issueCredential(fixture.creation.id, fixture.creation.deviceId);
   expect(db.execute(fixture.command)).toEqual(fixture.outcome);
 });
 it('keeps the scorebug style outside scoring history and requires the current scorer', () => {
@@ -215,7 +209,7 @@ it('keeps the scorebug style outside scoring history and requires the current sc
   created(db);
   expect(db.get('game-1')?.scorebugStyle).toBe('bar');
   db.execute(command());
-  db.issueCredential('game-1', 'watch-b', 'score');
+  db.issueCredential('game-1', 'watch-b');
   expect(
     db.execute(
       command({
@@ -247,7 +241,7 @@ it('keeps the scorebug style outside scoring history and requires the current sc
 it('refuses a newer schema', () => {
   const db = openNodeSqlite(':memory:');
   db.exec('CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT)');
-  db.run("INSERT INTO schema_meta(key,value) VALUES('version','6')");
+  db.run("INSERT INTO schema_meta(key,value) VALUES('version','7')");
   expect(() => new MatchStore(db, 'qa-credential-key-not-production')).toThrow(
     'unsupported_database_version',
   );
@@ -256,6 +250,337 @@ it('refuses a newer schema', () => {
 it('records the schema version in schema_meta', () => {
   const db = openNodeSqlite(':memory:');
   const store = new MatchStore(db, 'qa-credential-key-not-production');
-  expect(db.get('SELECT value FROM schema_meta WHERE key=?', 'version')).toEqual({ value: '5' });
+  expect(db.get('SELECT value FROM schema_meta WHERE key=?', 'version')).toEqual({ value: '6' });
   store.close();
+});
+
+// ---------------------------------------------------------------- schedule
+
+type Applied = Parameters<NonNullable<MatchStoreOptions['onApplied']>>[0];
+const HOUR = 60 * 60 * 1000;
+const otherRules = {
+  bestOf: 5 as const,
+  pointsToWin: 21,
+  decidingPointsToWin: 15,
+  winBy: 2,
+  pointCap: 30,
+};
+const creation = (id: string) => ({ id, deviceId: 'phone-a', teams, rules });
+function scheduleStore() {
+  const clock = { now };
+  const applied: Applied[] = [];
+  const db = new MatchStore(
+    openNodeSqlite(':memory:'),
+    'qa-credential-key-not-production',
+    () => clock.now,
+    { onApplied: (change) => applied.push(change) },
+  );
+  stores.push(db);
+  let sequence = 0;
+  const run = (gameId: string, operation: MatchOperation, deviceId = 'phone-a') => {
+    const match = db.get(gameId)!;
+    return db.execute({
+      commandId: `c${++sequence}`,
+      gameId,
+      deviceId,
+      expectedRevision: match.revision,
+      scorerEpoch: match.scorer.epoch,
+      issuedAt: new Date(clock.now).toISOString(),
+      operation,
+    });
+  };
+  return { db, clock, applied, run };
+}
+
+it('creates upcoming matches in order and starts one now', () => {
+  const { db, applied } = scheduleStore();
+  const a = db.create({
+    ...creation('a'),
+    start: false,
+    scheduledAt: '2026-12-07T17:00:00.000Z',
+    court: 'Court 3',
+  });
+  const b = db.create({ ...creation('b'), start: false });
+  const c = db.create({ ...creation('c'), start: true });
+  expect([a.status, b.status, c.status]).toEqual(['upcoming', 'upcoming', 'active']);
+  expect([a.order, b.order, c.order]).toEqual([1, 2, 3]);
+  expect(a).toMatchObject({
+    scheduledAt: '2026-12-07T17:00:00.000Z',
+    court: 'Court 3',
+    tournament: null,
+    startedAt: null,
+    endedAt: null,
+  });
+  expect(c.startedAt).toBe(new Date(now).toISOString());
+  expect(applied).toEqual([
+    { match: c, operation: { type: 'start_match' }, started: true, ended: false },
+  ]);
+  expect(db.nextMatch(null)?.id).toBe('a'); // timed first
+  expect(db.nextMatch('a')?.id).toBe('b');
+});
+
+it('several matches may be active at once', () => {
+  const { db } = scheduleStore();
+  db.create({ ...creation('a'), start: true });
+  expect(() => db.create({ ...creation('c'), start: true })).not.toThrow();
+  expect([db.get('a')?.status, db.get('c')?.status]).toEqual(['active', 'active']);
+});
+
+it('the first point starts an upcoming match', () => {
+  const { db, applied, run } = scheduleStore();
+  db.create({ ...creation('b'), start: false });
+  db.issueCredential('b', 'phone-a');
+  const outcome = run('b', { type: 'award_point', side: 'home' });
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot).toMatchObject({
+    status: 'active',
+    startedAt: new Date(now).toISOString(),
+    score: { home: 1 },
+  });
+  expect(applied.at(-1)).toEqual({
+    match: outcome.snapshot,
+    operation: { type: 'award_point', side: 'home' },
+    started: true,
+    ended: false,
+  });
+});
+
+it('start_match from another device takes the scorer seat of an upcoming match', () => {
+  const { db, applied, run } = scheduleStore();
+  db.create({ ...creation('b'), start: false });
+  db.issueCredential('b', 'phone-2');
+  const outcome = run('b', { type: 'start_match' }, 'phone-2');
+  expect(outcome.accepted).toBe(true);
+  expect(outcome.snapshot).toMatchObject({
+    status: 'active',
+    scorer: { deviceId: 'phone-2', epoch: 2 },
+  });
+  expect(applied.at(-1)).toMatchObject({ operation: { type: 'start_match' }, started: true });
+});
+
+it('start_match on an active match needs the scorer', () => {
+  const { db, applied, run } = scheduleStore();
+  db.create({ ...creation('c'), start: true });
+  db.issueCredential('c', 'phone-a');
+  db.issueCredential('c', 'phone-2');
+  expect(run('c', { type: 'start_match' }, 'phone-2').error).toBe('scorer_changed');
+  const own = run('c', { type: 'start_match' });
+  expect(own.accepted).toBe(true);
+  expect(own.snapshot.scorer).toEqual({ deviceId: 'phone-a', epoch: 1 });
+  expect(applied.at(-1)).toMatchObject({ operation: { type: 'start_match' }, started: false });
+});
+
+it('starting a second match takes the air', () => {
+  const { db, applied, run } = scheduleStore();
+  db.create({ ...creation('a'), start: true });
+  db.create({ ...creation('b'), start: false });
+  db.issueCredential('b', 'phone-a');
+  const outcome = run('b', { type: 'start_match' });
+  expect(outcome.accepted).toBe(true);
+  expect(applied.at(-1)).toEqual({
+    match: outcome.snapshot,
+    operation: { type: 'start_match' },
+    started: true,
+    ended: false,
+  });
+  expect(db.get('a')?.status).toBe('active');
+  expect(db.nextMatch('b')?.id).toBe('a');
+});
+
+it('ending a match reports it and stamps endedAt', () => {
+  const { db, clock, applied, run } = scheduleStore();
+  db.create({ ...creation('a'), start: true });
+  db.issueCredential('a', 'phone-a');
+  clock.now += HOUR;
+  const outcome = run('a', { type: 'end_match', reason: 'forfeit' });
+  expect(outcome.snapshot).toMatchObject({
+    status: 'ended',
+    endedAt: new Date(clock.now).toISOString(),
+  });
+  expect(applied.at(-1)).toMatchObject({ started: false, ended: true });
+  expect(db.nextMatch(null)).toBeUndefined();
+});
+
+it('edits, reorders and deletes only upcoming matches', () => {
+  const { db, run } = scheduleStore();
+  db.create({ ...creation('a'), start: false, scheduledAt: '2026-12-07T17:00:00.000Z' });
+  db.create({ ...creation('b'), start: false });
+  db.create({ ...creation('c'), start: true });
+  const edited = db.update('b', {
+    court: '2',
+    tournament: 'Winter Classic',
+    rules: otherRules,
+    teams: { home: teams.away, away: teams.home },
+  });
+  expect(edited).toMatchObject({
+    court: '2',
+    tournament: 'Winter Classic',
+    rules: otherRules,
+    teams: { home: { name: 'Away' } },
+    revision: 1,
+  });
+  expect(db.update('b', { scheduledAt: '2026-12-07T19:00:00.000Z' })).toMatchObject({
+    court: '2',
+    scheduledAt: '2026-12-07T19:00:00.000Z',
+  });
+  db.update('b', { scheduledAt: null });
+  expect(() => db.update('c', { court: '1' })).toThrow('match_started');
+  expect(() => db.remove('c')).toThrow('match_started');
+  expect(() => db.update('missing', { court: '1' })).toThrow('match_not_found');
+
+  db.reorder(['b', 'a']);
+  const [a, b, c] = ['a', 'b', 'c'].map((id) => db.get(id)!);
+  expect(b!.order).toBeGreaterThan(c!.order);
+  expect(a!.order).toBeGreaterThan(b!.order);
+  expect(db.nextMatch(null)?.id).toBe('a'); // still first: timed matches sort by time
+  expect(db.nextMatch('a')?.id).toBe('c');
+  for (const ids of [['c'], ['b', 'b'], ['missing']])
+    expect(() => db.reorder(ids)).toThrow('invalid_order');
+
+  // Deleting drops the match with its credentials, invites and command receipts.
+  db.issueCredential('b', 'phone-a');
+  const credential = db.issueCredential('b', 'phone-2');
+  db.issueInvite('b', 'member:test');
+  expect(run('b', { type: 'set_scorebug_style', style: 'setCard' }).accepted).toBe(true);
+  db.remove('b');
+  expect(db.get('b')).toBeUndefined();
+  expect(db.authenticate('b', credential.token)).toBeUndefined();
+  expect(db.receipt('b', 'phone-a', 'c1')).toBeUndefined();
+  expect(() => db.listInvites('b')).toThrow('match_not_found');
+  expect(db.create({ ...creation('b'), start: false }).revision).toBe(0);
+});
+
+it('schedule keeps today: non-ended plus ended in the last 24 h', () => {
+  const { db, clock, run } = scheduleStore();
+  db.create({ ...creation('a'), start: false });
+  db.create({ ...creation('b'), start: false, scheduledAt: '2026-09-14T03:00:00.000Z' });
+  db.create({ ...creation('c'), start: true });
+  db.create({ ...creation('d'), start: true });
+  db.issueCredential('c', 'phone-a');
+  db.issueCredential('d', 'phone-a');
+  run('c', { type: 'end_match', reason: 'done' });
+  clock.now += HOUR;
+  run('d', { type: 'end_match', reason: 'done' });
+  expect(db.schedule(clock.now).map((match) => match.id)).toEqual(['b', 'a', 'd', 'c']);
+  clock.now += 24 * HOUR - 1;
+  expect(db.schedule(clock.now).map((match) => match.id)).toEqual(['b', 'a', 'd']);
+  clock.now += 2;
+  expect(db.schedule(clock.now).map((match) => match.id)).toEqual(['b', 'a']);
+});
+
+it('the default format is the last created match’s rules', () => {
+  const { db } = scheduleStore();
+  expect(db.defaultRules()).toBeNull();
+  db.create({ ...creation('a'), start: false });
+  expect(db.defaultRules()).toEqual(rules);
+  db.create({ ...creation('b'), start: false, rules: otherRules });
+  expect(db.defaultRules()).toEqual(otherRules);
+  db.create({ ...creation('a'), start: false }); // a retry is not a new match
+  expect(db.defaultRules()).toEqual(otherRules);
+});
+
+it('migrates a version 5 database', () => {
+  const sql = openNodeSqlite(':memory:');
+  sql.exec(`
+    CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE matches(id TEXT PRIMARY KEY, status TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE UNIQUE INDEX one_active_match ON matches(status) WHERE status='active';
+    CREATE TABLE credentials(game_id TEXT NOT NULL REFERENCES matches(id), device_id TEXT NOT NULL,
+      role TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, PRIMARY KEY(game_id, device_id, role));
+    CREATE TABLE commands(game_id TEXT NOT NULL REFERENCES matches(id), device_id TEXT NOT NULL,
+      command_id TEXT NOT NULL, request TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(game_id, device_id, command_id));
+    CREATE TABLE recordings(game_id TEXT NOT NULL REFERENCES matches(id), recording_id TEXT NOT NULL,
+      device_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(game_id, recording_id));
+    CREATE TABLE media_broadcasts(game_id TEXT PRIMARY KEY REFERENCES matches(id), data TEXT NOT NULL);
+    CREATE TABLE media_commands(game_id TEXT NOT NULL REFERENCES matches(id), command_id TEXT NOT NULL,
+      request TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(game_id, command_id));
+    CREATE TABLE hosted_media(game_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+  `);
+  sql.run("INSERT INTO schema_meta(key,value) VALUES('version','5')");
+  const scoring = (status: 'active' | 'ended') => ({
+    score: { home: 0, away: 0, set: 1, homeSets: 0, awaySets: 0 },
+    completedSets: [],
+    history: [],
+    status,
+    endReason: status === 'ended' ? 'done' : null,
+  });
+  const v5 = (id: string, createdAt: string, status: 'active' | 'ended') => ({
+    id,
+    createdAt,
+    teams,
+    rules,
+    revision: status === 'ended' ? 1 : 0,
+    scoring: scoring(status),
+    scorer: { deviceId: 'phone-a', epoch: 1 },
+    broadcast: { desired: 'stopped', generation: 0 },
+    scorebugStyle: 'bar',
+    output: { recordOnly: false },
+    creationRequest: '{}',
+  });
+  sql.run(
+    'INSERT INTO matches(id,status,data) VALUES(?,?,?)',
+    'old',
+    'ended',
+    JSON.stringify(v5('old', '2026-09-13T01:00:00.000Z', 'ended')),
+  );
+  sql.run(
+    'INSERT INTO matches(id,status,data) VALUES(?,?,?)',
+    'live',
+    'active',
+    JSON.stringify(v5('live', '2026-09-14T00:30:00.000Z', 'active')),
+  );
+  const ended = (issuedAt: string, accepted: boolean) => [
+    JSON.stringify({ issuedAt }),
+    JSON.stringify({ accepted }),
+  ];
+  sql.run(
+    'INSERT INTO commands(game_id,device_id,command_id,request,outcome) VALUES(?,?,?,?,?)',
+    'old',
+    'phone-a',
+    'end',
+    ...ended('2026-09-13T02:00:00.000Z', true),
+  );
+  sql.run(
+    'INSERT INTO commands(game_id,device_id,command_id,request,outcome) VALUES(?,?,?,?,?)',
+    'old',
+    'phone-a',
+    'late',
+    ...ended('2026-09-13T02:05:00.000Z', false),
+  );
+  sql.run(
+    "INSERT INTO credentials(game_id,device_id,role,token_hash) VALUES('live','camera','capture','x')",
+  );
+  sql.run("INSERT INTO recordings VALUES('live','r1','camera','{}')");
+
+  const db = new MatchStore(sql, 'qa-credential-key-not-production', () => now);
+  stores.push(db);
+  const live = db.get('live')!;
+  expect(live).toMatchObject({
+    status: 'active',
+    startedAt: '2026-09-14T00:30:00.000Z',
+    endedAt: null,
+    order: 2,
+    scheduledAt: null,
+    tournament: null,
+    court: null,
+  });
+  expect(Object.keys(live)).not.toContain('broadcast');
+  expect(Object.keys(live)).not.toContain('output');
+  expect(db.get('old')).toMatchObject({
+    status: 'ended',
+    order: 1,
+    startedAt: '2026-09-13T01:00:00.000Z',
+    endedAt: '2026-09-13T02:00:00.000Z',
+  });
+  expect(
+    sql.get(
+      "SELECT 1 FROM sqlite_master WHERE name IN ('recordings','media_broadcasts','media_commands','hosted_media','one_active_match')",
+    ),
+  ).toBeUndefined();
+  expect(sql.get("SELECT 1 FROM credentials WHERE role='capture'")).toBeUndefined();
+  expect(sql.get('SELECT value FROM schema_meta WHERE key=?', 'version')).toEqual({ value: '6' });
+  expect(db.create({ ...creation('next'), start: true })).toMatchObject({
+    status: 'active',
+    order: 3,
+  });
 });
