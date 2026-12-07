@@ -8,6 +8,11 @@ import type { DeviceAttestation } from '../../../apps/control-plane/src/worker/a
 import type { Env } from '../../../apps/control-plane/src/worker/env.js';
 import type { GoogleOAuth } from '../../../apps/control-plane/src/worker/google.js';
 import { WORKER_TOKEN } from '../../../apps/control-plane/src/worker/team-stream.js';
+import {
+  MEMBER_HEADER,
+  ROLE_HEADER,
+  TEAM_HEADER,
+} from '../../../apps/control-plane/src/worker/team-object.js';
 export { TeamObject } from '../../../apps/control-plane/src/worker/team-object.js';
 export { WorkerApi } from '../../../apps/control-plane/src/worker/worker-api.js';
 
@@ -82,6 +87,29 @@ export default {
         await request.text(),
       );
       return new Response(result.body || null, { status: result.status });
+    }
+    // A camera frame for the scorer preview and Watch shots: POST /dev/teams/<teamId>/frame with a
+    // JPEG body. A stand-in phone claims the camera and uploads it (frames go stale after 10 s).
+    const frame = url.pathname.match(/^\/dev\/teams\/([^/]+)\/frame$/);
+    if (frame && request.method === 'POST') {
+      const team = env.TEAM.getByName(frame[1]);
+      const headers = {
+        [MEMBER_HEADER]: 'dev-camera',
+        [ROLE_HEADER]: 'owner',
+        [TEAM_HEADER]: frame[1],
+        'content-type': 'application/json',
+      };
+      const claimed = await team.fetch('http://team/v1/camera', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ deviceId: 'dev-camera', deviceName: 'Test camera' }),
+      });
+      const { epoch } = (await claimed.json()) as { epoch: number };
+      return team.fetch(`http://team/v1/camera/frame?deviceId=dev-camera&epoch=${epoch}`, {
+        method: 'PUT',
+        headers: { ...headers, 'content-type': 'image/jpeg' },
+        body: await request.arrayBuffer(),
+      });
     }
     return createWorkerApp({ env, google, attestation }).fetch(request, env, ctx);
   },
