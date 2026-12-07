@@ -22,8 +22,6 @@ struct CurrentCapture: Sendable {
     @Published private(set) var state: State = .idle
     @Published private(set) var message: String?
     @Published private(set) var recordings: [RecordingEntry] = []
-    @Published var selectedExport: URL?
-    @Published private(set) var exportingID: String?
     @Published private(set) var elapsedSeconds: Double = 0
     @Published private(set) var freeBytes: Int64?
     @Published private(set) var queueItems = 0
@@ -105,7 +103,6 @@ struct CurrentCapture: Sendable {
         guard canStart else { return }
         state = .starting
         message = nil
-        selectedExport = nil
         elapsedSeconds = 0
         queueItems = 0
         queueBytes = 0
@@ -237,18 +234,6 @@ struct CurrentCapture: Sendable {
     private func readFreeSpace() async {
         let bytes = await library.availableBytes()
         if bytes.map({ $0 / 50_000_000 }) != freeBytes.map({ $0 / 50_000_000 }) { freeBytes = bytes }
-    }
-
-    func export(id: String) async {
-        guard canStart, exportingID == nil else { return }
-        exportingID = id
-        selectedExport = nil
-        defer { exportingID = nil }
-        do {
-            selectedExport = try await library.export(id: id)
-            message = "MP4 exported. The original recording is still on this device."
-        } catch { message = "Export failed: \(error.localizedDescription). The original recording was kept." }
-        await readFreeSpace()
     }
 
     /// Ready to play at once; nil (with a message) when the recording can't be read.
