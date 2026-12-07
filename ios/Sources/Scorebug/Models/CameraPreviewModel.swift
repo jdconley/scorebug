@@ -46,26 +46,42 @@ typealias PreviewImage = NSImage
         self.sleep = sleep
     }
 
-    /// Polls every `1/fps` seconds until cancelled.
+    /// Polls every `1/fps` seconds until cancelled. Errors back off (doubling, up to 8 s) until an
+    /// answer comes; while the camera is gone and still sending nothing, it polls every 2 s.
     func run() async {
         let interval = Duration.seconds(1) / fps
+        let team = client(access)
+        var failures = 0
         while !Task.isCancelled {
-            await poll()
+            let answer = await poll(team)
             guard !Task.isCancelled else { return }
-            do { try await sleep(interval) } catch { return }
+            failures = answer == nil ? failures + 1 : 0
+            let wait: Duration
+            if failures > 0 {
+                wait = min(interval * Int(pow(2, Double(min(failures, 6)))), Self.longestBackoff)
+            } else if answer == .some(.none), state == .noCamera {
+                wait = max(interval, Self.idleInterval)
+            } else {
+                wait = interval
+            }
+            do { try await sleep(wait) } catch { return }
         }
     }
 
-    private func poll() async {
+    private static let longestBackoff = Duration.seconds(8)
+    private static let idleInterval = Duration.seconds(2)
+
+    /// What the server answered, or nil when the request failed.
+    private func poll(_ team: MatchHTTPClient.TeamClient) async -> FrameFetch? {
         let result: FrameFetch
         do {
-            result = try await client(access).frame(fps: fps, ifNoneMatch: tag, token: access.token)
+            result = try await team.frame(fps: fps, ifNoneMatch: tag, token: access.token)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
             let since = failingSince ?? now()
             failingSince = since
             if now().timeIntervalSince(since) >= Self.unreachable { gone() }
-            return
+            return nil
         }
         failingSince = nil
         switch result {
@@ -74,27 +90,30 @@ typealias PreviewImage = NSImage
             let captured = now().addingTimeInterval(-frame.age.seconds)
             tag = frame.tag
             capturedAt = captured
-            if frame.age.seconds > Self.stale { return gone() }
-            guard let decoded = PreviewImage(data: frame.jpeg) else { return }
+            if frame.age.seconds > Self.stale { gone(keepingTag: true); return result }
+            // A JPEG that will not decode is dropped: the next frame replaces it.
+            guard let decoded = PreviewImage(data: frame.jpeg) else { return result }
             image = decoded
             jpeg = frame.jpeg
             state = .showing
             onFrame?(frame.jpeg, captured)
         case .unchanged:
             noFrameSince = nil
-            if let capturedAt, now().timeIntervalSince(capturedAt) > Self.stale { gone() }
+            if let capturedAt, now().timeIntervalSince(capturedAt) > Self.stale { gone(keepingTag: true) }
         case .none:
             let since = noFrameSince ?? now()
             noFrameSince = since
             if now().timeIntervalSince(since) >= Self.gone { gone() }
         }
+        return result
     }
 
-    private func gone() {
+    /// A stale frame keeps its tag, so the server can answer 304 for it.
+    private func gone(keepingTag: Bool = false) {
         image = nil
         jpeg = nil
         capturedAt = nil
-        tag = nil
+        if !keepingTag { tag = nil }
         state = .noCamera
     }
 }

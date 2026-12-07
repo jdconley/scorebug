@@ -13,6 +13,7 @@ import XCTest
     private final class Clock: @unchecked Sendable {
         var date = Date(timeIntervalSince1970: 1_000_000)
         var sleeps = 0
+        var slept: [Duration] = []
         let limit: Int
         init(limit: Int) { self.limit = limit }
     }
@@ -39,15 +40,16 @@ import XCTest
             now: { clock.date },
             sleep: { duration in
                 clock.sleeps += 1
+                clock.slept.append(duration)
                 if clock.sleeps >= clock.limit { throw CancellationError() }
                 clock.date.addTimeInterval(Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
             })
     }
 
     /// Runs one poll per reply: the fake sleep gives up after the last one.
-    private func run(_ replies: [FakeScorebugServer.FrameReply], fps: Int = 1) async -> CameraPreviewModel {
+    private func run(_ replies: [FakeScorebugServer.FrameReply], fps: Int = 1, clock: Clock? = nil) async -> CameraPreviewModel {
         await server.script(frames: replies)
-        let model = makeModel(Clock(limit: replies.count), fps: fps)
+        let model = makeModel(clock ?? Clock(limit: replies.count), fps: fps)
         await model.run()
         return model
     }
@@ -103,8 +105,8 @@ import XCTest
     }
 
     func testNetworkErrorsKeepTheImageThenGiveNoCamera() async {
-        let brief = await run([.frame(Self.jpeg(), tag: "\"a\"", ageMs: 0), .unreachable, .status(500), .unreachable])
-        XCTAssertEqual(brief.state, .showing, "three seconds of errors keep the last image")
+        let brief = await run([.frame(Self.jpeg(), tag: "\"a\"", ageMs: 0), .unreachable, .status(500)])
+        XCTAssertEqual(brief.state, .showing, "two seconds of errors keep the last image")
         XCTAssertNotNil(brief.image)
 
         let long = await run([.frame(Self.jpeg(), tag: "\"a\"", ageMs: 0)] + Array(repeating: .unreachable, count: 6))
@@ -137,5 +139,38 @@ import XCTest
         try await Task.sleep(for: .milliseconds(200))
         let later = await server.frameRequests.count
         XCTAssertEqual(later, stopped)
+    }
+
+    func testErrorsBackOffUpToEightSecondsAndAnAnswerResets() async {
+        let clock = Clock(limit: 10)
+        _ = await run(Array(repeating: .unreachable, count: 6) + [.unchanged, .unreachable, .unreachable, .unreachable], clock: clock)
+        XCTAssertEqual(clock.slept.prefix(9).map { $0 / .seconds(1) }, [2, 4, 8, 8, 8, 8, 1, 2, 4])
+        let requests = await server.frameRequests.count
+        XCTAssertEqual(requests, 10, "the requests thin out, they do not stop")
+    }
+
+    func testAGoneCameraIsPolledEveryTwoSecondsUntilAFrameArrives() async {
+        let clock = Clock(limit: 7)
+        let model = await run([.none, .none, .none, .none, .none, .none, .frame(Self.jpeg(), tag: "\"a\"", ageMs: 0)], clock: clock)
+        XCTAssertEqual(clock.slept.map { $0 / .seconds(1) }, [1, 1, 1, 2, 2, 2, 1])
+        XCTAssertEqual(model.state, .showing)
+    }
+
+    func testAStaleFrameKeepsItsTag() async {
+        _ = await run([.frame(Self.jpeg(), tag: "\"a\"", ageMs: 6000), .unchanged])
+        let requests = await server.frameRequests
+        XCTAssertEqual(requests.map(\.ifNoneMatch), [nil, "\"a\""])
+    }
+
+    func testTheClientIsBuiltOncePerRun() async {
+        let server = server!
+        var built = 0
+        let clock = Clock(limit: 4)
+        let model = CameraPreviewModel(
+            access: access, fps: 1,
+            client: { built += 1; return MatchHTTPClient(endpoint: try! ScoringEndpoint($0.endpoint), transport: { try await server.respond($0) }).team($0.teamId) },
+            now: { clock.date }, sleep: { _ in clock.sleeps += 1; if clock.sleeps >= 4 { throw CancellationError() } })
+        await model.run()
+        XCTAssertEqual(built, 1)
     }
 }
