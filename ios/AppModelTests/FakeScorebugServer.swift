@@ -522,7 +522,7 @@ actor FakeScorebugServer {
         return TeamStreamView(id: stream.state == .off ? nil : "stream-\(teamId)", state: stream.state, startedAt: stream.startedAt,
                               endsAt: stream.endsAt, endingSoon: false, onAirMatchId: stream.onAir, nextMatchId: next?.id,
                               showCameraBetweenMatches: stream.showCamera, camera: stream.camera,
-                              health: stream.state == .off ? nil : stream.health, youtube: stream.youtube)
+                              health: stream.state == .off ? nil : stream.health, youtube: stream.youtube, posterURL: nil)
     }
 
     private func schedule(_ teamId: String) -> [String: Any] {
@@ -543,7 +543,7 @@ actor FakeScorebugServer {
         return encode(CameraState(role: role, movedTo: role == .moved ? current?.deviceName : nil, epoch: current?.epoch ?? epoch,
                                   publishURL: url, onAir: onAir.map { .init(matchId: $0.id, title: $0.title) },
                                   next: next.map { .init(matchId: $0.id, title: $0.title, scheduledAt: $0.scheduledAt) },
-                                  teamName: team.name, stream: stream, serverTime: Date()))
+                                  teamName: team.name, stream: stream, preview: nil, serverTime: Date()))
     }
 
     private func invitesJSON(_ teamId: String) -> [[String: Any]] {

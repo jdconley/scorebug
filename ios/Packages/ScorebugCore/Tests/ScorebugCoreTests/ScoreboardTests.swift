@@ -141,7 +141,7 @@ final class ScoreboardTests: XCTestCase {
         let health = StreamHealth(status: .fair, rung: .p540, backlogMs: 600, updatedAt: nil)
         var stream = TeamStreamView(id: "s1", state: .live, startedAt: nil, endsAt: nil, endingSoon: false,
                                     onAirMatchId: "m1", nextMatchId: nil, showCameraBetweenMatches: false,
-                                    camera: nil, health: health, youtube: nil)
+                                    camera: nil, health: health, youtube: nil, posterURL: nil)
         let live = WatchRemote.State(snapshot: snapshot, layout: CourtLayout(), flow: SetPointFlow(), stream: stream,
                                      canScore: true, busy: false, note: nil)
         XCTAssertTrue(live.isLive)

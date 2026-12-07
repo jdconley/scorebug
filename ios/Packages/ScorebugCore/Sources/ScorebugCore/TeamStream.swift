@@ -112,7 +112,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
 
     public init(id: String?, state: StreamState, startedAt: Date?, endsAt: Date?, endingSoon: Bool,
                 onAirMatchId: String?, nextMatchId: String?, showCameraBetweenMatches: Bool,
-                camera: TeamCamera?, health: StreamHealth?, youtube: StreamYouTube?, posterURL: URL? = nil) {
+                camera: TeamCamera?, health: StreamHealth?, youtube: StreamYouTube?, posterURL: URL?) {
         self.id = id
         self.state = state
         self.startedAt = startedAt
@@ -380,7 +380,7 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
     public var serverTime: Date
 
     public init(role: Role, movedTo: String?, epoch: Int, publishURL: URL?, onAir: OnAir?, next: Next?,
-                teamName: String, stream: TeamStreamView, preview: PreviewRequest? = nil, serverTime: Date) {
+                teamName: String, stream: TeamStreamView, preview: PreviewRequest?, serverTime: Date) {
         self.role = role; self.movedTo = movedTo; self.epoch = epoch; self.publishURL = publishURL
         self.onAir = onAir; self.next = next; self.teamName = teamName; self.stream = stream
         self.preview = preview; self.serverTime = serverTime

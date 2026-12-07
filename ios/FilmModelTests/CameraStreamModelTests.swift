@@ -682,7 +682,7 @@ actor CameraTestServer {
             startedAt: nil, endsAt: nil, endingSoon: false, onAirMatchId: onAir?.matchId, nextMatchId: nil,
             showCameraBetweenMatches: false,
             camera: camera.map { TeamCamera(deviceId: $0.deviceId, deviceName: $0.deviceName, epoch: $0.epoch, lastSeenAt: nil) },
-            health: nil, youtube: nil)
+            health: nil, youtube: nil, posterURL: nil)
         let state = CameraState(role: isCamera ? .camera : .moved, movedTo: isCamera ? nil : camera?.deviceName,
             epoch: camera?.epoch ?? 0, publishURL: isCamera && streamRunning ? Self.publishURL : nil,
             onAir: onAir, next: nil, teamName: "Wildcats", stream: stream,
