@@ -16,8 +16,11 @@ export { WorkerApi } from '../../../apps/control-plane/src/worker/worker-api.js'
 // live for screenshots. Empty: the fake Stream's unreachable URL.
 let publishUrl = '';
 const createInput = FakeStream.prototype.createInput;
-FakeStream.prototype.createInput = async function (name: string) {
-  const input = await createInput.call(this, name);
+FakeStream.prototype.createInput = async function (
+  name: string,
+  options: Parameters<typeof createInput>[1],
+) {
+  const input = await createInput.call(this, name, options);
   return publishUrl ? { ...input, publishUrl } : input;
 };
 
