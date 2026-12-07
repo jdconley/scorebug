@@ -294,9 +294,21 @@ responses, and play a second device):
 
 ### Task 6: Recording rollover after an offline end
 
-- The camera phone learns of an end late; it splits the recording at the 2 s segment nearest the
-  server's `endedAt`, using part 1's per-segment archive (segments after the split move to the
-  next recording).
+- **The end time is when it happened, not when it synced.** A match ended offline reaches the
+  server at sync, possibly minutes later. The server records the match's end time from the
+  accepted `end_match` command's `issuedAt` (clamped to no later than now and no earlier than the
+  match's start), and the snapshot exposes it (`endedAt`, from part 3's model if present).
+- **Retroactive split on the camera phone.** Part 3's `RollingArchiveSink.roll(to:)` splits at the
+  next video sample (now). Add a split at a past time: segments whose start is after the end time
+  move from the closing recording to the next one (part 1's per-segment archive is kept until the
+  save, so they still exist); the closing recording's mirror file is truncated at that segment
+  boundary and the next recording's mirror is rebuilt from its init segment plus the moved
+  segments. The split point is the 2 s segment boundary nearest the end time.
+- Tests in ScorebugMedia with real writers: end time 5 s in the past → the closed file's duration
+  drops by those whole segments, the next file starts with them, both play, and the total frame
+  count is unchanged. End time older than the current recording's start → no split (the whole
+  recording belongs to the next file's name rules), never negative.
+- Refine against part 1's `SegmentedArchiveWriter` and part 3's rollover code once part 3 merges.
 
 ### Task 7: Scorer screen fresh look with offline state
 
