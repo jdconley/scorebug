@@ -56,6 +56,108 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         XCTAssertEqual(name, RecordingName.fileName(startedAt: row.createdAt, title: "Eagles vs Hawks"))
     }
 
+    /// Sends video frames until `done`: a roll switches files at the next frame and closes the old
+    /// one a second later (or at the next audio).
+    private func film(_ source: FilmTestSource, until done: @escaping () async -> Bool) async throws {
+        var frame: Int64 = 1
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await done()), ContinuousClock.now < deadline {
+            source.send(try testVideoSample(at: CMTime(value: frame, timescale: 30)))
+            frame += 10
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let finished = await done()
+        XCTAssertTrue(finished, "the roll never finished")
+    }
+
+    func testRolloverSavesTheFirstFileAndKeepsFilming() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        var titled: [String: String] = [:]
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
+                             sourceFactory: { source }, sinkFactory: testArchiveSink)
+        film.onRecordingTitled = { titled[$0] = $1 }
+        var captures: [String?] = []
+        film.onCaptureChanged = { captures.append($0?.id) }
+        await film.start()
+        let capture = try XCTUnwrap(film.currentCapture)
+        let rolled = TestFlag()
+        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks"); rolled.set() }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        XCTAssertEqual(film.state, .recording)
+        XCTAssertTrue(film.currentCapture?.tap === capture.tap, "the camera and its tap keep running")
+        XCTAssertEqual(captures.count, 1, "onCaptureChanged fires only when the camera session starts or stops")
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
+        XCTAssertEqual(Array(titled.values), ["Eagles vs Hawks"])
+        await eventually { film.savingIDs.isEmpty }
+        XCTAssertEqual(film.message, "Saved to Photos: Eagles vs Hawks")
+
+        await film.stop(title: "Eagles warmup")
+        await eventually { await importer.imports.count == 2 }
+        let names = await importer.imports.map(\.fileName)
+        XCTAssertTrue(names[1].hasSuffix(" Eagles warmup.mp4"), names[1])
+        await eventually { film.savingIDs.isEmpty }
+        XCTAssertEqual(film.recordings.map(\.status), [.inPhotos, .inPhotos])
+        XCTAssertEqual(captures.count, 2)
+    }
+
+    func testStopNamesTheLastFile() async throws {
+        let (film, importer) = savingFilm()
+        var titled: [String: String] = [:]
+        film.onRecordingTitled = { titled[$0] = $1 }
+        await film.start()
+        let id = try XCTUnwrap(film.currentCapture?.id)
+        await film.stop(title: "Eagles warmup")
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles warmup.mp4") == true, String(describing: name))
+        XCTAssertEqual(titled, [id: "Eagles warmup"])
+    }
+
+    func testWarmupNameWhenNothingWasOnAir() {
+        XCTAssertEqual(RecordingTitle.closing(lastOnAirTitle: nil, teamName: "Eagles"), "Eagles warmup")
+        XCTAssertEqual(RecordingTitle.closing(lastOnAirTitle: "Eagles vs Hawks", teamName: "Eagles"), "Eagles vs Hawks")
+        XCTAssertEqual(RecordingTitle.closing(lastOnAirTitle: nil, teamName: " "), "Warmup")
+    }
+
+    /// The next file couldn't start: recording carries on in the same file, the next file's folder
+    /// is gone, and the file keeps the match's name.
+    func testAFailedRolloverKeepsRecordingIntoTheSameFile() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        let sinks = TestFlag()
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer), sourceFactory: { source },
+                             sinkFactory: { directory, profile in
+            let first = sinks.count == 0
+            sinks.set()
+            let sink = try testArchiveSink(directory, profile)
+            return first ? sink : StartFailingSink(wrapped: sink)
+        })
+        await film.start()
+        let rolled = TestFlag()
+        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks"); rolled.set() }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        XCTAssertEqual(film.state, .recording)
+        XCTAssertEqual(sinks.count, 2)
+        let folders = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { UUID(uuidString: $0) != nil }
+        XCTAssertEqual(folders.count, 1, "the next file's folder is removed")
+        let imported = await importer.imports.count
+        XCTAssertEqual(imported, 0)
+
+        await film.stop(title: "Eagles warmup")
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
+    }
+
     func testRefusedPhotosAccessLeavesASaveButton() async throws {
         let (film, importer) = savingFilm()
         await importer.refuse()
@@ -370,6 +472,21 @@ private final class SourceFactoryCancellationCounter: @unchecked Sendable {
     private var value = 0
     var count: Int { lock.withLock { value } }
     func cancelled() { lock.withLock { value += 1 } }
+}
+/// Counts `set()` calls from any thread.
+final class TestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    var count: Int { lock.withLock { calls } }
+    var value: Bool { count > 0 }
+    func set() { lock.withLock { calls += 1 } }
+}
+private struct StartFailingSink: RecordingArchiveSink {
+    let wrapped: any RecordingArchiveSink
+    func start(at timestamp: CMTime) throws { throw CocoaError(.fileWriteOutOfSpace) }
+    func append(_ sample: CapturedMediaSample) throws -> Bool { try wrapped.append(sample) }
+    func finish() async throws -> RecoveredArchive { try await wrapped.finish() }
+    func cancel() { wrapped.cancel() }
 }
 private struct SourceFactoryTestSink: RecordingArchiveSink {
     let wrapped: any RecordingArchiveSink

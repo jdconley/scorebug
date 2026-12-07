@@ -179,9 +179,10 @@ final class AppPreferences {
         get { defaults.string(forKey: "scorebug.serverOverride") }
         set { defaults.set(newValue, forKey: "scorebug.serverOverride") }
     }
-    /// Recording ID → the match it filmed, for the Recordings list.
-    var recordingMatches: [String: MatchRecap] {
-        get { read("scorebug.recordingMatches") ?? [:] }
-        set { write(newValue, "scorebug.recordingMatches") }
+    /// Recording ID → what it's called ("Eagles vs Hawks", "Eagles warmup"), for Photos and the
+    /// Recordings list.
+    var recordingTitles: [String: String] {
+        get { read("scorebug.recordingTitles") ?? [:] }
+        set { write(newValue, "scorebug.recordingTitles") }
     }
 }

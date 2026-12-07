@@ -20,14 +20,4 @@ final class RecordingNameTests: XCTestCase {
         let long = RecordingName.fileName(startedAt: start, title: String(repeating: "x", count: 200), timeZone: la)
         XCTAssertEqual(long.count, 120 + ".mp4".count)
     }
-
-    func testRecapTitleNamesBothTeams() throws {
-        let json = #"""
-        {"team1":{"name":"Eagles","shortName":"EGL","color":"#000","sets":2,"score":2},
-         "team2":{"name":"Hawks","shortName":"HWK","color":"#fff","sets":1,"score":1},
-         "setScores":"","final":true,"date":0}
-        """#
-        let recap = try JSONDecoder().decode(MatchRecap.self, from: Data(json.utf8))
-        XCTAssertEqual(recap.recordingTitle, "Eagles vs Hawks")
-    }
 }
