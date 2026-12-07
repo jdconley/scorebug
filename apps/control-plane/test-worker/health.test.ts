@@ -13,7 +13,9 @@ it('applies the D1 schema', async () => {
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'd1_%' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   ).all<{ name: string }>();
   expect(results.map((r) => r.name)).toEqual([
+    'attest_keys',
     'auth_tickets',
+    'identities',
     'live_slots',
     'match_codes',
     'match_index',

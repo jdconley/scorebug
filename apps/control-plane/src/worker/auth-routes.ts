@@ -2,7 +2,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { deleteAccount } from './account.js';
-import type { Person } from './directory.js';
+import type { Person, VerifiedIdentity } from './directory.js';
 import type { AppEnv, Env, PersonEnv } from './env.js';
 import { GoogleOAuthError, type GoogleIdentity, type GoogleOAuth } from './google.js';
 import { bearerToken, invalid, limited, readJson, serverTime } from './http.js';
@@ -33,7 +33,8 @@ export function requirePerson(): MiddlewareHandler<PersonEnv> {
 }
 
 /** ADMIN_EMAILS, a comma-separated Worker secret, compared normalized. */
-export const isAdmin = (env: Env, email: string) =>
+export const isAdmin = (env: Env, email: string | null) =>
+  email !== null &&
   (env.ADMIN_EMAILS ?? '')
     .split(',')
     .map(normalizeEmail)
@@ -78,7 +79,17 @@ async function admit(
     code ? dir.liveInviteByHash(routeCodeHash(c.env.SERVER_SECRET, 'team-invite', code)) : null,
   ]);
   const link = linkRow && (linkRow.email === null || linkRow.email === email) ? linkRow : null;
-  const person = await dir.upsertPerson({ ...identity, email });
+  const owner = await dir.identityOwner('google', identity.sub);
+  const person = owner
+    ? (await dir.person(owner))!
+    : await dir.addIdentity((await dir.createDevicePerson()).id, {
+        provider: 'google',
+        subject: identity.sub,
+        email,
+        emailVerified: true,
+        name: identity.name,
+        picture: identity.picture,
+      });
   const teams = new Set([...emailInvites, ...(link ? [link] : [])].map((row) => row.team_id));
   for (const teamId of teams) await dir.join(teamId, person.id);
   return person;
@@ -126,6 +137,7 @@ export function authRoutes(google: GoogleOAuth, admin?: AdminCallback, youtube?:
     if (verified?.purpose === 'youtube')
       return youtube ? youtube(c, verified) : c.json({ error: 'invalid_request' }, 400);
     const state = verified;
+    let ticketIdentity: VerifiedIdentity | null = null;
     const toApp = (outcome: SignInOutcome, ticket?: string) => {
       const query = new URLSearchParams({ status: outcome.status });
       if (ticket) query.set('ticket', ticket);
@@ -133,8 +145,8 @@ export function authRoutes(google: GoogleOAuth, admin?: AdminCallback, youtube?:
     };
     const finish = async (outcome: SignInOutcome) => {
       if (state?.purpose === 'admin' && admin) return admin(c, state, outcome);
-      if (outcome.status !== 'ok' || !state) return toApp(outcome);
-      return toApp(outcome, await c.var.directory.createTicket(outcome.person.id, state.challenge));
+      if (outcome.status !== 'ok' || !state || !ticketIdentity) return toApp(outcome);
+      return toApp(outcome, await c.var.directory.createTicket(ticketIdentity, state.challenge));
     };
     const error = c.req.query('error');
     if (error) return finish({ status: error === 'access_denied' ? 'cancelled' : 'error' });
@@ -150,6 +162,14 @@ export function authRoutes(google: GoogleOAuth, admin?: AdminCallback, youtube?:
       }
       throw cause;
     }
+    ticketIdentity = {
+      provider: 'google',
+      subject: identity.sub,
+      email: identity.email,
+      emailVerified: identity.emailVerified,
+      name: identity.name,
+      picture: identity.picture,
+    };
     const person = await admit(c, identity, state.invite, state.purpose === 'admin');
     return finish(person ? { status: 'ok', person } : { status: 'error' });
   });
@@ -165,7 +185,8 @@ export function authRoutes(google: GoogleOAuth, admin?: AdminCallback, youtube?:
     const input = await readJson(c, redeem);
     if (!input) return invalid(c);
     const dir = c.var.directory;
-    const personId = await dir.redeemTicket(input.ticket, sha256Base64url(input.verifier));
+    const identity = await dir.redeemTicket(input.ticket, sha256Base64url(input.verifier));
+    const personId = identity ? await dir.identityOwner(identity.provider, identity.subject) : null;
     const person = personId ? await dir.person(personId) : null;
     if (!person) return c.json({ error: 'ticket_invalid' }, 401);
     const token = await dir.createSession(person.id, input.deviceName ?? null);

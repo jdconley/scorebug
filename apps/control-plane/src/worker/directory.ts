@@ -2,7 +2,25 @@ import { randomUUID } from 'node:crypto';
 import { normalizeEmail, randomToken, sha256Hex } from './state.js';
 
 /** D1: everything that crosses teams. Emails are stored and compared normalized. */
-export type Person = { id: string; email: string; name: string | null; picture: string | null };
+/** A person: a device account until an identity links to it. `email` is a contact email, the
+ * first verified one an identity brought. */
+export type Person = {
+  id: string;
+  email: string | null;
+  name: string | null;
+  picture: string | null;
+};
+export type Provider = 'apple' | 'google';
+/** An identity Apple or Google vouched for, before it is tied to a person. */
+export type VerifiedIdentity = {
+  provider: Provider;
+  subject: string;
+  email: string | null;
+  emailVerified: boolean;
+  name: string | null;
+  picture: string | null;
+};
+export type LinkedIdentity = { provider: Provider; email: string | null };
 export type TeamRole = 'owner' | 'member';
 export type Team = {
   id: string;
@@ -21,8 +39,7 @@ export type TeamInvite = {
 };
 type PersonRow = {
   id: string;
-  google_sub: string;
-  email: string;
+  email: string | null;
   name: string | null;
   picture: string | null;
 };
@@ -36,12 +53,6 @@ export type TeamInviteRow = {
   created_at: number;
   expires_at: number;
   revoked_at: number | null;
-};
-export type Identity = {
-  sub: string;
-  email: string;
-  name: string | null;
-  picture: string | null;
 };
 
 export const TICKET_TTL_MS = 2 * 60 * 1000;
@@ -87,26 +98,87 @@ export class Directory {
     return row ? personView(row) : null;
   }
 
-  async upsertPerson(identity: Identity): Promise<Person> {
+  /** A person with no identity yet: what a phone gets on first launch. */
+  async createDevicePerson(): Promise<Person> {
     const now = this.now();
     const row = await this.db
-      .prepare(
-        `INSERT INTO people(id,google_sub,email,name,picture,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?)
-        ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email, name=excluded.name,
-          picture=excluded.picture, last_seen_at=excluded.last_seen_at
-        RETURNING *`,
-      )
-      .bind(
-        randomUUID(),
-        identity.sub,
-        normalizeEmail(identity.email),
-        identity.name,
-        identity.picture,
-        now,
-        now,
-      )
+      .prepare('INSERT INTO people(id,created_at,last_seen_at) VALUES(?,?,?) RETURNING *')
+      .bind(randomUUID(), now, now)
       .first<PersonRow>();
     return personView(row!);
+  }
+
+  async identityOwner(provider: Provider, subject: string): Promise<string | null> {
+    const row = await this.db
+      .prepare('SELECT person_id FROM identities WHERE provider=? AND subject=?')
+      .bind(provider, subject)
+      .first<{ person_id: string }>();
+    return row?.person_id ?? null;
+  }
+
+  async identities(personId: string): Promise<LinkedIdentity[]> {
+    const { results } = await this.db
+      .prepare('SELECT provider, email FROM identities WHERE person_id=? ORDER BY provider')
+      .bind(personId)
+      .all<LinkedIdentity>();
+    return results.map(({ provider, email }) => ({ provider, email }));
+  }
+
+  /**
+   * Ties an identity to a person (throws if the person already has this provider) and fills
+   * whatever the person is missing: a verified email, the name, the picture.
+   */
+  async addIdentity(
+    personId: string,
+    identity: VerifiedIdentity,
+    refreshTokenEnc: string | null = null,
+  ): Promise<Person> {
+    const now = this.now();
+    const email = identity.email ? normalizeEmail(identity.email) : null;
+    const contact = identity.emailVerified ? email : null;
+    const [, row] = await this.db.batch<PersonRow>([
+      this.db
+        .prepare(
+          `INSERT INTO identities(provider,subject,person_id,email,refresh_token_enc,created_at)
+          VALUES(?,?,?,?,?,?)`,
+        )
+        .bind(identity.provider, identity.subject, personId, email, refreshTokenEnc, now),
+      this.db
+        .prepare(
+          `UPDATE people SET email=coalesce(email,?), name=coalesce(name,?),
+            picture=coalesce(picture,?), last_seen_at=? WHERE id=? RETURNING *`,
+        )
+        .bind(contact, identity.name, identity.picture, now, personId),
+    ]);
+    return personView(row!.results[0]!);
+  }
+
+  async renamePerson(personId: string, name: string | null): Promise<Person> {
+    const row = await this.db
+      .prepare('UPDATE people SET name=? WHERE id=? RETURNING *')
+      .bind(name, personId)
+      .first<PersonRow>();
+    return personView(row!);
+  }
+
+  /** Encrypted Apple refresh tokens, for account deletion to revoke. */
+  async appleRefreshTokens(personId: string): Promise<string[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT refresh_token_enc FROM identities WHERE person_id=? AND provider='apple' AND refresh_token_enc IS NOT NULL",
+      )
+      .bind(personId)
+      .all<{ refresh_token_enc: string }>();
+    return results.map((row) => row.refresh_token_enc);
+  }
+
+  /** False when this App Attest key already minted an account (a replayed attestation). */
+  async claimAttestKey(keyId: string): Promise<boolean> {
+    const result = await this.db
+      .prepare('INSERT INTO attest_keys(key_id,created_at) VALUES(?,?) ON CONFLICT DO NOTHING')
+      .bind(keyId, this.now())
+      .run();
+    return result.meta.changes > 0;
   }
 
   // --------------------------------------------------------------- sessions
@@ -166,33 +238,33 @@ export class Directory {
 
   // ---------------------------------------------------------------- tickets
 
-  async createTicket(personId: string, challenge: string): Promise<string> {
+  async createTicket(identity: VerifiedIdentity, challenge: string): Promise<string> {
     const ticket = randomToken();
     await this.db
       .prepare(
-        'INSERT INTO auth_tickets(ticket_hash,challenge,person_id,expires_at) VALUES(?,?,?,?)',
+        'INSERT INTO auth_tickets(ticket_hash,challenge,identity,expires_at) VALUES(?,?,?,?)',
       )
-      .bind(sha256Hex(ticket), challenge, personId, this.now() + TICKET_TTL_MS)
+      .bind(sha256Hex(ticket), challenge, JSON.stringify(identity), this.now() + TICKET_TTL_MS)
       .run();
     return ticket;
   }
 
-  /** Single use: marks the ticket used and returns its person, or null. */
-  async redeemTicket(ticket: string, challenge: string): Promise<string | null> {
+  /** Single use: marks the ticket used and returns its identity, or null. */
+  async redeemTicket(ticket: string, challenge: string): Promise<VerifiedIdentity | null> {
     const now = this.now();
     const row = await this.db
       .prepare(
         `UPDATE auth_tickets SET used_at=? WHERE ticket_hash=? AND challenge=? AND used_at IS NULL
-        AND expires_at>? RETURNING person_id`,
+        AND expires_at>? RETURNING identity`,
       )
       .bind(now, sha256Hex(ticket), challenge, now)
-      .first<{ person_id: string }>();
+      .first<{ identity: string }>();
     // Expired and used tickets are useless; drop them now and then.
     await this.db
       .prepare('DELETE FROM auth_tickets WHERE expires_at<?')
       .bind(now - 24 * 60 * 60 * 1000)
       .run();
-    return row?.person_id ?? null;
+    return row ? (JSON.parse(row.identity) as VerifiedIdentity) : null;
   }
 
   // ------------------------------------------------------------------ teams
@@ -257,7 +329,7 @@ export class Directory {
 
   async members(
     teamId: string,
-  ): Promise<{ personId: string; name: string | null; email: string; role: TeamRole }[]> {
+  ): Promise<{ personId: string; name: string | null; email: string | null; role: TeamRole }[]> {
     const { results } = await this.db
       .prepare(
         `SELECT people.id, people.name, people.email, memberships.role FROM memberships
@@ -265,7 +337,7 @@ export class Directory {
         ORDER BY memberships.role DESC, memberships.created_at, people.id`,
       )
       .bind(teamId)
-      .all<{ id: string; name: string | null; email: string; role: TeamRole }>();
+      .all<{ id: string; name: string | null; email: string | null; role: TeamRole }>();
     return results.map((r) => ({ personId: r.id, name: r.name, email: r.email, role: r.role }));
   }
 
@@ -321,7 +393,7 @@ export class Directory {
 
   /**
    * Deletes a person and everything D1 holds about them, in one transaction: their sessions,
-   * sign-in tickets, YouTube grants and connections (teams streaming to one lose their channel),
+   * identities, YouTube grants and connections (teams streaming to one lose their channel),
    * invites bound to their email, and their memberships. `eraseTeams` (teams with no one else on
    * them) go too, with their invites and match routing. On every other team they owned alone,
    * the longest-standing member becomes the owner.
@@ -352,7 +424,9 @@ export class Directory {
         )
         .bind(id),
       db.prepare('DELETE FROM memberships WHERE person_id=?').bind(id),
-      db.prepare('DELETE FROM team_invites WHERE email=?').bind(normalizeEmail(person.email)),
+      ...(person.email
+        ? [db.prepare('DELETE FROM team_invites WHERE email=?').bind(normalizeEmail(person.email))]
+        : []),
       db
         .prepare(
           `UPDATE teams SET youtube_connection_id=NULL WHERE youtube_connection_id IN
@@ -361,7 +435,14 @@ export class Directory {
         .bind(id),
       db.prepare('DELETE FROM youtube_connections WHERE person_id=?').bind(id),
       db.prepare('DELETE FROM youtube_grants WHERE person_id=?').bind(id),
-      db.prepare('DELETE FROM auth_tickets WHERE person_id=?').bind(id),
+      db
+        .prepare(
+          `DELETE FROM auth_tickets WHERE EXISTS(SELECT 1 FROM identities i WHERE i.person_id=?
+          AND i.provider=json_extract(auth_tickets.identity,'$.provider')
+          AND i.subject=json_extract(auth_tickets.identity,'$.subject'))`,
+        )
+        .bind(id),
+      db.prepare('DELETE FROM identities WHERE person_id=?').bind(id),
       db.prepare('DELETE FROM sessions WHERE person_id=?').bind(id),
       db.prepare('DELETE FROM people WHERE id=?').bind(id),
     ]);
