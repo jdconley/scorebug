@@ -291,6 +291,9 @@ responses, and play a second device):
 - The Watch keeps talking to the phone; the phone's log handles its commands.
 - Any non-ended match in the cached schedule can be started offline; "New match now" creates the
   match locally with its client ID and queues the create.
+- Offline scoring is allowed only for matches whose status is explicitly `upcoming` or `active`.
+  Part 3 decodes unknown statuses as `.unknown`; an allow-list (not "refuse `.ended`") keeps an
+  unknown match from being scored offline. Test: a cached `.unknown` match refuses offline submit.
 
 ### Task 6: Recording rollover after an offline end
 
