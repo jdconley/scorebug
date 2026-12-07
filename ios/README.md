@@ -15,7 +15,7 @@ Swift packages in `Packages/`:
 - `ScorebugCore`: the API client (accounts and sign-in, teams, invites, matches, YouTube), links and
   codes, the scoring outbox, team names and colors, court sides, set point, the Watch protocol and
   the stream quality ladder.
-- `ScorebugMedia`: camera capture, the segmented local recording, MP4 export and the publishing
+- `ScorebugMedia`: camera capture, the segmented local recording (with a playable MP4 mirror) and the publishing
   session that feeds the stream.
 - `ScorebugStreaming`: the SRT publisher ([README](Packages/ScorebugStreaming/README.md)).
 
@@ -69,15 +69,17 @@ scoring screens use Team 1, Team 2 and the team names.
    link. The scorer screen is portrait, with two large team-colored halves, **Undo**, **Swap sides**
    and the same set-point prompts. Scoring moves to the phone that last took it; the other phone
    shows **Take over**.
-9. **Recordings.** Each recording with its teams and result, date, length, resolution and size.
-   **Play** plays the saved fragments directly, in any orientation; **Save** (to Photos) and
-   **Share** make an MP4 first. Recordings stay on the phone.
+9. **Recordings.** Each recording, grouped by day, with its teams and result, time, length and
+   resolution, and one state: **In Photos**, **Saving to Photos…**, **Not saved** (with **Save to
+   Photos**) or **Interrupted** (with **Recover**). Every recording moves into Photos when it stops,
+   named like `2026-12-06 0855 Eagles vs Hawks.mp4`; only a small row stays in the app. Tapping a
+   row plays it (from Photos once it's there), in any orientation.
 10. **Settings.** The account: the name teammates see (tap to change) and how it's kept. A device
     account offers Sign in with Apple or Google to keep its teams. A signed-in one lists its Apple
     and Google sign-ins, can add the other, and has **Sign out**, which starts the phone fresh on a
     new device account. Then **Camera** (the format, stabilization, grid and the lens the camera
     opens at) and **Delete account**, which asks first, deletes the account on the server
-    (`DELETE /v1/me`) and starts the phone fresh. Recordings stay on the phone.
+    (`DELETE /v1/me`) and starts the phone fresh. Recordings stay in Photos.
 
 Debug builds can use another server: the **Server** button on Welcome, Settings → Developer, or the
 `SCOREBUG_TEST_API_URL` environment variable. Changing the server starts the phone fresh on it. The

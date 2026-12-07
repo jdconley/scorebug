@@ -22,8 +22,10 @@ struct CurrentCapture: Sendable {
     @Published private(set) var state: State = .idle
     @Published private(set) var message: String?
     @Published private(set) var recordings: [RecordingEntry] = []
-    @Published var selectedExport: URL?
-    @Published private(set) var exportingID: String?
+    /// Recordings being moved into Photos right now.
+    @Published private(set) var savingIDs: Set<String> = []
+    /// "Eagles vs Hawks" for a recording's id, when it filmed a match. Names the file in Photos.
+    var recordingTitle: ((String) -> String?)?
     @Published private(set) var elapsedSeconds: Double = 0
     @Published private(set) var freeBytes: Int64?
     @Published private(set) var queueItems = 0
@@ -105,7 +107,6 @@ struct CurrentCapture: Sendable {
         guard canStart else { return }
         state = .starting
         message = nil
-        selectedExport = nil
         elapsedSeconds = 0
         queueItems = 0
         queueBytes = 0
@@ -207,11 +208,17 @@ struct CurrentCapture: Sendable {
             archivePressureDiagnostics = nil
             #endif
             self.recorder = nil
+            let finishedID = draft?.id
             draft = nil
             startup = nil
             if let endedCapture { onCaptureFinished?(endedCapture, failure != nil) }
             state = failure == nil ? .idle : .failed
-            message = failure ?? "Recording saved on this device."
+            message = failure ?? "Saving to Photos…"
+            // Into Photos on its own, so the stop (and the screen waiting on it) never waits for it.
+            if failure == nil, let finishedID {
+                savingIDs.insert(finishedID)
+                Task { await self.moveToPhotos(id: finishedID) }
+            }
             await refreshRecordings()
         }
         shutdown = pending
@@ -239,16 +246,26 @@ struct CurrentCapture: Sendable {
         if bytes.map({ $0 / 50_000_000 }) != freeBytes.map({ $0 / 50_000_000 }) { freeBytes = bytes }
     }
 
-    func export(id: String) async {
-        guard canStart, exportingID == nil else { return }
-        exportingID = id
-        selectedExport = nil
-        defer { exportingID = nil }
+    /// Puts a recording in Photos: the Save button, and Recover for an interrupted one.
+    func save(id: String) async {
+        guard !savingIDs.contains(id) else { return }
+        savingIDs.insert(id)
+        await moveToPhotos(id: id)
+    }
+
+    /// The id is already in `savingIDs`; this takes it out when done.
+    private func moveToPhotos(id: String) async {
+        let title = recordingTitle?(id)
         do {
-            selectedExport = try await library.export(id: id)
-            message = "MP4 exported. The original recording is still on this device."
-        } catch { message = "Export failed: \(error.localizedDescription). The original recording was kept." }
-        await readFreeSpace()
+            _ = try await library.saveToPhotos(id: id, title: title)
+            message = "Saved to Photos: \(title ?? "Scorebug")"
+        } catch PhotoImportError.accessDenied {
+            message = "Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save."
+        } catch {
+            message = "Not saved to Photos: \(error.localizedDescription) The video is still in Scorebug."
+        }
+        savingIDs.remove(id)
+        await refreshRecordings()
     }
 
     /// Ready to play at once; nil (with a message) when the recording can't be read.
@@ -258,6 +275,9 @@ struct CurrentCapture: Sendable {
     }
 
     func thumbnail(id: String) async -> URL? { await library.thumbnail(id: id) }
+
+    /// The whole video as one file, for Share before it's in Photos; nil when there isn't one yet.
+    func shareableFile(id: String) async -> URL? { try? await library.shareableFile(id: id) }
 
     /// Called at a modest UI cadence; no per-sample MainActor tasks are created.
     func pollHealth() async {

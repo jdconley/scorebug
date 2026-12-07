@@ -8,27 +8,30 @@ final class RecordingLibraryTests: XCTestCase {
     func testRelaunchDistinguishesCompletedFromInterruptedWithoutChangingFragments() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let complete = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         let interrupted = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         try await library.finish(id: complete.id, failure: nil)
-        let reopened = RecordingLibrary(rootDirectory: root)
+        let reopened = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let rows = try await reopened.list()
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(rows.first { $0.id == complete.id }?.status, .completed)
         XCTAssertEqual(rows.first { $0.id == interrupted.id }?.status, .recoverable)
         XCTAssertNotNil(rows.first { $0.id == interrupted.id }?.reason)
         let bytes = try Data(contentsOf: complete.directory.appendingPathComponent("000001.segment/payload.bin"))
-        do { _ = try await reopened.export(id: complete.id); XCTFail("Fixture bytes are not valid media") } catch {}
+        let refusing = FakeImporter()
+        await refusing.refuse()
+        let refused = RecordingLibrary(rootDirectory: root, importer: refusing)
+        do { _ = try await refused.saveToPhotos(id: complete.id, title: nil); XCTFail("Photos refused") } catch {}
         XCTAssertEqual(try Data(contentsOf: complete.directory.appendingPathComponent("000001.segment/payload.bin")), bytes)
-        let afterExport = try await reopened.list()
-        XCTAssertEqual(afterExport.count, 2)
+        let afterRefusal = try await refused.list()
+        XCTAssertEqual(afterRefusal.count, 2)
     }
 
     func testRecoveredDurationUsesMediaSpanRatherThanAbsoluteSourceClock() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: { directory, profile in
             let store = try ArchiveSegmentStore(directory: directory, profile: profile)
             try store.append(data: Data("init".utf8), kind: .initialization)
@@ -52,15 +55,15 @@ final class RecordingLibraryTests: XCTestCase {
         try Data("broken".utf8).write(to: corrupt.appendingPathComponent("part.json"))
         let empty = root.appendingPathComponent(UUID().uuidString)
         _ = try ArchiveSegmentStore(directory: empty, profile: ArchiveProfile())
-        let rows = try await RecordingLibrary(rootDirectory: root).list()
+        let rows = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(rows.count, 3)
-        XCTAssertTrue(rows.allSatisfy { $0.status == .unavailable && $0.reason != nil && !$0.canExport })
+        XCTAssertTrue(rows.allSatisfy { $0.status == .unavailable && $0.reason != nil && !$0.canSave })
     }
 
     func testCompletedRecordingsListFromTheirStatusWithoutReadingMedia() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         try await library.finish(id: draft.id, failure: nil)
         let saved = try await library.list()
@@ -68,54 +71,224 @@ final class RecordingLibraryTests: XCTestCase {
         for name in try FileManager.default.contentsOfDirectory(atPath: draft.directory.path) where name != "recording-status.json" {
             try FileManager.default.removeItem(at: draft.directory.appendingPathComponent(name))
         }
-        let listed = try await RecordingLibrary(rootDirectory: root).list()
+        let listed = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(listed, saved)
         XCTAssertEqual(listed.first?.status, .completed)
         XCTAssertEqual(listed.first?.duration, 1)
         XCTAssertEqual(listed.first?.height, 1080)
     }
 
-    func testActiveArchiveCannotBeScannedOrExportedAndUnsafePathsAreRejected() async throws {
+    func testActiveArchiveCannotBeScannedOrSavedAndUnsafePathsAreRejected() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let active = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         let activeRows = try await library.list()
         XCTAssertTrue(activeRows.isEmpty)
-        do { _ = try await library.export(id: active.id); XCTFail("Active archive must not export") } catch {}
-        do { _ = try await library.export(id: "../outside"); XCTFail("Traversal must fail") } catch {}
+        do { _ = try await library.saveToPhotos(id: active.id, title: nil); XCTFail("Active archive must not save") } catch {}
+        do { _ = try await library.saveToPhotos(id: "../outside", title: nil); XCTFail("Traversal must fail") } catch {}
         let linked = root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: active.directory)
         let rows = try await library.list()
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.status, .unavailable)
-        do { _ = try await library.export(id: linked.lastPathComponent); XCTFail("Symlink must fail") } catch {}
+        do { _ = try await library.saveToPhotos(id: linked.lastPathComponent, title: nil); XCTFail("Symlink must fail") } catch {}
     }
 
     func testStatusSyncFailureAfterRenameCannotAppearCompletedAfterRelaunch() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let sync = FailingStatusSync()
-        let library = RecordingLibrary(rootDirectory: root, statusSync: { try sync.run($0) })
+        let library = RecordingLibrary(rootDirectory: root, statusSync: { try sync.run($0) }, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         do { try await library.finish(id: draft.id, failure: nil); XCTFail("Status durability failure must propagate") } catch {}
-        let rows = try await RecordingLibrary(rootDirectory: root).list()
+        let rows = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(rows.first?.status, .recoverable)
-        XCTAssertTrue(rows.first?.canExport == true)
+        XCTAssertTrue(rows.first?.canSave == true)
     }
 
     func testStatusWriteFailureCannotBecomeCompleted() async throws {
         let root = testRecordingRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = RecordingLibrary(rootDirectory: root)
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
         let status = draft.directory.appendingPathComponent("recording-status.json")
         try FileManager.default.removeItem(at: status)
         try FileManager.default.createDirectory(at: status, withIntermediateDirectories: false)
         do { try await library.finish(id: draft.id, failure: nil); XCTFail("Marker failure must propagate") } catch {}
-        let rows = try await RecordingLibrary(rootDirectory: root).list()
+        let rows = try await RecordingLibrary(rootDirectory: root, importer: FakeImporter()).list()
         XCTAssertEqual(rows.first?.status, .recoverable)
         XCTAssertNotNil(rows.first?.reason)
+    }
+
+    // MARK: Saving to Photos
+
+    /// A finished recording of "init", "one", "two" (4 s), mirrored by a real segment store.
+    private func recorded(_ library: RecordingLibrary) async throws -> RecordingDraft {
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: { directory, profile in
+            let store = try ArchiveSegmentStore(directory: directory, profile: profile, availableBytes: { Int64.max })
+            try store.append(data: Data("init".utf8), kind: .initialization)
+            try store.append(data: Data("one".utf8), kind: .media, startTime: 0, duration: 2)
+            try store.append(data: Data("two".utf8), kind: .media, startTime: 2, duration: 2)
+            return LibraryTestSink(directory: directory)
+        })
+        try await library.finish(id: draft.id, failure: nil)
+        return draft
+    }
+
+    private func savingLibrary() -> (RecordingLibrary, FakeImporter) {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        return (RecordingLibrary(rootDirectory: root, importer: importer), importer)
+    }
+
+    func testSaveMovesTheMirrorAndKeepsOnlyTheRow() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await recorded(library)
+        let start = ISO8601DateFormatter().date(from: "2026-12-06T16:55:02Z")!
+        try backdate(draft.directory, to: start)
+        let asset = try await library.saveToPhotos(id: draft.id, title: "Eagles vs Hawks")
+        XCTAssertEqual(asset, "asset-1")
+        let imports = await importer.imports
+        XCTAssertEqual(imports.map(\.bytes), [Data("initonetwo".utf8)])
+        // Named for when it started, not when it was saved.
+        XCTAssertEqual(imports.map(\.fileName), [RecordingName.fileName(startedAt: start, title: "Eagles vs Hawks")])
+        let rows = try await library.list()
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.status, .inPhotos)
+        XCTAssertEqual(row.photosAssetID, "asset-1")
+        XCTAssertEqual(row.fileName, RecordingName.fileName(startedAt: start, title: "Eagles vs Hawks"))
+        XCTAssertEqual(row.duration, 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.appendingPathComponent("000001.segment").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.appendingPathComponent("manifest.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.appendingPathComponent("recording.mp4").path))
+        // Saving again is a no-op that returns the same asset.
+        let again = try await library.saveToPhotos(id: draft.id, title: "Other")
+        XCTAssertEqual(again, "asset-1")
+        let count = await importer.imports.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testShortMirrorFallsBackToTheSegments() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await recorded(library)
+        try FileHandle(forWritingTo: draft.directory.appendingPathComponent("recording.mp4")).truncate(atOffset: 3)
+        _ = try await library.saveToPhotos(id: draft.id, title: nil)
+        let bytes = await importer.imports.map(\.bytes)
+        XCTAssertEqual(bytes, [Data("initonetwo".utf8)])
+        let saving = draft.directory.deletingLastPathComponent().appendingPathComponent(".saving")
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: saving.path)) ?? [], [])
+    }
+
+    func testInterruptedRecordingSavesAndBecomesInPhotos() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: { directory, profile in
+            let store = try ArchiveSegmentStore(directory: directory, profile: profile, availableBytes: { Int64.max })
+            try store.append(data: Data("init".utf8), kind: .initialization)
+            try store.append(data: Data("one".utf8), kind: .media, startTime: 0, duration: 2)
+            return LibraryTestSink(directory: directory)
+        })
+        try await library.finish(id: draft.id, failure: "The app was closed.")
+        let before = try await library.list().first?.status
+        XCTAssertEqual(before, .recoverable)
+        _ = try await library.saveToPhotos(id: draft.id, title: nil)
+        let bytes = await importer.imports.map(\.bytes)
+        XCTAssertEqual(bytes, [Data("initone".utf8)])
+        let row = try await library.list().first
+        XCTAssertEqual(row?.status, .inPhotos)
+        XCTAssertNil(row?.reason)
+    }
+
+    func testRefusedPhotosAccessKeepsTheRecording() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await recorded(library)
+        await importer.refuse()
+        do { _ = try await library.saveToPhotos(id: draft.id, title: nil); XCTFail("Photos refused") }
+        catch PhotoImportError.accessDenied {}
+        let status = try await library.list().first?.status
+        XCTAssertEqual(status, .completed)
+        XCTAssertNotNil(try ArchiveSegmentStore.index(directory: draft.directory).mirror)
+    }
+
+    func testConcurrentSavesOfOneRecordingSaveOnce() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await recorded(library)
+        await importer.slow(.milliseconds(100))
+        async let a = library.saveToPhotos(id: draft.id, title: nil)
+        async let b = library.saveToPhotos(id: draft.id, title: nil)
+        let ids = try await [a, b]
+        XCTAssertEqual(ids[0], ids[1])
+        let count = await importer.imports.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testStatusWriteFailureAfterImportNeverSavesTwice() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let sync = FailingStatusSync(failingCall: 3)  // begin, finish, then the save's status write
+        let library = RecordingLibrary(rootDirectory: root, statusSync: { try sync.run($0) }, importer: importer)
+        let draft = try await recorded(library)
+        do { _ = try await library.saveToPhotos(id: draft.id, title: nil); XCTFail("status write failed") } catch {}
+        // The status file is never removed by a failed save: the recording never reads as interrupted.
+        let rows = try await library.list()
+        XCTAssertNotEqual(rows.first?.status, .recoverable)
+        let asset = try await library.saveToPhotos(id: draft.id, title: nil)
+        XCTAssertEqual(asset, "asset-1")
+        let count = await importer.imports.count
+        XCTAssertEqual(count, 1, "the second try only records the asset it already made")
+        let after = try await library.list()
+        XCTAssertEqual(after.first?.status, .inPhotos)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.appendingPathComponent("000001.segment").path))
+    }
+
+    func testFallbackClearsLeftoversAndAsksForAccessBeforeCopying() async throws {
+        let (library, importer) = savingLibrary()
+        let draft = try await recorded(library)
+        try FileHandle(forWritingTo: draft.directory.appendingPathComponent("recording.mp4")).truncate(atOffset: 3)
+        let saving = draft.directory.deletingLastPathComponent().appendingPathComponent(".saving")
+        await importer.refuse()
+        do { _ = try await library.saveToPhotos(id: draft.id, title: nil); XCTFail("Photos refused") } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: saving.path), "nothing is copied without access")
+        // A copy left by a save the app was killed during.
+        try FileManager.default.createDirectory(at: saving, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: saving.appendingPathComponent("\(UUID().uuidString).mp4"))
+        try Data("stale".utf8).write(to: saving.appendingPathComponent(".assembly-\(UUID().uuidString)"))
+        await importer.allow()
+        _ = try await library.saveToPhotos(id: draft.id, title: nil)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: saving.path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.appendingPathComponent("recording.mp4").path))
+    }
+
+    func testFallbackNeedsRoomForTheCopy() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer, freeSpace: { 1024 })
+        let draft = try await recorded(library)
+        try FileManager.default.removeItem(at: draft.directory.appendingPathComponent("recording.mp4"))
+        do { _ = try await library.saveToPhotos(id: draft.id, title: nil); XCTFail("no room") }
+        catch let error as RecordingLibraryError { XCTAssertEqual(error, .insufficientSpace) }
+        let count = await importer.imports.count
+        XCTAssertEqual(count, 0)
+    }
+
+    func testRowStates() {
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .inPhotos), saving: false), .inPhotos)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .inPhotos), saving: true), .inPhotos)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .completed), saving: true), .saving)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .recoverable), saving: true), .saving)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .completed), saving: false), .notSaved)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .recoverable), saving: false), .interrupted)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .unavailable), saving: false), .unavailable)
+        XCTAssertEqual(RecordingRowState(entry: .fixture(status: .unavailable), saving: true), .unavailable)
+    }
+}
+
+extension RecordingEntry {
+    static func fixture(status: Status) -> RecordingEntry {
+        RecordingEntry(id: UUID().uuidString, createdAt: Date(), status: status, reason: nil, duration: 60, byteCount: 1)
     }
 }
 
@@ -139,8 +312,20 @@ struct LibraryTestSink: RecordingArchiveSink {
 final class FailingStatusSync: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
+    private let failingCall: Int?
+    /// Fails every call after the first, or only call number `failingCall`.
+    init(failingCall: Int? = nil) { self.failingCall = failingCall }
     func run(_ directory: URL) throws {
         let call = lock.withLock { calls += 1; return calls }
-        if call > 1 { throw CocoaError(.fileWriteUnknown) }
+        if let failingCall { if call == failingCall { throw CocoaError(.fileWriteUnknown) } }
+        else if call > 1 { throw CocoaError(.fileWriteUnknown) }
     }
+}
+
+/// Moves a recording's start time, as if it began at `date`.
+func backdate(_ directory: URL, to date: Date) throws {
+    let url = directory.appendingPathComponent("recording-status.json")
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    object["createdAt"] = date.timeIntervalSinceReferenceDate
+    try JSONSerialization.data(withJSONObject: object).write(to: url)
 }

@@ -54,7 +54,8 @@ targets:
               - scorebug
         NSCameraUsageDescription: Scorebug films the match with the camera.
         NSMicrophoneUsageDescription: Scorebug records the gym's sound with your video.
-        NSPhotoLibraryAddUsageDescription: Scorebug saves your match videos to Photos when you ask it to.
+        NSPhotoLibraryAddUsageDescription: Scorebug saves each match video to Photos when you stop recording.
+        NSPhotoLibraryUsageDescription: Scorebug plays and shares match videos it saved to Photos.
         NSLocalNetworkUsageDescription: Debug builds can use a Scorebug server on this network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

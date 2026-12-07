@@ -38,6 +38,16 @@ final class ScreenTourTests: XCTestCase {
         return app
     }
 
+    /// Answers the Photos access prompts (add on the first save, read on the first play).
+    private func allowPhotos() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Allow", "Allow Full Access", "Allow Access to All Photos"] {
+            // iOS 26's read prompt can carry two buttons with the same label.
+            let button = springboard.buttons[label].firstMatch
+            if button.waitForExistence(timeout: 3) { button.tap(); return }
+        }
+    }
+
     /// Taps a button that opens Google and the system's "wants to use … to sign in" prompt.
     /// Without one, signs in with Google from Welcome.
     private func signIn(_ app: XCUIApplication, button: String? = nil) {
@@ -222,14 +232,17 @@ final class ScreenTourTests: XCTestCase {
             wait(for: [enabled], timeout: 60)
             app.buttons["matchOver.done"].tap()
 
-            // The video just filmed plays at once, in any orientation.
+            // The video just filmed is in Photos and plays from there, in any orientation.
             let recordings = app.buttons["home.recordings"]
             XCTAssertTrue(recordings.waitForExistence(timeout: 10))
             recordings.tap()
+            allowPhotos()
+            XCTAssertTrue(app.staticTexts["In Photos"].firstMatch.waitForExistence(timeout: 20))
             let play = app.buttons["recordings.play"].firstMatch
             XCTAssertTrue(play.waitForExistence(timeout: 3))
             shot(app, "19-recordings")
             play.tap()
+            allowPhotos()
             let close = app.buttons["recordings.closePlayer"]
             XCTAssertTrue(close.waitForExistence(timeout: 5))
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -239,6 +252,12 @@ final class ScreenTourTests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             Thread.sleep(forTimeInterval: 1)
             close.tap()
+            XCTAssertTrue(play.waitForExistence(timeout: 5))
+            // Share hands over the file Photos keeps.
+            app.buttons["recordings.share"].firstMatch.tap()
+            XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
+            shot(app, "20b-share")
+            if app.buttons["Close"].exists { app.buttons["Close"].tap() } else { app.swipeDown(velocity: .fast) }
             XCTAssertTrue(play.waitForExistence(timeout: 5))
             app.navigationBars.buttons.element(boundBy: 0).tap()
         } else {

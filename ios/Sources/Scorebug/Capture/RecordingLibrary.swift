@@ -6,7 +6,7 @@ import ScorebugMedia
 import UniformTypeIdentifiers
 
 struct RecordingEntry: Identifiable, Equatable, Sendable {
-    enum Status: String, Sendable { case completed, recoverable, unavailable }
+    enum Status: String, Sendable { case completed, recoverable, unavailable, inPhotos }
     let id: String
     let createdAt: Date
     let status: Status
@@ -15,8 +15,36 @@ struct RecordingEntry: Identifiable, Equatable, Sendable {
     let byteCount: Int64
     /// Recorded picture height (1080 or 2160); nil when the archive is unreadable.
     var height: Int? = nil
-    var canExport: Bool { status != .unavailable }
+    /// The video's local identifier in Photos, once it's saved there.
+    var photosAssetID: String? = nil
+    /// The name it was saved to Photos under.
+    var fileName: String? = nil
+    /// Not yet in Photos, but there's video to save.
+    var canSave: Bool { status == .completed || status == .recoverable }
     var resolutionLabel: String? { height.map { $0 >= 2160 ? "4K" : "\($0)p" } }
+}
+
+/// The one thing a Recordings row says about its video.
+enum RecordingRowState: Equatable {
+    /// In Photos: tap plays it from there.
+    case inPhotos
+    /// Being moved into Photos.
+    case saving
+    /// Finished, but not in Photos yet (access refused, or the save failed): Save.
+    case notSaved
+    /// Cut short (the app closed, a failure): Recover saves what was recorded.
+    case interrupted
+    /// Can't be read.
+    case unavailable
+
+    init(entry: RecordingEntry, saving: Bool) {
+        switch entry.status {
+        case .inPhotos: self = .inPhotos
+        case .unavailable: self = .unavailable
+        case .completed: self = saving ? .saving : .notSaved
+        case .recoverable: self = saving ? .saving : .interrupted
+        }
+    }
 }
 
 struct RecordingDraft: Sendable {
@@ -25,22 +53,23 @@ struct RecordingDraft: Sendable {
     let sink: any RecordingArchiveSink
 }
 
-enum RecordingLibraryError: Error, LocalizedError {
-    case unsafePath, activeRecording, exportInProgress, noMedia, metadata(String)
+enum RecordingLibraryError: Error, LocalizedError, Equatable {
+    case unsafePath, activeRecording, noMedia, insufficientSpace, metadata(String)
     var errorDescription: String? {
         switch self {
         case .unsafePath: return "The recording path is not a safe local directory."
-        case .activeRecording: return "Stop this recording before recovering or exporting it."
-        case .exportInProgress: return "An export is already in progress."
+        case .activeRecording: return "Stop this recording before saving it."
         case .noMedia: return "No recoverable video is available. The original files were kept."
+        case .insufficientSpace: return "There isn't room on this iPhone to put the video together. Free some space, then tap Save."
         case .metadata(let reason): return "Recording status could not be saved: \(reason). The original files were kept."
         }
     }
 }
 
-/// Filesystem work and export run on this actor, never MainActor. Listing, playing and finishing a
+/// Filesystem work and saving run on this actor, never MainActor. Listing, playing and finishing a
 /// recording never read its media.
-/// Capture directories are immutable after finish; exporting always creates a new file.
+/// Capture directories are immutable after finish until the video is in Photos; then only the
+/// small status and header files stay.
 actor RecordingLibrary {
     typealias SinkFactory = @Sendable (URL, ArchiveProfile) throws -> any RecordingArchiveSink
     static let defaultSinkFactory: SinkFactory = { directory, profile in
@@ -55,6 +84,9 @@ actor RecordingLibrary {
         /// Written when the recording finishes, so a list row is one small file. A recording that
         /// was interrupted has none; its row comes from the archive's index.
         var summary: Summary?
+        /// Set once the video is in Photos; the recording's media files are then removed.
+        var photosAssetID: String?
+        var fileName: String?
     }
     struct Summary: Codable, Equatable {
         let duration: Double
@@ -67,14 +99,23 @@ actor RecordingLibrary {
     private let statusSync: @Sendable (URL) throws -> Void
     private let rootDirectory: URL
     private var active: [String: StatusRecord] = [:]
-    private var exporting = false
-    private let exporter = ArchiveExporter()
+    private var saving: [String: Task<String, Error>] = [:]
+    /// Videos already in Photos whose status didn't get written: the next try only records them.
+    private var imported: [String: (assetID: String, fileName: String)] = [:]
+    /// Copies being put together in `.saving`; anything else there is left from a killed save.
+    private var assembling: Set<String> = []
+    private let importer: any PhotoLibraryImporting
+    private let freeSpace: (@Sendable () -> Int64?)?
 
     init(rootDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Scorebug/Recordings", isDirectory: true),
-         statusSync: @escaping @Sendable (URL) throws -> Void = { try RecordingLibrary.syncStatusDirectory($0) }) {
+         statusSync: @escaping @Sendable (URL) throws -> Void = { try RecordingLibrary.syncStatusDirectory($0) },
+         importer: any PhotoLibraryImporting = PhotoLibraryImporter(),
+         freeSpace: (@Sendable () -> Int64?)? = nil) {
         self.statusSync = statusSync
         self.rootDirectory = rootDirectory.standardizedFileURL
+        self.importer = importer
+        self.freeSpace = freeSpace
     }
 
     func begin(profile: ArchiveProfile, sinkFactory: SinkFactory = defaultSinkFactory) throws -> RecordingDraft {
@@ -110,20 +151,107 @@ actor RecordingLibrary {
             .map { inspect($0) }.sorted { $0.createdAt > $1.createdAt }
     }
 
-    func export(id: String) async throws -> URL {
+    /// Moves the recording into Photos, named for when it started and `title` ("Eagles vs Hawks"),
+    /// and returns the asset's identifier. Uses the mirror the recorder wrote as it went, so nothing
+    /// is remuxed or read back; a recording without a whole mirror (interrupted, low space) is
+    /// assembled from its pieces once. Afterwards only the row's status, header and thumbnail stay.
+    /// Saving a recording that's already in Photos, or one that's being saved, returns that asset
+    /// without saving it twice.
+    func saveToPhotos(id: String, title: String?) async throws -> String {
         guard active[id] == nil else { throw RecordingLibraryError.activeRecording }
-        guard !exporting else { throw RecordingLibraryError.exportInProgress }
-        exporting = true
-        defer { exporting = false }
-        try prepareRoot()
+        if let pending = saving[id] { return try await pending.value }
         let directory = try recordingURL(id)
         try requireDirectory(directory)
+        if let saved = (try? readStatus(directory))?.photosAssetID {
+            removeMedia(directory)  // A save whose last step didn't finish.
+            return saved
+        }
+        let pending = Task { try await self.moveToPhotos(id: id, directory: directory, title: title) }
+        saving[id] = pending
+        defer { saving[id] = nil }
+        return try await pending.value
+    }
+
+    private func moveToPhotos(id: String, directory: URL, title: String?) async throws -> String {
+        var status = (try? readStatus(directory)).flatMap { $0.id == id && $0.version == 1 ? $0 : nil }
+            ?? StatusRecord(version: 1, id: id, createdAt: creationDate(directory))
         let archive = try ArchiveSegmentStore.index(directory: directory)
-        guard archive.hasMedia else { throw RecordingLibraryError.noMedia }
-        let exports = rootDirectory.appendingPathComponent("Exports", isDirectory: true)
-        try createSafeDirectory(exports)
-        let destination = exports.appendingPathComponent("\(id)-\(UUID().uuidString).mp4")
-        return try await exporter.export(archive, to: destination).url
+        let assetID: String
+        let fileName: String
+        if let done = imported[id] {
+            (assetID, fileName) = done
+        } else {
+            _ = await thumbnail(id: id)  // The row keeps its picture after the media goes.
+            guard archive.hasMedia else { throw RecordingLibraryError.noMedia }
+            fileName = RecordingName.fileName(startedAt: status.createdAt, title: title)
+            let source: URL
+            var assembled: URL?
+            if let mirror = archive.mirror {
+                source = mirror
+            } else {
+                // Ask first, so a refusal never costs a whole copy of the match.
+                try await importer.authorize()
+                source = try await assemble(archive)
+                assembled = source
+            }
+            defer {
+                if let assembled {
+                    try? FileManager.default.removeItem(at: assembled)
+                    assembling.remove(assembled.lastPathComponent)
+                }
+            }
+            assetID = try await importer.importVideo(movingFileAt: source, fileName: fileName)
+            imported[id] = (assetID, fileName)
+        }
+        status.photosAssetID = assetID
+        status.fileName = fileName
+        status.summary = status.summary ?? (archive.hasMedia ? Summary(archive) : nil)
+        status.completedAt = status.completedAt ?? Date()
+        try writeStatus(status, directory: directory)
+        imported[id] = nil
+        removeMedia(directory)
+        return assetID
+    }
+
+    /// The pieces as one new file in `.saving`, after clearing what a killed save left there and
+    /// checking there's room for the copy.
+    private func assemble(_ archive: RecoveredArchive) async throws -> URL {
+        let folder = rootDirectory.appendingPathComponent(".saving", isDirectory: true)
+        try createSafeDirectory(folder)
+        // Assembling runs on this actor start to finish, so no copy is half-written here now; files
+        // in `assembling` are whole copies waiting on Photos.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !assembling.contains(name) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+        // A partial mirror (the app was killed) is no use now; free its space first.
+        try? FileManager.default.removeItem(at: archive.directory.appendingPathComponent(ArchiveSegmentStore.mirrorFileName))
+        let free = freeSpace?() ?? availableBytes()
+        guard let free, free - 64 * 1024 * 1024 >= archive.byteCount else { throw RecordingLibraryError.insufficientSpace }
+        let name = "\(UUID().uuidString).mp4"
+        assembling.insert(name)
+        let destination = folder.appendingPathComponent(name)
+        try archive.assemble(to: destination)
+        return destination
+    }
+
+    /// Everything but the status and the part header, which say what the recording was.
+    private func removeMedia(_ directory: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasSuffix(".segment") || name == "manifest.json" || name == ArchiveSegmentStore.mirrorFileName {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    private func creationDate(_ directory: URL) -> Date {
+        (try? FileManager.default.attributesOfItem(atPath: directory.path)[.creationDate] as? Date) ?? Date()
+    }
+
+    /// The whole video as one file, to share before it's in Photos: the mirror, when it's complete.
+    func shareableFile(id: String) throws -> URL? {
+        guard active[id] == nil else { throw RecordingLibraryError.activeRecording }
+        let directory = try recordingURL(id)
+        try requireDirectory(directory)
+        return try ArchiveSegmentStore.index(directory: directory).mirror
     }
 
     /// The recording as something AVPlayer plays at once, read straight from its fragments.
@@ -173,13 +301,18 @@ actor RecordingLibrary {
         var statusIssue: String?
         do {
             try requireDirectory(directory)
-            createdAt = (try? FileManager.default.attributesOfItem(atPath: directory.path)[.creationDate] as? Date) ?? .distantPast
+            createdAt = creationDate(directory)
             status = try readStatus(directory)
             guard status?.id == id, status?.version == 1 else { throw RecordingLibraryError.metadata("Invalid status record") }
             createdAt = status!.createdAt
         } catch {
             status = nil
             statusIssue = "Completion status is missing or unreadable; this recording may have been interrupted."
+        }
+        if let status, let assetID = status.photosAssetID, let summary = status.summary {
+            return RecordingEntry(id: id, createdAt: createdAt, status: .inPhotos, reason: nil,
+                                  duration: summary.duration, byteCount: summary.byteCount, height: summary.height,
+                                  photosAssetID: assetID, fileName: status.fileName)
         }
         do {
             let completed = status?.completedAt != nil && status?.failure == nil
@@ -269,7 +402,8 @@ actor RecordingLibrary {
             // A rename can succeed before directory sync reports failure. Never
             // leave that unconfirmed completion marker visible on the next launch.
             // This removes only our status file, never an archive fragment.
-            if status.completedAt != nil, let committedStatus {
+            // A save to Photos never removes the status: the video may already be there.
+            if status.completedAt != nil, status.photosAssetID == nil, let committedStatus {
                 if unlink(committedStatus.path) == 0 { try? Self.syncStatusDirectory(directory) }
             }
             throw RecordingLibraryError.metadata(error.localizedDescription)

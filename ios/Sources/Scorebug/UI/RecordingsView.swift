@@ -1,48 +1,44 @@
 import AVFoundation
 import AVKit
-import Photos
 import ScorebugCore
 import ScorebugMedia
 import SwiftUI
 import UIKit
 
+/// Every match filmed on this phone, newest first and grouped by day. Each video goes to Photos on
+/// its own when recording stops, so a row's one job is to say where its video is: in Photos,
+/// on its way, or waiting for a Save.
 struct RecordingsView: View {
     @ObservedObject var film: FilmModel
     let preferences: AppPreferences
-    @State private var exported: [String: URL] = [:]
     @State private var playing: Playback?
     @State private var recaps: [String: MatchRecap] = [:]
     @State private var sharing: URL?
     @State private var note: String?
-    @State private var working: (id: String, action: Action)?
-    @Environment(\.dismiss) private var dismiss
-
-    enum Action { case play, save, share }
+    @State private var opening: String?
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                Text(freeSpace).font(.subheadline).foregroundStyle(Theme.secondary)
-                if let note {
-                    Text(note).font(.callout).foregroundStyle(Theme.text)
-                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text(storage).font(.subheadline).foregroundStyle(Theme.secondary)
+                    .padding(.bottom, 4)
+                if let banner = note ?? film.message {
+                    Text(banner).font(.callout).foregroundStyle(Theme.text)
+                        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .accessibilityIdentifier("recordings.note")
                 }
-                if !film.isScanning && film.recordings.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "video").font(.largeTitle).foregroundStyle(Theme.secondary)
-                        Text("No recordings yet").font(.headline)
-                        Text("Every match you film is saved here, on this phone.").foregroundStyle(Theme.secondary)
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 60)
-                }
-                ForEach(film.recordings) { entry in
-                    RecordingCard(entry: entry, recap: recaps[entry.id],
-                                  working: working?.id == entry.id ? working?.action : nil,
-                                  exportDisabled: working != nil || !film.canStart,
-                                  loadThumbnail: { await film.thumbnail(id: $0) }) { action in
-                        Task { await run(action, entry) }
+                if !film.isScanning && film.recordings.isEmpty { empty }
+                ForEach(days, id: \.day) { group in
+                    SectionLabel(group.title).padding(.top, 14)
+                    ForEach(group.entries) { entry in
+                        RecordingCard(entry: entry, recap: recaps[entry.id],
+                                      state: RecordingRowState(entry: entry, saving: film.savingIDs.contains(entry.id)),
+                                      opening: opening == entry.id,
+                                      canSave: film.canStart,
+                                      loadThumbnail: { await film.thumbnail(id: $0) }) { action in
+                            Task { await run(action, entry) }
+                        }
                     }
                 }
             }
@@ -58,41 +54,78 @@ struct RecordingsView: View {
             await film.refreshRecordings()
         }
         .refreshable { await film.refreshRecordings() }
-        .fullScreenCover(item: $playing) { RecordingPlayer(playback: $0.playback) }
+        .fullScreenCover(item: $playing) { RecordingPlayer(playback: $0) }
         .sheet(item: Binding(get: { sharing.map(IdentifiedURL.init) }, set: { sharing = $0?.url })) { item in
             ActivitySheet(items: [item.url]).ignoresSafeArea()
         }
     }
 
-    private var freeSpace: String {
-        guard let bytes = film.freeBytes else { return "Saved on this iPhone" }
-        return "Saved on this iPhone · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) free"
+    private var empty: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "video").font(.largeTitle).foregroundStyle(Theme.secondary)
+            Text("No recordings yet").font(.headline)
+            Text("Every match you film goes to Photos when you stop recording, and is listed here.")
+                .multilineTextAlignment(.center).foregroundStyle(Theme.secondary)
+        }
+        .frame(maxWidth: .infinity).padding(.top, 60)
     }
 
-    /// Play reads the saved fragments directly. Save and Share make (and check) an MP4 first.
-    private func run(_ action: Action, _ entry: RecordingEntry) async {
+    private var storage: String {
+        guard let bytes = film.freeBytes else { return "Each video goes to Photos when you stop recording." }
+        return "\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) free on this iPhone"
+    }
+
+    /// "Today", "Yesterday", then "Saturday, Dec 6".
+    private var days: [(day: Date, title: String, entries: [RecordingEntry])] {
+        let calendar = Calendar.current
+        var groups: [(day: Date, title: String, entries: [RecordingEntry])] = []
+        for entry in film.recordings {
+            let day = calendar.startOfDay(for: entry.createdAt)
+            if groups.last?.day == day { groups[groups.count - 1].entries.append(entry); continue }
+            let title = calendar.isDateInToday(day) ? "Today" : calendar.isDateInYesterday(day) ? "Yesterday"
+                : day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+            groups.append((day, title, [entry]))
+        }
+        return groups
+    }
+
+    private func run(_ action: RecordingCard.Action, _ entry: RecordingEntry) async {
         note = nil
-        if action == .play {
-            if let playback = await film.playback(id: entry.id) { playing = Playback(id: entry.id, playback: playback) }
-            else { note = film.message }
-            return
+        switch action {
+        case .save:
+            await film.save(id: entry.id)
+        case .play:
+            // Its files are moving into Photos; it plays from there in a moment.
+            guard !film.savingIDs.contains(entry.id) else { note = "This video plays as soon as it's in Photos."; return }
+            opening = entry.id
+            defer { opening = nil }
+            if let id = entry.photosAssetID {
+                do { playing = Playback(id: entry.id, asset: try await PhotosPlayback.asset(localIdentifier: id), source: nil) }
+                catch { note = "Couldn't play that video: \(error.localizedDescription)" }
+            } else if let playback = await film.playback(id: entry.id) {
+                playing = Playback(id: entry.id, asset: playback.asset, source: playback)
+            } else { note = film.message }
+        case .share:
+            opening = entry.id
+            defer { opening = nil }
+            if let id = entry.photosAssetID {
+                do {
+                    let asset = try await PhotosPlayback.asset(localIdentifier: id)
+                    guard let url = (asset as? AVURLAsset)?.url else { throw PhotosPlayback.Failure.missing }
+                    sharing = url
+                } catch { note = "Couldn't share that video: \(error.localizedDescription)" }
+            } else if let url = await film.shareableFile(id: entry.id) {
+                sharing = url
+            } else { note = "Save this video to Photos, then share it from here or from Photos." }
         }
-        working = (entry.id, action)
-        defer { working = nil }
-        var url = exported[entry.id]
-        if url == nil {
-            await film.export(id: entry.id)
-            url = film.selectedExport
-            exported[entry.id] = url
-        }
-        guard let url else { note = film.message ?? "Couldn't prepare that video."; return }
-        if action == .share { sharing = url } else { note = await PhotoSaver.save(url) }
     }
 }
 
 private struct Playback: Identifiable {
     let id: String
-    let playback: ArchivePlayback
+    let asset: AVAsset
+    /// Reads the recording's fragments; keep it alive while the asset plays.
+    let source: ArchivePlayback?
 }
 
 private struct IdentifiedURL: Identifiable {
@@ -100,47 +133,34 @@ private struct IdentifiedURL: Identifiable {
     var id: String { url.absoluteString }
 }
 
+/// One recording: a picture and what it was, then where its video is, with the one action that
+/// state needs. Tapping the picture or the title plays it.
 private struct RecordingCard: View {
+    enum Action { case play, save, share }
+
     let entry: RecordingEntry
     let recap: MatchRecap?
-    let working: RecordingsView.Action?
-    let exportDisabled: Bool
+    let state: RecordingRowState
+    let opening: Bool
+    let canSave: Bool
     let loadThumbnail: (String) async -> URL?
-    let perform: (RecordingsView.Action) -> Void
+    let perform: (Action) -> Void
     @State private var thumbnail: UIImage?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(Theme.line)
-                    if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
-                    else { Image(systemName: "video").foregroundStyle(Theme.secondary) }
-                }
-                .frame(width: 88, height: 50).clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(recap?.title ?? "Recording").font(Theme.score(20)).lineLimit(1)
-                    Text(meta).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(2)
-                    if let reason = entry.reason, entry.status != .completed {
-                        Text(entry.status == .recoverable ? "Interrupted · the video saved so far can be recovered" : reason)
-                            .font(.caption).foregroundStyle(Theme.warn).lineLimit(2)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 8) {
-                action("Play", .play, icon: "play.fill")
-                Group {
-                    action("Save", .save, icon: "square.and.arrow.down")
-                    action("Share", .share, icon: "square.and.arrow.up", iconOnly: true)
-                }
-                .disabled(exportDisabled)
-            }
-            .disabled(!entry.canExport)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { perform(.play) } label: { summary }
+                .buttonStyle(.plain)
+                .disabled(state == .unavailable)
+                .accessibilityLabel("Play \(title)")
+                .accessibilityIdentifier("recordings.play")
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 12)
+            footer
         }
         .padding(14)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .opacity(state == .unavailable ? 0.7 : 1)
         .task(id: entry.id) {
             if let url = await loadThumbnail(entry.id), let image = UIImage(contentsOfFile: url.path) {
                 thumbnail = await image.byPreparingForDisplay() ?? image
@@ -150,46 +170,134 @@ private struct RecordingCard: View {
         .accessibilityIdentifier("recordings.\(entry.id)")
     }
 
-    private var meta: String {
-        var parts = [entry.createdAt.formatted(.relative(presentation: .named)),
-                     Duration.seconds(entry.duration).formatted(entry.duration >= 3600 ? .time(pattern: .hourMinuteSecond) : .time(pattern: .minuteSecond))]
+    private var summary: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        return layout {
+            picture
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(Theme.score(22)).foregroundStyle(Theme.text)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                Text(details).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(2)
+                if let result = recap?.status {
+                    Text(Self.unbroken(result)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var picture: some View {
+        ZStack {
+            Theme.line
+            if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+            else { Image(systemName: "video.fill").font(.title3).foregroundStyle(Theme.secondary) }
+            if opening { Theme.scrim; ProgressView().tint(Theme.text) }
+        }
+        .frame(width: typeSize.isAccessibilitySize ? nil : 128, height: typeSize.isAccessibilitySize ? nil : 72)
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(alignment: .bottomTrailing) {
+            if entry.duration > 0 {
+                Text(length).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.text)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Theme.scrim, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(5)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var footer: some View {
+        HStack(spacing: 10) {
+            switch state {
+            case .inPhotos:
+                status("In Photos", icon: "checkmark.circle.fill", color: Theme.ok)
+                Spacer(minLength: 0)
+                share
+            case .saving:
+                HStack(spacing: 8) {
+                    ProgressView().tint(Theme.secondary).controlSize(.small)
+                    Text("Saving to Photos…").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 0)
+            case .notSaved:
+                status("Not saved", icon: "exclamationmark.circle.fill", color: Theme.warn)
+                Spacer(minLength: 0)
+                save("Save to Photos")
+                share
+            case .interrupted:
+                status("Interrupted", icon: "exclamationmark.triangle.fill", color: Theme.warn)
+                Spacer(minLength: 0)
+                save("Recover")
+                share
+            case .unavailable:
+                VStack(alignment: .leading, spacing: 2) {
+                    status("Can't be read", icon: "xmark.octagon.fill", color: Theme.secondary)
+                    if let reason = entry.reason {
+                        Text(reason).font(.caption).foregroundStyle(Theme.secondary).lineLimit(3)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func status(_ text: String, icon: String, color: Color) -> some View {
+        Label {
+            Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(color)
+        }
+        .labelStyle(.titleAndIcon)
+        .lineLimit(1)
+    }
+
+    private func save(_ title: String) -> some View {
+        Button { perform(.save) } label: {
+            Text(title).font(.subheadline.weight(.bold)).foregroundStyle(Theme.ground)
+                .lineLimit(1).minimumScaleFactor(0.85)
+                .padding(.horizontal, 16).frame(minHeight: 40)
+                .background(Theme.text, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSave)
+        .opacity(canSave ? 1 : 0.45)
+        .accessibilityIdentifier("recordings.save")
+    }
+
+    private var share: some View {
+        Button { perform(.share) } label: {
+            Image(systemName: "square.and.arrow.up").font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+                .frame(width: 44, height: 44)
+                .background(Theme.line, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Share")
+        .accessibilityIdentifier("recordings.share")
+    }
+
+    private var title: String { recap.map { Self.unbroken($0.title) } ?? "Recording" }
+
+    /// A score never splits across lines: "RIVERSIDE 0–2 / NORTHSHORE", not "RIVERSIDE 0– / 2".
+    private static func unbroken(_ text: String) -> String { text.replacingOccurrences(of: "–", with: "\u{2060}–\u{2060}") }
+
+    /// "8:55 AM · 1080p", plus the space it takes while it's only on this phone.
+    private var details: String {
+        var parts = [entry.createdAt.formatted(date: .omitted, time: .shortened)]
         if let resolution = entry.resolutionLabel { parts.append(resolution) }
-        parts.append(ByteCountFormatter.string(fromByteCount: entry.byteCount, countStyle: .file))
-        if let recap, !recap.setScores.isEmpty { parts.append(recap.setScores) }
+        if state != .inPhotos && entry.byteCount > 0 {
+            parts.append(ByteCountFormatter.string(fromByteCount: entry.byteCount, countStyle: .file))
+        }
         return parts.joined(separator: " · ")
     }
 
-    private func action(_ title: String, _ kind: RecordingsView.Action, icon: String, iconOnly: Bool = false) -> some View {
-        Button { perform(kind) } label: {
-            Group {
-                if working == kind { ProgressView().tint(Theme.text) }
-                else if iconOnly { Image(systemName: icon) }
-                else { Label(title, systemImage: icon) }
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: iconOnly ? 52 : .infinity, minHeight: 44)
-            .background(Theme.line, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("recordings.\(kind)")
-    }
-}
-
-enum PhotoSaver {
-    static func save(_ url: URL) async -> String {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else {
-            return "Scorebug can't add to Photos. Allow it in Settings › Privacy › Photos."
-        }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.creationRequestForAssetFromVideo(atFileURL: url)
-            }
-            return "Saved to Photos."
-        } catch {
-            return "Couldn't save to Photos: \(error.localizedDescription)"
-        }
+    private var length: String {
+        Duration.seconds(entry.duration.rounded()).formatted(entry.duration >= 3600 ? .time(pattern: .hourMinuteSecond) : .time(pattern: .minuteSecond))
     }
 }
 
@@ -203,7 +311,7 @@ struct ActivitySheet: UIViewControllerRepresentable {
 
 /// The system player, in any orientation the phone is held.
 private struct RecordingPlayer: View {
-    let playback: ArchivePlayback
+    let playback: Playback
     @State private var player: AVPlayer?
     @Environment(\.dismiss) private var dismiss
     var body: some View {

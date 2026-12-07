@@ -10,7 +10,7 @@ final class FileFixtureCameraSourceTests: XCTestCase {
         let movie = try await FileSourceTestMovie.make(frames: 30)
         defer { movie.remove() }
         let source = FileFixtureCameraSource(url: movie.url, profile: profile)
-        let model = FilmModel(library: RecordingLibrary(rootDirectory: movie.root.appendingPathComponent("library")),
+        let model = FilmModel(library: RecordingLibrary(rootDirectory: movie.root.appendingPathComponent("library"), importer: FakeImporter()),
                               profile: profile, sourceFactory: { source })
         let gate = FilmTestGate()
         var exports: [(String, FileFixtureStatistics)] = []
@@ -338,7 +338,9 @@ final class FileFixtureCameraSourceTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(source.statistics.videoFrames, 10)
         let recovered = try await recording.stop()
-        let export = try await ArchiveExporter().export(recovered, to: movie.root.appendingPathComponent("export.mp4"))
+        let assembled = movie.root.appendingPathComponent("assembled.mp4")
+        try recovered.assemble(to: assembled)
+        let export = try await MediaSampleCount.read(assembled)
         XCTAssertGreaterThanOrEqual(export.videoFrames, 10)
         XCTAssertLessThan(export.videoFrames, Int64(frames))
         XCTAssertEqual(export.videoFrames, source.statistics.videoFrames)

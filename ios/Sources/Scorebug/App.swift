@@ -61,6 +61,8 @@ struct ScorebugApp: App {
         _film = StateObject(wrappedValue: film)
         _streaming = StateObject(wrappedValue: streaming)
         let preferences = AppPreferences()
+        // Each video goes to Photos named for the match it filmed.
+        film.recordingTitle = { [preferences] in preferences.recordingMatches[$0]?.recordingTitle }
         _camera = StateObject(wrappedValue: CameraModel(backend: backend, preferences: preferences))
         var server = try! ScoringEndpoint(ScorebugService.url.absoluteString)
         #if DEBUG
