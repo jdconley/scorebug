@@ -19,11 +19,50 @@ import XCTest
     }
 }
 
+/// Stands in for `DCAppAttestService`.
+@MainActor final class FakeAttester: DeviceAttester {
+    var fails = false
+    var challenges: [String] = []
+    func attest(challenge: String) async throws -> (keyId: String, attestation: Data) {
+        challenges.append(challenge)
+        if fails { throw URLError(.notConnectedToInternet) }
+        return (Data(repeating: UInt8(challenges.count), count: 32).base64EncodedString(), Data("attestation".utf8))
+    }
+}
+
+/// Stands in for the Sign in with Apple sheet. Its identity token carries the hashed nonce,
+/// which the fake server checks against the raw nonce the app sends.
+@MainActor final class FakeAppleSheet: AppleSignInSheet {
+    /// Who signs in; nil closes the sheet.
+    var subject: String? = "001.sam"
+    var email: String? = "sam@privaterelay.appleid.com"
+    var givenName: String? = "Sam"
+    var familyName: String? = "Lee"
+    func signIn(nonce hashed: String) async throws -> AppleCredential {
+        guard let subject else { throw SignInBrowserError.cancelled }
+        return AppleCredential(identityToken: "apple|\(subject)|\(email ?? "")|\(hashed)", authorizationCode: "code",
+                               givenName: givenName, familyName: familyName)
+    }
+}
+
+/// An app talking to `server`, with fakes for Google, Apple and App Attest.
+@MainActor func makeTestApp(server: FakeScorebugServer, store: SecureStore = MemorySecureStore(),
+                            defaults: UserDefaults = UserDefaults(suiteName: UUID().uuidString)!,
+                            browser: FakeSignInBrowser? = nil, attester: FakeAttester? = nil,
+                            apple: FakeAppleSheet? = nil, newID: (() -> String)? = nil) -> AppModel {
+    AppModel(store: store, preferences: AppPreferences(defaults: defaults), server: try! ScoringEndpoint("https://scorebug.live"),
+             clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) },
+             browser: browser ?? FakeSignInBrowser(server: server), attester: attester ?? FakeAttester(), apple: apple ?? FakeAppleSheet(),
+             deviceName: { "JD's iPhone" }, newID: newID ?? { UUID().uuidString.lowercased() })
+}
+
 @MainActor final class AppModelTests: XCTestCase {
     private var server: FakeScorebugServer!
     private var store: MemorySecureStore!
     private var defaults: UserDefaults!
     private var browser: FakeSignInBrowser!
+    private var attester: FakeAttester!
+    private var apple: FakeAppleSheet!
     private var ids: [String] = []
 
     override func setUp() async throws {
@@ -31,7 +70,14 @@ import XCTest
         store = MemorySecureStore()
         defaults = UserDefaults(suiteName: "scorebug.tests.\(UUID().uuidString)")!
         browser = FakeSignInBrowser(server: server)
+        attester = FakeAttester()
+        apple = FakeAppleSheet()
         ids = (1...20).map { "00000000-0000-4000-8000-\(String(format: "%012d", $0))" }
+    }
+
+    private func makeApp() -> AppModel {
+        makeTestApp(server: server, store: store, defaults: defaults, browser: browser, attester: attester, apple: apple,
+                    newID: { [unowned self] in ids.removeFirst() })
     }
 
     private func factory() -> AppModel.ClientFactory {
@@ -39,23 +85,119 @@ import XCTest
         return { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) }
     }
 
-    private func makeApp() -> AppModel {
-        AppModel(store: store, preferences: AppPreferences(defaults: defaults),
-                 server: try! ScoringEndpoint("https://scorebug.live"), clientFactory: factory(), browser: browser,
-                 deviceName: { "JD's iPhone" }, newID: { [unowned self] in ids.removeFirst() })
+    // MARK: First run
+
+    func testFirstLaunchMintsADeviceAccountAndShowsWelcome() async throws {
+        let app = makeApp()
+        XCTAssertEqual(app.route, .welcome)
+        XCTAssertNil(app.account)
+        let ready = await app.ensureAccount()
+        XCTAssertTrue(ready, String(describing: app.error))
+        XCTAssertEqual(app.route, .welcome, "no teams yet: create, join or sign in")
+        let account = try XCTUnwrap(app.account)
+        XCTAssertNil(account.person.email)
+        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), account, "the token lives in the Keychain")
+        XCTAssertEqual(attester.challenges, ["challenge-1"], "the key is attested against the server's challenge")
+        let device = await server.requests.first { $0.path == "/v1/auth/device" }
+        XCTAssertNil(device?.token)
+        XCTAssertEqual(device?.body?["deviceName"] as? String, "JD's iPhone")
+        XCTAssertFalse(app.canSignOut, "a device account has nothing to sign back in with")
+
+        let again = await app.ensureAccount()
+        XCTAssertTrue(again)
+        XCTAssertEqual(app.account, account, "one device account per install")
+        XCTAssertEqual(makeApp().account, account)
     }
 
-    // MARK: Sign in
-
-    func testSignInWithGoogleExchangesTheTicketWithThePKCEVerifierAndKeepsTheToken() async throws {
-        await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
+    func testAttestationFailureLeavesWelcomeWithAnErrorAndSignInStillWorks() async throws {
+        attester.fails = true
         let app = makeApp()
-        XCTAssertEqual(app.route, .signIn)
-        await app.signIn()
-        XCTAssertEqual(app.route, .home, String(describing: app.error))
+        let ready = await app.ensureAccount()
+        XCTAssertFalse(ready)
+        XCTAssertNotNil(app.error)
+        XCTAssertNil(app.account)
+        XCTAssertEqual(app.route, .welcome)
+
+        await app.signInWithApple()
         XCTAssertNil(app.error)
+        XCTAssertEqual(app.account?.person.email, "sam@privaterelay.appleid.com")
+        let signIn = await server.requests.first { $0.path == "/v1/auth/apple" }
+        XCTAssertNil(signIn?.token, "no device account, no bearer")
+    }
+
+    func testARefusedAttestationExplainsItself() async {
+        await server.set(refuseAttestation: true)
+        let app = makeApp()
+        let ready = await app.ensureAccount()
+        XCTAssertFalse(ready)
+        XCTAssertNotNil(app.error)
+        XCTAssertNil(app.account)
+        let retried = await app.ensureAccount()
+        XCTAssertTrue(retried, "a fresh challenge and key on the next try")
+    }
+
+    func testCreatingTheFirstTeamLandsOnHome() async {
+        let app = makeApp()
+        let home = HomeModel(clientFactory: factory())
+        let id = await home.createTeam(name: "Cascade 14 Black", app: app)
+        XCTAssertNotNil(id, String(describing: home.error))
+        XCTAssertNotNil(app.account, "creating a team makes the device account first")
+        XCTAssertEqual(app.route, .home)
+        XCTAssertEqual(makeApp().route, .home, "a relaunch goes straight home")
+    }
+
+    // MARK: Sign in and linking
+
+    func testAppleSignInSendsTheDeviceTokenAndKeepsTheNewOne() async throws {
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        let device = try XCTUnwrap(app.account)
+        await app.signInWithApple()
+        XCTAssertNil(app.error)
+        let request = await server.requests.first { $0.path == "/v1/auth/apple" }
+        XCTAssertEqual(request?.token, device.token, "the device account is the one Apple links to")
+        XCTAssertEqual(request?.body?["givenName"] as? String, "Sam")
+        XCTAssertNotEqual(request?.body?["nonce"] as? String, nil)
+        let account = try XCTUnwrap(app.account)
+        XCTAssertNotEqual(account.token, device.token)
+        XCTAssertEqual(account.person.id, device.person.id)
+        XCTAssertEqual(account.person.name, "Sam Lee")
+        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), account)
+        XCTAssertEqual(app.me?.identities.map(\.provider), [.apple])
+        XCTAssertTrue(app.canSignOut)
+    }
+
+    func testAppleSignInToAnAccountWithTeamsMovesOverAndGoesHome() async throws {
+        await server.addTeam("t1", name: "Cascade 14 Black", member: "p-coach", role: .owner)
+        await server.addAppleAccount(subject: "001.sam", email: "sam@privaterelay.appleid.com", team: "t1")
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        await app.signInWithApple()
+        XCTAssertNil(app.error)
+        XCTAssertEqual(app.account?.person.id, "p-apple-001.sam")
+        XCTAssertEqual(app.route, .home)
+        XCTAssertEqual(app.teams.map(\.id), ["t1"])
+    }
+
+    func testClosingTheAppleSheetIsNotAnError() async {
+        apple.subject = nil
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        let device = app.account
+        await app.signInWithApple()
+        XCTAssertNil(app.error)
+        XCTAssertEqual(app.account, device)
+    }
+
+    func testGoogleSignInExchangesTheTicketWithThePKCEVerifierAndTheDeviceToken() async throws {
+        await server.signedIn("jd@example.com", token: "other-phone", team: "t1")
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        let device = try XCTUnwrap(app.account)
+        await app.signInWithGoogle()
+        XCTAssertNil(app.error)
+        XCTAssertEqual(app.route, .home)
         XCTAssertEqual(app.account?.person.email, "jd@example.com")
-        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), app.account, "the token lives in the Keychain")
         XCTAssertEqual(app.teams.map(\.name), ["Cascade 14 Black"])
 
         let start = try XCTUnwrap(browser.opened.first)
@@ -65,9 +207,9 @@ import XCTest
         XCTAssertEqual(challenge?.count, 43, "only the S256 challenge goes through the browser")
         let exchange = await server.requests.first { $0.path == "/v1/auth/session" }
         let verifier = try XCTUnwrap(exchange?.body?["verifier"] as? String)
-        XCTAssertNotEqual(verifier, challenge)
         XCTAssertEqual(PKCE.challenge(for: verifier), challenge)
         XCTAssertEqual(exchange?.body?["deviceName"] as? String, "JD's iPhone")
+        XCTAssertEqual(exchange?.token, device.token)
 
         let relaunched = makeApp()
         XCTAssertEqual(relaunched.route, .home)
@@ -75,21 +217,10 @@ import XCTest
         XCTAssertEqual(relaunched.deviceId, app.deviceId, "one device ID per install")
     }
 
-    func testAnyGoogleAccountSignsInWithoutATeam() async throws {
-        browser.email = "stranger@example.com"
-        let app = makeApp()
-        await app.signIn()
-        XCTAssertNil(app.error)
-        XCTAssertEqual(app.route, .home)
-        XCTAssertEqual(app.account?.person.email, "stranger@example.com")
-        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), app.account)
-        XCTAssertEqual(app.teams, [])
-    }
-
-    func testClosingTheSignInSheetIsNotAnError() async {
+    func testClosingTheGoogleSheetIsNotAnError() async {
         browser.email = nil
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         XCTAssertNil(app.error)
         XCTAssertNil(app.account)
     }
@@ -101,37 +232,72 @@ import XCTest
                                             as: "jd@example.com")
         guard case .ok(let ticket)? = SignInCallback(url: stolen) else { return XCTFail() }
         do {
-            _ = try await app.client.createSession(ticket: ticket, verifier: PKCE.make().verifier, deviceName: "x")
+            _ = try await app.client.createSession(ticket: ticket, verifier: PKCE.make().verifier, deviceName: "x", token: nil)
             XCTFail("a ticket is useless without its verifier")
         } catch let error as MatchClientError { XCTAssertEqual(error, .unauthorized) }
     }
 
-    func testSignOutRevokesTheTokenAndReturnsToSignIn() async throws {
+    func testAnAppleIDOnAnotherAccountExplainsItself() async throws {
+        await server.addAppleAccount(subject: "001.sam", email: nil)
         let app = makeApp()
-        await app.signIn()
-        let token = try XCTUnwrap(app.account?.token)
-        await app.signOut()
-        XCTAssertEqual(app.route, .signIn)
-        XCTAssertNil(app.account)
-        XCTAssertNil(try store.value(Account.self, for: StoreKey.account))
-        let revoked = await server.revokedSessions
-        XCTAssertEqual(revoked, [token])
+        await app.signInWithGoogle()
+        let google = try XCTUnwrap(app.account)
+        await app.signInWithApple()
+        XCTAssertEqual(app.error, "That Apple ID is already used by another Scorebug account. Sign out, then sign in with Apple to use it.")
+        XCTAssertEqual(app.account, google, "still signed in as before")
     }
 
-    func testDeleteAccountDeletesOnTheServerAndForgetsTheAccount() async throws {
+    func testRenameUpdatesTheName() async {
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        let renamed = await app.rename("  Sam ")
+        XCTAssertTrue(renamed)
+        XCTAssertEqual(app.account?.person.name, "Sam")
+        XCTAssertEqual(app.me?.person.name, "Sam")
+        let empty = await app.rename("   ")
+        XCTAssertFalse(empty)
+    }
+
+    // MARK: Sign out and deletion
+
+    func testSignOutMintsAFreshDeviceAccount() async throws {
+        let app = makeApp()
+        await app.signInWithGoogle()
+        let token = try XCTUnwrap(app.account?.token)
+        let person = try XCTUnwrap(app.account?.person.id)
+        await app.signOut()
+        XCTAssertEqual(app.route, .welcome)
+        let fresh = try XCTUnwrap(app.account)
+        XCTAssertNil(fresh.person.email)
+        XCTAssertNotEqual(fresh.person.id, person)
+        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), fresh)
+        let revoked = await server.revokedSessions
+        XCTAssertTrue(revoked.contains(token))
+    }
+
+    func testSignOutIsNotOfferedToADeviceOnlyAccount() async throws {
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        let device = try XCTUnwrap(app.account)
+        XCTAssertFalse(app.canSignOut)
+        await app.signOut()
+        XCTAssertEqual(app.account, device, "signing out would lose a device account's teams for good")
+        let revoked = await server.revokedSessions
+        XCTAssertEqual(revoked, [])
+    }
+
+    func testDeleteAccountDeletesOnTheServerAndMintsAFreshOne() async throws {
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         let token = try XCTUnwrap(app.account?.token)
         let deleted = await app.deleteAccount()
         XCTAssertTrue(deleted)
         XCTAssertNil(app.error)
-        XCTAssertEqual(app.route, .signIn)
-        XCTAssertNil(app.account)
-        XCTAssertNil(app.me)
-        XCTAssertNil(try store.value(Account.self, for: StoreKey.account))
-        let request = await server.requests.last
-        XCTAssertEqual(request?.method, "DELETE")
+        XCTAssertEqual(app.route, .welcome)
+        XCTAssertNil(app.account?.person.email, "a fresh device account")
+        XCTAssertEqual(app.teams, [])
+        let request = await server.requests.first { $0.method == "DELETE" }
         XCTAssertEqual(request?.path, "/v1/me")
         let stillSignedIn = await server.sessions[token]
         XCTAssertNil(stillSignedIn)
@@ -139,21 +305,30 @@ import XCTest
         XCTAssertNil(team, "a team only they were on is gone")
     }
 
+    func testADeviceAccountCanBeDeleted() async throws {
+        let app = makeApp()
+        _ = await app.ensureAccount()
+        let device = try XCTUnwrap(app.account)
+        let deleted = await app.deleteAccount()
+        XCTAssertTrue(deleted)
+        XCTAssertNotEqual(app.account?.person.id, device.person.id)
+    }
+
     func testDeleteAccountKeepsTheAccountWhenTheServerFails() async throws {
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
+        let account = app.account
         await server.set(failNextWith: .notConnectedToInternet)
         let deleted = await app.deleteAccount()
         XCTAssertFalse(deleted)
         XCTAssertNotNil(app.error)
-        XCTAssertNotNil(app.account)
-        XCTAssertEqual(app.route, .home)
-        XCTAssertNotNil(try store.value(Account.self, for: StoreKey.account))
+        XCTAssertEqual(app.account, account)
+        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), account)
     }
 
     func testDeleteAccountIsRefusedMidMatch() async {
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         app.begin(MatchSession(kind: .scoring, endpoint: "https://scorebug.live",
                                credential: MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t"),
                                recordOnly: true, layout: CourtLayout(), startedAt: Date(), teamId: "t1"))
@@ -166,21 +341,23 @@ import XCTest
 
     func testARevokedTokenSignsOutOnTheNextRefresh() async throws {
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
+        let person = app.account?.person.id
         await server.revoke(token: try XCTUnwrap(app.account?.token))
         await app.refreshMe()
-        XCTAssertNil(app.account)
-        XCTAssertEqual(app.route, .signIn)
+        XCTAssertEqual(app.route, .welcome)
+        XCTAssertNotEqual(app.account?.person.id, person, "a fresh device account")
         XCTAssertEqual(app.error, "You've been signed out. Sign in again.")
     }
 
-    func testDebugServerOverrideSignsOut() async throws {
+    func testDebugServerOverrideForgetsTheAccount() async throws {
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         XCTAssertFalse(app.useServer("http://public.example.com"))
         XCTAssertNotNil(app.account, "an invalid address changes nothing")
         XCTAssertTrue(app.useServer("http://localhost:8787"))
         XCTAssertNil(app.account)
+        XCTAssertEqual(app.route, .welcome)
         XCTAssertEqual(app.server.url.absoluteString, "http://localhost:8787")
         XCTAssertEqual(app.preferences.serverOverride, "http://localhost:8787")
         XCTAssertEqual(app.client.signInURL(challenge: "c").host, "localhost")
@@ -192,27 +369,27 @@ import XCTest
 
     // MARK: Team invites
 
-    func testTeamInviteLinkWhenSignedOutSignsInWithTheInvite() async {
+    func testTeamInviteLinkJoinsWithTheDeviceAccount() async throws {
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         await server.addTeamInvite(code: "ABCD2345", teamId: "t1")
-        browser.email = "mom@example.com"
         let app = makeApp()
         XCTAssertTrue(app.open("https://scorebug.live/invite/ABCD-2345"))
         XCTAssertEqual(app.pendingLink, .teamInvite(code: "ABCD2345"), "a link never joins without a tap")
         XCTAssertNil(app.account)
-        await app.confirmPendingLink()
+        await app.confirmPendingLink(name: "Mom")
         XCTAssertEqual(app.route, .home, String(describing: app.error))
         XCTAssertEqual(app.teams.map(\.id), ["t1"])
         XCTAssertEqual(app.teams.first?.role, .member)
-        let start = browser.opened.last.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
-        XCTAssertEqual(start?.queryItems?.first { $0.name == "invite" }?.value, "ABCD2345")
+        XCTAssertNil(app.account?.person.email, "no sign-in needed to join")
+        XCTAssertEqual(app.account?.person.name, "Mom", "teammates see the name")
+        XCTAssertTrue(browser.opened.isEmpty)
     }
 
     func testTeamInviteWhenSignedInAcceptsIt() async {
         await server.addTeam("t2", name: "Summit 14 Red", member: "p-coach", role: .owner)
         await server.addTeamInvite(code: "WXYZ2345", teamId: "t2")
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         XCTAssertTrue(app.open("https://scorebug.live/invite/wxyz2345"))
         await app.confirmPendingLink()
         XCTAssertEqual(app.teams.map(\.name), ["Summit 14 Red"])
@@ -224,10 +401,9 @@ import XCTest
         await server.addTeam("t2", name: "Summit 14 Red", member: "p-coach", role: .owner)
         await server.addTeamInvite(code: "WXYZ2345", teamId: "t2", email: "dad@example.com")
         let app = makeApp()
-        await app.signIn()
         let joined = await app.join(text: "WXYZ-2345")
         XCTAssertFalse(joined)
-        XCTAssertEqual(app.error, "That invite is for a different Google account. Sign in with the email it was sent to.")
+        XCTAssertEqual(app.error, "That invite was sent to a different email. Sign in with that account, then open the invite again.")
         let unknown = await app.acceptTeamInvite(code: "ZZZZ2345")
         XCTAssertFalse(unknown)
         XCTAssertEqual(app.error, "That team invite didn't work. Ask the team owner for a new link.")
@@ -256,7 +432,7 @@ import XCTest
         XCTAssertNil(app.account, "a match code never signs anyone in")
 
         app.finish(lastSnapshot: nil)
-        XCTAssertEqual(app.route, .signIn, "a signed-out scorer goes back to sign in")
+        XCTAssertEqual(app.route, .welcome, "a phone with no team goes back to welcome")
     }
 
     func testBareCodeAndBadInput() async {
@@ -287,8 +463,9 @@ import XCTest
     // MARK: Sessions
 
     func testSessionSurvivesRelaunchAndLayoutIsSaved() async {
+        await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         let credential = MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t")
         app.begin(MatchSession(kind: .filming, endpoint: "https://scorebug.live", credential: credential,
                                recordOnly: false, layout: CourtLayout(), startedAt: Date(), teamId: "t1"))
@@ -313,7 +490,7 @@ import XCTest
 
     func testSignOutIsRefusedMidMatch() async {
         let app = makeApp()
-        await app.signIn()
+        await app.signInWithGoogle()
         app.begin(MatchSession(kind: .scoring, endpoint: "https://scorebug.live",
                                credential: MatchCredential(gameId: "m1", deviceId: "d", role: .score, token: "t"),
                                recordOnly: true, layout: CourtLayout(), startedAt: Date(), teamId: "t1"))
@@ -333,11 +510,8 @@ import XCTest
         let server = server!
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         await server.addTeam("t2", name: "Summit 14 Red", member: "p-jd", role: .member)
-        app = AppModel(store: MemorySecureStore(), preferences: AppPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!),
-                       server: try ScoringEndpoint("https://scorebug.live"),
-                       clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) },
-                       browser: FakeSignInBrowser(server: server), deviceName: { "Phone" })
-        await app.signIn()
+        app = makeTestApp(server: server)
+        await app.signInWithGoogle()
     }
 
     private func makeHome() -> HomeModel {
@@ -396,11 +570,8 @@ import XCTest
         let server = server!
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         await server.signedIn("mom@example.com", token: "mom-token", team: "t1", role: .member)
-        app = AppModel(store: MemorySecureStore(), preferences: AppPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!),
-                       server: try ScoringEndpoint("https://scorebug.live"),
-                       clientFactory: { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) },
-                       browser: FakeSignInBrowser(server: server), deviceName: { "Phone" })
-        await app.signIn()
+        app = makeTestApp(server: server)
+        await app.signInWithGoogle()
     }
 
     private func makeTeam() -> TeamModel {

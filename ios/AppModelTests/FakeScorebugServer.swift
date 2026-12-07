@@ -1,8 +1,8 @@
 import Foundation
 import ScorebugCore
 
-/// A tiny in-memory stand-in for the hosted Worker: Google sign-in (tickets and PKCE),
-/// sessions, `/v1/me`, teams and invites, team match routes, scoring commands and match
+/// A tiny in-memory stand-in for the hosted Worker: device accounts, Sign in with Apple,
+/// Google sign-in (tickets and PKCE), linking and merging, sessions, `/v1/me`, teams and invites, team match routes, scoring commands and match
 /// codes, with the same volleyball rules as the server.
 actor FakeScorebugServer {
     struct Match {
@@ -16,9 +16,17 @@ actor FakeScorebugServer {
         var roles: [String: TeamRole] // personId → role
     }
     var people: [String: Person] = [:] // personId → person
+    /// "google:<email>" or "apple:<subject>" → personId
+    var identities: [String: String] = [:]
+    var identityEmails: [String: String?] = [:]
     var sessions: [String: String] = [:] // token → personId
     var revokedSessions: [String] = []
-    var tickets: [String: (personId: String, challenge: String)] = [:]
+    var tickets: [String: (email: String, challenge: String)] = [:]
+    var deviceChallenges: Set<String> = []
+    /// Refuse the next device attestation, as the Worker does a forged one.
+    var refuseAttestation = false
+    private var issuedCount = 0
+    private func nextNumber() -> Int { issuedCount += 1; return issuedCount }
     var teams: [String: FakeTeam] = [:]
     var teamInvites: [String: (id: String, teamId: String, email: String?)] = [:] // code → invite
     var matchTeams: [String: String] = [:] // gameId → teamId
@@ -32,12 +40,21 @@ actor FakeScorebugServer {
     var matches: [String: Match] = [:]
     var credentials: [String: MatchCredential] = [:] // token → credential
     var inviteCodes: [String: String] = [:] // code → gameId
-    var requests: [(method: String, path: String, body: [String: Any]?)] = []
+    var requests: [(method: String, path: String, body: [String: Any]?, token: String?)] = []
     var dropNextReply = false
     var failNextWith: URLError.Code?
     var creationBodies: [[String: Any]] = []
 
     func set(dropNextReply: Bool) { self.dropNextReply = dropNextReply }
+    func set(refuseAttestation: Bool) { self.refuseAttestation = refuseAttestation }
+    /// Someone else's account that already uses this Apple ID.
+    func addAppleAccount(subject: String, email: String?, team teamId: String? = nil) {
+        let person = Person(id: "p-apple-\(subject)", email: email, name: "Apple \(subject)", picture: nil)
+        people[person.id] = person
+        identities["apple:\(subject)"] = person.id
+        identityEmails["apple:\(subject)"] = email
+        if let teamId { addTeam(teamId, name: teams[teamId]?.team.name ?? "Team", member: person.id, role: .owner) }
+    }
     func set(failNextWith code: URLError.Code?) { failNextWith = code }
     func addMatch(_ snapshot: MatchSnapshot, team teamId: String? = nil) {
         matches[snapshot.id] = Match(snapshot: snapshot)
@@ -82,26 +99,67 @@ actor FakeScorebugServer {
                 "status": entry.connection.status.rawValue, "connectedBy": entry.personId]
     }
 
+    /// The Google account `email`'s person, made on first use (`p-<local part>`).
     private func person(for email: String) -> Person {
-        if let existing = people.values.first(where: { $0.email == email }) { return existing }
+        if let id = identities["google:\(email)"], let existing = people[id] { return existing }
         let person = Person(id: "p-\(email.split(separator: "@")[0])", email: email, name: email.split(separator: "@")[0].capitalized, picture: nil)
         people[person.id] = person
+        identities["google:\(email)"] = person.id
+        identityEmails["google:\(email)"] = email
         return person
     }
 
     /// Google's consent screen and the Worker's callback in one step: what
-    /// `ASWebAuthenticationSession` hands back for `url` when `email` signs in.
+    /// `ASWebAuthenticationSession` hands back for `url` when `email` signs in. The person
+    /// is decided when the app redeems the ticket, as on the Worker.
     func authorize(_ url: URL, as email: String?) -> URL {
         guard let email else { return URL(string: "scorebug://auth?status=cancelled")! }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let challenge = items.first { $0.name == "challenge" }?.value ?? ""
-        let invite = items.first { $0.name == "invite" }?.value.flatMap(TeamInviteCode.normalize)
-        let link = invite.flatMap { teamInvites[$0] }.flatMap { $0.email == nil || $0.email == email ? $0 : nil }
-        let person = person(for: email)
-        if let link { addTeam(link.teamId, name: teams[link.teamId]?.team.name ?? "Team", member: person.id, role: teams[link.teamId]?.roles[person.id] ?? .member) }
         let ticket = String(repeating: "t", count: 40) + String(format: "%03d", tickets.count)
-        tickets[ticket] = (person.id, challenge)
+        tickets[ticket] = (email, challenge)
         return URL(string: "scorebug://auth?status=ok&ticket=\(ticket)")!
+    }
+
+    /// The Worker's `linkIdentity` and `issueSession`: the identity's owner, else the session's
+    /// person (linking it), else a new person. A device-only session merges into an owner.
+    private func signIn(_ key: String, email: String?, name: String?, current token: String?, deviceName: Any?) -> (Int, Any) {
+        let current = signedInPerson(token)
+        let provider = String(key.split(separator: ":")[0])
+        let linked = { (id: String) in self.identities.filter { $0.value == id }.map(\.key) }
+        var person: Person
+        if let ownerId = identities[key], let owner = people[ownerId] {
+            if let current, current.id != owner.id {
+                guard linked(current.id).isEmpty else { return (409, ["error": "identity_in_use"]) }
+                for (id, var team) in teams {
+                    guard let role = team.roles.removeValue(forKey: current.id) else { continue }
+                    team.roles[owner.id] = team.roles[owner.id] == .owner ? .owner : role
+                    teams[id] = team
+                }
+                sessions = sessions.filter { $0.value != current.id }
+                people[current.id] = nil
+            }
+            person = owner
+        } else if let current {
+            guard !linked(current.id).contains(where: { $0.hasPrefix("\(provider):") }) else { return (409, ["error": "provider_linked"]) }
+            person = current
+            if person.email == nil { person.email = email }
+            if person.name == nil { person.name = name }
+            people[person.id] = person
+            identities[key] = person.id
+            identityEmails[key] = email
+        } else if provider == "google", let email {
+            person = self.person(for: email)
+        } else {
+            person = Person(id: "p-\(key.replacingOccurrences(of: ":", with: "-"))", email: email, name: name, picture: nil)
+            people[person.id] = person
+            identities[key] = person.id
+            identityEmails[key] = email
+        }
+        if let token, current != nil { sessions[token] = nil; revokedSessions.append(token) }
+        let issued = "session-\(nextNumber())"
+        sessions[issued] = person.id
+        return (200, ["token": issued, "person": encode(person), "serverTime": Self.now()])
     }
     func snapshot(_ id: String) -> MatchSnapshot? { matches[id]?.snapshot }
     func issueCredential(gameId: String, deviceId: String, role: MatchRole) -> MatchCredential {
@@ -125,8 +183,8 @@ actor FakeScorebugServer {
         let path = request.url!.path
         let method = request.httpMethod ?? "GET"
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        requests.append((method, path, body))
         let token = request.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Bearer ", with: "")
+        requests.append((method, path, body, token))
         let (status, object) = route(method: method, path: path, body: body ?? [:], token: token)
         if dropNextReply { dropNextReply = false; throw URLError(.networkConnectionLost) }
         let data = status == 204 ? Data() : try JSONSerialization.data(withJSONObject: object)
@@ -140,13 +198,44 @@ actor FakeScorebugServer {
     private func route(method: String, path: String, body: [String: Any], token: String?) -> (Int, Any) {
         let parts = path.split(separator: "/").map(String.init) // ["v1", ...]
         switch (method, Array(parts.dropFirst())) {
+        case ("POST", ["auth", "device", "challenge"]):
+            let challenge = "challenge-\(deviceChallenges.count + 1)"
+            deviceChallenges.insert(challenge)
+            return (200, ["challenge": challenge])
+        case ("POST", ["auth", "device"]):
+            guard deviceChallenges.remove(body["challenge"] as? String ?? "") != nil else { return (401, ["error": "challenge_invalid"]) }
+            guard !refuseAttestation, body["keyId"] is String, !(body["attestation"] as? String ?? "").isEmpty else {
+                refuseAttestation = false
+                return (401, ["error": "attestation_invalid"])
+            }
+            let person = Person(id: "device-\(nextNumber())", email: nil, name: nil, picture: nil)
+            people[person.id] = person
+            let issued = "session-\(nextNumber())"
+            sessions[issued] = person.id
+            return (201, ["token": issued, "person": encode(person), "serverTime": Self.now()])
+        case ("POST", ["auth", "apple"]):
+            // The fake identity token is `apple|<subject>|<email>|<hashed nonce>`.
+            let parts = (body["identityToken"] as? String ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 4, parts[0] == "apple", parts[3] == AppleNonce.hash(body["nonce"] as? String ?? "") else {
+                return (401, ["error": "apple_token_invalid"])
+            }
+            let name = [body["givenName"] as? String, body["familyName"] as? String].compactMap { $0 }.joined(separator: " ")
+            return signIn("apple:\(parts[1])", email: parts[2].isEmpty ? nil : parts[2], name: name.isEmpty ? nil : name,
+                          current: token, deviceName: body["deviceName"])
         case ("POST", ["auth", "session"]):
             let ticket = body["ticket"] as? String ?? "", verifier = body["verifier"] as? String ?? ""
-            guard let pending = tickets.removeValue(forKey: ticket), PKCE.challenge(for: verifier) == pending.challenge,
-                  let person = people[pending.personId] else { return (401, ["error": "ticket_invalid"]) }
-            let token = "session-\(sessions.count + 1)"
-            sessions[token] = person.id
-            return (200, ["token": token, "person": encode(person), "serverTime": Self.now()])
+            guard let pending = tickets.removeValue(forKey: ticket), PKCE.challenge(for: verifier) == pending.challenge else {
+                return (401, ["error": "ticket_invalid"])
+            }
+            return signIn("google:\(pending.email)", email: pending.email, name: pending.email.split(separator: "@")[0].capitalized,
+                          current: token, deviceName: body["deviceName"])
+        case ("PATCH", ["me"]):
+            guard var person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
+            let name = (body["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let name, name.isEmpty || name.count > 64 { return (400, ["error": "invalid_request"]) }
+            person.name = name
+            people[person.id] = person
+            return (200, ["person": encode(person), "serverTime": Self.now()])
         case ("DELETE", ["auth", "session"]):
             guard let token, sessions.removeValue(forKey: token) != nil else { return (401, ["error": "unauthorized"]) }
             revokedSessions.append(token)
@@ -155,6 +244,7 @@ actor FakeScorebugServer {
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             sessions = sessions.filter { $0.value != person.id }
             people[person.id] = nil
+            identities = identities.filter { $0.value != person.id }
             connections = connections.filter { $0.value.personId != person.id }
             for (id, var team) in teams {
                 team.roles[person.id] = nil
@@ -168,7 +258,10 @@ actor FakeScorebugServer {
             let mine = teams.values.sorted { $0.team.id < $1.team.id }.compactMap { team in
                 team.roles[person.id].map { TeamMembership(team: team.team, role: $0) }
             }
-            return (200, ["person": encode(person), "teams": encode(mine), "serverTime": Self.now()])
+            let linked = identities.filter { $0.value == person.id }.keys.sorted().map { key in
+                ["provider": String(key.split(separator: ":")[0]), "email": (identityEmails[key] ?? nil) ?? NSNull()] as [String: Any]
+            }
+            return (200, ["person": encode(person), "identities": linked, "teams": encode(mine), "serverTime": Self.now()])
         case ("POST", ["teams"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             let id = "team-\(teams.count + 1)"
@@ -255,7 +348,7 @@ actor FakeScorebugServer {
         switch (method, Array(p.dropFirst(2))) {
         case ("GET", []):
             let members = team.roles.sorted { ($0.value == .owner ? 0 : 1, $0.key) < ($1.value == .owner ? 0 : 1, $1.key) }.map { id, role in
-                ["personId": id, "name": people[id]?.name ?? NSNull(), "email": people[id]?.email ?? "", "role": role.rawValue] as [String: Any]
+                ["personId": id, "name": people[id]?.name ?? NSNull(), "email": (people[id]?.email).map { $0 as Any } ?? NSNull(), "role": role.rawValue] as [String: Any]
             }
             var result: [String: Any] = ["team": encode(team.team), "role": role.rawValue, "members": members,
                                          "youtube": teamYouTube(team.team.id), "serverTime": Self.now()]
