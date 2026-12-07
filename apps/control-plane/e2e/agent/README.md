@@ -9,6 +9,7 @@ All commands run from `apps/control-plane`.
 ## 1. Start the worker
 
 ```bash
+pnpm exec wrangler d1 migrations apply scorebug --local --persist-to /tmp/scorebug-e2e
 pnpm exec wrangler dev e2e/agent/dev-entry.ts --ip 127.0.0.1 --port 8787 \
   --local-upstream 127.0.0.1:8787 --persist-to /tmp/scorebug-e2e \
   --var PUBLIC_URL:http://127.0.0.1:8787 \
@@ -53,12 +54,14 @@ Then hand Claude Code the token and the link:
 
 ```bash
 TOKEN=$(node e2e/agent/client.mjs http://127.0.0.1:8787 token)
-claude -p "Add my team's matches from http://127.0.0.1:8798/tournament.html to Scorebug. My team is Coastline 14 Black." \
+claude -p "Add my team's matches from http://127.0.0.1:8798/tournament.html to Scorebug." \
+  --strict-mcp-config \
   --mcp-config "{\"mcpServers\":{\"scorebug\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/mcp\",\"headers\":{\"Authorization\":\"Bearer $TOKEN\"}}}}" \
   --allowedTools "mcp__scorebug__list_teams,mcp__scorebug__list_matches,mcp__scorebug__add_matches,Bash(curl:*)"
 ```
 
 `tournament.html` is a made-up event in Tucson, where clocks run on Arizona time (UTC−7 all year).
+The prompt doesn't name the team: the agent finds it with `list_teams`.
 Coastline plays three Saturday pool matches; it also works (refs) one match, and Sunday's bracket
 has only placeholders. A correct run adds exactly three matches:
 
