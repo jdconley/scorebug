@@ -19,6 +19,8 @@
     "APP_AUTH_REDIRECT": "scorebug://auth",
     // The app's App Store page, for the site's buttons. Empty shows "Coming soon".
     "APP_STORE_URL": "",
+    // The iPhone app (team ID and bundle ID): App Attest and Sign in with Apple check it.
+    "APPLE_APP_ID": "B222J9J7B8.live.scorebug.app",
     // A public value: Google shows it on every consent screen.
     "GOOGLE_CLIENT_ID": "131849544690-5snpsg1pqgf798tpd6igbdpq9sc09hcr.apps.googleusercontent.com",
     // Owns the per-match Stream live inputs.

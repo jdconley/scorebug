@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { adminCallback, adminRoutes } from './admin-page.js';
+import { appleAttestation, type DeviceAttestation } from './app-attest.js';
 import { authRoutes, callbackUrl, meRoutes } from './auth-routes.js';
 import { Directory } from './directory.js';
 import type { AppEnv, Env } from './env.js';
@@ -16,6 +17,8 @@ export type WorkerDeps = {
   google: GoogleOAuth;
   /** Defaults to the real (or test-overridden) adapter for the request's env. */
   youtube?: YouTubeApi;
+  /** App Attest verification; defaults to Apple's root and the app's APPLE_APP_ID. */
+  attestation?: DeviceAttestation;
   now?: () => number;
 };
 
@@ -41,7 +44,12 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   });
   app.route(
     '/v1/auth',
-    authRoutes(deps.google, adminCallback, youtubeCallback(deps.google, callbackUrl)),
+    authRoutes(
+      deps.google,
+      deps.attestation ?? appleAttestation(deps.env.APPLE_APP_ID),
+      adminCallback,
+      youtubeCallback(deps.google, callbackUrl),
+    ),
   );
   app.route(
     '/v1/youtube',

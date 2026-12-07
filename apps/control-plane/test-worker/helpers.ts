@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:test';
+import { appleAttestation, type DeviceAttestation } from '../src/worker/app-attest.js';
 import { createWorkerApp } from '../src/worker/app.js';
+import { base64, sha256, testAttestationCA } from './fake-attest.js';
 import { FakeGoogle } from './fake-google.js';
 
 const ORIGIN = 'https://scorebug.live';
@@ -22,10 +24,20 @@ export const freshIp = () => `198.51.100.${(ipCounter++ % 250) + 1}`;
 
 export type Harness = ReturnType<typeof harness>;
 
+/** One stand-in App Attest CA for the whole run: making P-384 keys takes a moment. */
+let attestCA: ReturnType<typeof testAttestationCA> | undefined;
+const ca = () => (attestCA ??= testAttestationCA());
+/** The real verifier, trusting the stand-in CA instead of Apple's root. */
+export const testAttestation: DeviceAttestation = {
+  async verify(p) {
+    return appleAttestation(env.APPLE_APP_ID, (await ca()).rootPem).verify(p);
+  },
+};
+
 export function harness() {
   const google = new FakeGoogle();
   const clock = { now: Date.now() };
-  const app = createWorkerApp({ env, google, now: () => clock.now });
+  const app = createWorkerApp({ env, google, attestation: testAttestation, now: () => clock.now });
   const ip = freshIp();
   const call = (path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
@@ -81,7 +93,29 @@ export function harness() {
     return { token: body.token, personId: body.person.id };
   }
 
-  return { app, google, clock, call, json, auth, callback, signIn };
+  /** The body a phone posts to /v1/auth/device for `challenge`. */
+  async function attestedDevice(challenge: string) {
+    const clientDataHash = await sha256(new TextEncoder().encode(challenge));
+    const { keyId, attestation } = await (
+      await ca()
+    ).attest({ appId: env.APPLE_APP_ID, clientDataHash });
+    return { challenge, keyId, attestation: base64(attestation) };
+  }
+
+  /** A fresh device account, as a first launch makes one. */
+  async function device(deviceName = 'Test iPhone') {
+    const issued = await call('/v1/auth/device/challenge', { method: 'POST' });
+    const { challenge } = (await issued.json()) as { challenge: string };
+    const response = await json('/v1/auth/device', {
+      ...(await attestedDevice(challenge)),
+      deviceName,
+    });
+    if (response.status !== 201) throw new Error(`device: ${response.status}`);
+    const body = (await response.json()) as { token: string; person: { id: string } };
+    return { token: body.token, personId: body.person.id };
+  }
+
+  return { app, google, clock, call, json, auth, callback, signIn, attestedDevice, device };
 }
 
 export async function count(table: string): Promise<number> {

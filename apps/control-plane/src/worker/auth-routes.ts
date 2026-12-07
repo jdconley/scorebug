@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { deleteAccount } from './account.js';
+import { AttestationError, type DeviceAttestation } from './app-attest.js';
 import type { Person, VerifiedIdentity } from './directory.js';
 import type { AppEnv, Env, PersonEnv } from './env.js';
 import { GoogleOAuthError, type GoogleIdentity, type GoogleOAuth } from './google.js';
@@ -12,8 +13,10 @@ import {
   normalizeTeamInviteCode,
   routeCodeHash,
   sha256Base64url,
+  signChallenge,
   signState,
   STATE_TTL_MS,
+  verifyChallenge,
   VERIFIER_PATTERN,
   verifyState,
   type OAuthState,
@@ -95,9 +98,54 @@ async function admit(
   return person;
 }
 
-export function authRoutes(google: GoogleOAuth, admin?: AdminCallback, youtube?: YouTubeCallback) {
+export function authRoutes(
+  google: GoogleOAuth,
+  attestation: DeviceAttestation,
+  admin?: AdminCallback,
+  youtube?: YouTubeCallback,
+) {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => (await limited(c, c.env.AUTH_LIMIT, 'auth')) ?? next());
+
+  app.post('/device/challenge', (c) =>
+    c.json({ challenge: signChallenge(c.env.SERVER_SECRET, c.var.directory.now()) }),
+  );
+
+  const deviceAccount = z
+    .object({
+      challenge: z.string().max(128),
+      keyId: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
+      attestation: z.base64().max(16_384),
+      deviceName: z.string().trim().min(1).max(64).optional(),
+    })
+    .strict();
+  /** First launch: a person with no identity, for a phone App Attest vouches for. */
+  app.post('/device', async (c) => {
+    const input = await readJson(c, deviceAccount);
+    if (!input) return invalid(c);
+    const dir = c.var.directory;
+    if (!verifyChallenge(c.env.SERVER_SECRET, input.challenge, dir.now()))
+      return c.json({ error: 'challenge_invalid' }, 401);
+    try {
+      await attestation.verify({
+        keyId: input.keyId,
+        attestation: Uint8Array.from(atob(input.attestation), (ch) => ch.charCodeAt(0)),
+        clientDataHash: new Uint8Array(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.challenge)),
+        ),
+        now: dir.now(),
+      });
+    } catch (cause) {
+      if (!(cause instanceof AttestationError)) throw cause;
+      console.warn('device_attestation_refused', cause.code);
+      return c.json({ error: 'attestation_invalid' }, 401);
+    }
+    if (!(await dir.claimAttestKey(input.keyId)))
+      return c.json({ error: 'attestation_invalid' }, 401);
+    const person = await dir.createDevicePerson();
+    const token = await dir.createSession(person.id, input.deviceName ?? null);
+    return c.json({ token, person, serverTime: serverTime() }, 201);
+  });
 
   app.get('/google/start', (c) => {
     const challenge = c.req.query('challenge') ?? '';
@@ -207,9 +255,13 @@ export function meRoutes(google: GoogleOAuth) {
   const app = new Hono<PersonEnv>();
   app.get('/', requirePerson(), async (c) => {
     const person = c.var.person;
-    const teams = await c.var.directory.teamsFor(person.id);
+    const [teams, identities] = await Promise.all([
+      c.var.directory.teamsFor(person.id),
+      c.var.directory.identities(person.id),
+    ]);
     return c.json({
       person,
+      identities,
       teams: teams.map(({ id, name, shortName, color, role }) => ({
         id,
         name,

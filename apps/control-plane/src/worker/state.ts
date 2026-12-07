@@ -67,6 +67,27 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   return { challenge: s.challenge, invite: s.invite ?? null, purpose: s.purpose, exp: s.exp };
 }
 
+export const DEVICE_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const challengeMac = (secret: string, payload: string) =>
+  createHmac('sha256', secret)
+    .update(canonical(['device-challenge', payload]))
+    .digest('base64url');
+
+/** A one-time App Attest challenge: random, expiring, and signed so the server keeps no state.
+ * The attested key ID is what makes it single use (attest_keys). */
+export function signChallenge(secret: string, now: number): string {
+  const payload = `${randomBytes(24).toString('base64url')}.${now + DEVICE_CHALLENGE_TTL_MS}`;
+  return `${payload}.${challengeMac(secret, payload)}`;
+}
+
+export function verifyChallenge(secret: string, challenge: string, now: number): boolean {
+  const [random, exp, signature, extra] = challenge.split('.');
+  if (!random || !exp || !signature || extra !== undefined || !/^\d{1,15}$/.test(exp)) return false;
+  const expected = Buffer.from(challengeMac(secret, `${random}.${exp}`));
+  const given = Buffer.from(signature);
+  return expected.length === given.length && timingSafeEqual(expected, given) && Number(exp) > now;
+}
+
 /** Keyed hash for short codes (team invites, match join codes), so a copied D1 can't reveal
  * them. Callers normalize the code first. */
 export function routeCodeHash(secret: string, purpose: string, code: string): string {

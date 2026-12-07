@@ -1,8 +1,10 @@
 // Simulator QA only (ios/README.md): the real Worker app with a stand-in Google that signs in as
-// whoever POST /dev/identity names, and the Worker tests' in-memory YouTube, Stream and match
-// container. Never deployed: it has its own wrangler config.
+// whoever POST /dev/identity names, the Worker tests' in-memory YouTube, Stream and match
+// container, and no App Attest check (the Simulator can't attest). Never deployed: it has its
+// own wrangler config.
 import { FakeStream } from '../../../apps/control-plane/test-worker/fake-media.js';
 import { createWorkerApp } from '../../../apps/control-plane/src/worker/app.js';
+import type { DeviceAttestation } from '../../../apps/control-plane/src/worker/app-attest.js';
 import type { Env } from '../../../apps/control-plane/src/worker/env.js';
 import type { GoogleOAuth } from '../../../apps/control-plane/src/worker/google.js';
 export { TeamObject } from '../../../apps/control-plane/src/worker/team-object.js';
@@ -44,6 +46,9 @@ const google: GoogleOAuth = {
   async revoke() {},
 };
 
+/** Any device account: Debug Simulator builds send a random key ID and no real attestation. */
+const attestation: DeviceAttestation = { async verify() {} };
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     publishUrl = (env as Env & { DEV_PUBLISH_URL?: string }).DEV_PUBLISH_URL ?? '';
@@ -54,6 +59,6 @@ export default {
       name = body.name ?? body.email.split('@')[0];
       return new Response('ok');
     }
-    return createWorkerApp({ env, google }).fetch(request, env, ctx);
+    return createWorkerApp({ env, google, attestation }).fetch(request, env, ctx);
   },
 };
