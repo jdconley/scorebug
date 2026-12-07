@@ -486,6 +486,47 @@ import XCTest
         XCTAssertEqual(board.snapshot?.endReason, "Ended by scorer")
         XCTAssertEqual(board.watchState?.ended, true)
     }
+
+    func testWatchStateCarriesOfflineQueueConnectionAndDiscardedSummary() async throws {
+        let board = await makeBoard()
+        XCTAssertEqual(board.watchState?.connection, .online)
+        XCTAssertEqual(board.watchState?.queuedCount, 0)
+        XCTAssertNil(board.watchState?.discarded)
+        XCTAssertNil(board.watchState?.note)
+
+        await server.set(offline: true)
+        board.tap(.left)
+        board.tap(.left)
+        board.undo()
+        await settle(board)
+
+        let offlineState = try XCTUnwrap(board.watchState)
+        XCTAssertEqual(offlineState.connection, .offline)
+        XCTAssertEqual(offlineState.queuedCount, 3)
+        XCTAssertEqual(offlineState.note, "Offline · 3 to sync")
+        XCTAssertNil(offlineState.discarded)
+
+        // Another phone takes over and scores while this phone is offline.
+        _ = await server.run(.takeOver, on: "m1", by: "other-phone")
+        _ = await server.run(.awardPoint(side: .away), on: "m1", by: "other-phone")
+        await server.set(offline: false)
+        await board.poll()
+        await settle(board)
+
+        let discardedState = try XCTUnwrap(board.watchState)
+        XCTAssertEqual(discardedState.connection, .online)
+        XCTAssertEqual(discardedState.queuedCount, 0)
+        XCTAssertEqual(discardedState.discarded?.title, "Scored on another device while you were offline")
+        XCTAssertEqual(discardedState.discarded?.detail, "CASCADE point ×2, Undo")
+        XCTAssertEqual(discardedState.discarded?.count, 3)
+        XCTAssertEqual(discardedState.discarded?.scoredElsewhere, true)
+        XCTAssertEqual(discardedState.note, "Scored elsewhere · check iPhone")
+
+        // Watch can acknowledge the discard notice too.
+        board.handle(.acknowledgeDiscarded)
+        await eventually { await MainActor.run { board.discarded == nil } }
+        XCTAssertNil(board.watchState?.discarded)
+    }
 }
 
 /// Holds requests until opened: a slow server.

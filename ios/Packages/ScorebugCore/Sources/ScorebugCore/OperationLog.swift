@@ -117,6 +117,7 @@ public actor OperationLog {
                 return state()
             }
             try await adopt(response.snapshot, serverOffset: serverDate.timeIntervalSince(now()))
+            connection = .online
         } catch {
             connection = Self.connection(for: error)
             discardIfRefused(error)
@@ -161,6 +162,7 @@ public actor OperationLog {
                     connection = .failing
                     return
                 }
+                connection = .online
                 if outcome.accepted { try await confirm(command, outcome) } else { try await reject(command, outcome) }
                 // The outcome could not be applied (e.g. a record with commands but no base): stop, never spin.
                 guard record?.pending.first != command else {

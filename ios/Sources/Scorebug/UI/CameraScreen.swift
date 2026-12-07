@@ -210,10 +210,12 @@ struct CameraScreen: View {
     /// The settings chip and the menu.
     private static let sideWidth: CGFloat = 164
 
-    /// A problem that needs attention, then a recording's news for a moment, under the status.
+    /// A sticky discard notice, a problem that needs attention, then a recording's news for a moment, under the status.
     private var notices: some View {
-        VStack(spacing: 8) {
-            if let message = live.banner ?? board?.problem ?? day.problem { banner(message) }
+        let dayProblem = (day.problemIsConnection && board != nil) ? nil : day.problem
+        return VStack(spacing: 8) {
+            if let board { CameraDiscardedNotice(board: board) }
+            if let message = live.banner ?? board?.problem ?? dayProblem { banner(message) }
             if !hasModal { toast }
         }
         .animation(.snappy(duration: 0.25), value: live.toast)
@@ -264,11 +266,12 @@ struct CameraScreen: View {
         }
     }
 
-    /// The match on air with its score (Take over above it when another device scores), or the
-    /// next match with Start match.
+    /// The match on air with its score (offline/sync pill and Take over above it when needed),
+    /// or the next match with Start match.
     @ViewBuilder private var match: some View {
         if let board, board.snapshot != nil, !board.isEnded {
             VStack(spacing: 8) {
+                CameraBoardSyncBadge(board: board)
                 if board.scoringElsewhere {
                     Button { board.takeOver() } label: { Label("Scoring on another device · Take over", systemImage: "hand.raised") }
                         .buttonStyle(OverlayButtonStyle())
@@ -277,8 +280,13 @@ struct CameraScreen: View {
                 MatchScore(board: board, onAir: day.stream.map { board.snapshot?.isOnAir(in: $0) == true } ?? false)
             }
         } else if let next = day.selected, next.status == .upcoming {
-            NextMatch(match: next, streaming: day.stream?.state == .live || day.stream?.state == .starting, busy: day.busy) {
-                MatchQuestion.start(day, asking: $question)
+            VStack(spacing: 8) {
+                if day.problemIsConnection {
+                    SyncStatusBadge(connection: .offline, queued: 0, scrim: true, identifier: "live.connection")
+                }
+                NextMatch(match: next, streaming: day.stream?.state == .live || day.stream?.state == .starting, busy: day.busy) {
+                    MatchQuestion.start(day, asking: $question)
+                }
             }
         }
     }
@@ -360,7 +368,15 @@ struct CameraScreen: View {
     @ViewBuilder private var modal: some View {
         if let board, board.isEnded {
             Theme.ground.opacity(0.6).ignoresSafeArea()
-            MatchOverCard(board: board) { day.select(nil) }
+            VStack(spacing: 12) {
+                if let summary = board.discardedSummary {
+                    DiscardedNoticeCard(summary: summary, scrim: true, identifier: "live.discarded") {
+                        board.acknowledgeDiscarded()
+                    }
+                    .frame(maxWidth: 400)
+                }
+                MatchOverCard(board: board) { day.select(nil) }
+            }
         } else if let board, let prompt = board.flow.prompt {
             Theme.ground.opacity(0.6).ignoresSafeArea()
             SetPointCard(board: board, prompt: prompt)
@@ -386,6 +402,29 @@ struct CameraScreen: View {
 }
 
 // MARK: Pieces
+
+/// Shows offline or syncing status above the camera's score strip, staying out of the way online.
+private struct CameraBoardSyncBadge: View {
+    @ObservedObject var board: ScoreboardModel
+    var body: some View {
+        if board.connection != .online || board.queued > 0 {
+            SyncStatusBadge(connection: board.connection, queued: board.queued, scrim: true, identifier: "live.connection")
+        }
+    }
+}
+
+/// Sticky discard notice over the camera viewport when offline ops were rejected.
+private struct CameraDiscardedNotice: View {
+    @ObservedObject var board: ScoreboardModel
+    var body: some View {
+        if let summary = board.discardedSummary, !board.isEnded {
+            DiscardedNoticeCard(summary: summary, scrim: true, identifier: "live.discarded") {
+                board.acknowledgeDiscarded()
+            }
+            .frame(maxWidth: 460)
+        }
+    }
+}
 
 private struct CircleButton: View {
     let symbol: String

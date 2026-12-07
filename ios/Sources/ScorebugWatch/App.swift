@@ -71,7 +71,9 @@ struct WatchScoreView: View {
             .buttonStyle(.bordered)
             .frame(height: 34)
             if let note = state.note ?? (link.connection == .phoneAway ? "iPhone out of reach" : nil) {
-                Text(note).font(.system(size: 11)).foregroundStyle(Color(hex: "#9AA3AE")).lineLimit(1)
+                let warn = state.discarded != nil || (state.note != nil && state.connection != .online)
+                Text(note).font(.system(size: 11, weight: warn ? .semibold : .regular))
+                    .foregroundStyle(warn ? Color(hex: "#F5A524") : Color(hex: "#9AA3AE")).lineLimit(1)
             }
         }
         .ignoresSafeArea(edges: .bottom)

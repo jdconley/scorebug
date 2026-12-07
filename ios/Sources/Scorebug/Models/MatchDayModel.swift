@@ -59,7 +59,9 @@ import ScorebugCore
     /// The poll under way, which a second caller waits for rather than starting another.
     private var refreshing: Task<Void, Never>?
     private var localChanges = 0
-    private var problemIsConnection = false
+    /// True when `problem` came from a failed schedule/snapshot fetch (offline), so screens that
+    /// already show an offline badge don't repeat it as a separate error banner.
+    @Published private(set) var problemIsConnection = false
     /// Reused on retry so a lost reply can't create two matches.
     private var pendingCreationID: String?
     /// Bumped by every selection change, so a slow join never installs a board for an old one.

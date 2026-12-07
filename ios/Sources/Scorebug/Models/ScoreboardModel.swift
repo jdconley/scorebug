@@ -224,6 +224,7 @@ import ScorebugCore
         case .endSet: endSetNow()
         case .endMatch: Task { await endMatch() }
         case .watchCamera: break // PhoneWatchLink answers this with camera frames; it never reaches scoring.
+        case .acknowledgeDiscarded: acknowledgeDiscarded()
         }
     }
 
@@ -352,13 +353,37 @@ import ScorebugCore
         onChange()
     }
 
+    /// Plain-English summary of discarded offline changes, using the match's team short names.
+    var discardedSummary: WatchRemote.DiscardedSummary? {
+        guard let discarded else { return nil }
+        let home = info(.team1)?.shortName ?? "Home"
+        let away = info(.team2)?.shortName ?? "Away"
+        return WatchRemote.DiscardedSummary(
+            title: discarded.headline,
+            detail: discarded.summary(home: home, away: away),
+            count: discarded.operations.count,
+            scoredElsewhere: discarded.reason == .scoredElsewhere
+        )
+    }
+
     /// What the paired Watch shows.
     var watchState: WatchRemote.State? {
         guard let snapshot else { return nil }
-        let note: String? = scoringElsewhere ? "Scoring on another device"
-            : queued > 0 && connection != .online ? "Can't reach server" : nil
+        let discardedSummary = discardedSummary
+        let note: String? = if let discardedSummary {
+            discardedSummary.scoredElsewhere ? "Scored elsewhere · check iPhone" : discardedSummary.title
+        } else if scoringElsewhere {
+            "Scoring on another device"
+        } else if connection != .online {
+            queued > 0 ? "Offline · \(queued) to sync" : "Offline"
+        } else if queued > 0 {
+            "Syncing · \(queued)"
+        } else {
+            nil
+        }
         return WatchRemote.State(snapshot: snapshot, layout: layout, flow: flow, stream: stream,
-                                 canScore: canScore, busy: queued > 0, note: note)
+                                 canScore: canScore, busy: queued > 0, note: note,
+                                 connection: connection, queuedCount: queued, discarded: discardedSummary)
     }
 
     /// The team stream, for the Watch's live state and health.

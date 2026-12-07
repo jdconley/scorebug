@@ -48,6 +48,42 @@ public struct DiscardedOperations: Codable, Equatable, Sendable {
         self.reason = reason
         self.operations = operations
     }
+
+    /// Plain-English headline for the sticky discard notice.
+    public var headline: String {
+        switch reason {
+        case .scoredElsewhere: "Scored on another device while you were offline"
+        case .rejected: "Couldn't sync your offline changes"
+        }
+    }
+
+    /// Concise list of discarded operations, collapsing consecutive repeats: e.g.
+    /// `"CASCADE point ×2, Undo, End set"`.
+    public func summary(home: String = "Home", away: String = "Away") -> String {
+        var runs: [(label: String, count: Int)] = []
+        for operation in operations {
+            let label = Self.label(for: operation, home: home, away: away)
+            if let last = runs.last, last.label == label {
+                runs[runs.count - 1].count += 1
+            } else {
+                runs.append((label, 1))
+            }
+        }
+        return runs.map { $0.count > 1 ? "\($0.label) ×\($0.count)" : $0.label }.joined(separator: ", ")
+    }
+
+    private static func label(for operation: MatchOperation, home: String, away: String) -> String {
+        switch operation {
+        case .awardPoint(let side): return "\(side == .home ? home : away) point"
+        case .undo: return "Undo"
+        case .endSet(let winner, _):
+            if let winner { return "End set (\(winner == .home ? home : away))" }
+            return "End set"
+        case .startMatch: return "Start match"
+        case .endMatch: return "End match"
+        case .takeOver: return "Take over"
+        }
+    }
 }
 
 /// The durable operation log for one match, device and endpoint. Holds no credential.
@@ -82,8 +118,8 @@ public struct OperationLogRecord: Codable, Equatable, Sendable {
     }
 }
 
-public enum Connection: Equatable, Sendable {
-    /// The last exchange succeeded and nothing is waiting on the network.
+public enum Connection: String, Codable, Equatable, Sendable {
+    /// The last exchange succeeded; if `queued > 0`, the queue is actively syncing.
     case online
     /// The last attempt failed in transport (`URLError`), or the server has not answered yet.
     case offline

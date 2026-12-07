@@ -63,6 +63,127 @@ struct StreamChip: View {
     }
 }
 
+/// Offline / syncing / online status for a scoring screen:
+/// "Online", "Syncing…" (or "Syncing · 3"), "Offline", "Offline · 3 to sync", or "Can't sync · 3 to sync".
+struct SyncStatusBadge: View {
+    let connection: Connection
+    let queued: Int
+    var scrim = false
+    var identifier = "scorer.connection"
+
+    private var isWarning: Bool { connection != .online }
+    private var isSyncing: Bool { connection == .online && queued > 0 }
+
+    private var text: String {
+        switch connection {
+        case .online:
+            queued > 1 ? "Syncing · \(queued)" : queued == 1 ? "Syncing…" : "Online"
+        case .offline:
+            queued > 0 ? "Offline · \(queued) to sync" : "Offline"
+        case .failing:
+            queued > 0 ? "Can't sync · \(queued) to sync" : "Can't sync"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isSyncing {
+                ProgressView().controlSize(.mini).tint(Theme.text)
+            } else {
+                Circle().fill(isWarning ? Theme.warn : Theme.ok).frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            }
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(isWarning ? Theme.warn : isSyncing ? Theme.text : Theme.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(background, in: Capsule())
+        .overlay {
+            Capsule().stroke(isWarning ? Theme.warn.opacity(0.65) : Theme.line, lineWidth: 1)
+        }
+        .fixedSize()
+        .layoutPriority(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Connection")
+        .accessibilityValue(text)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var background: Color {
+        if isWarning { return scrim ? Theme.scrim : Theme.warn.opacity(0.14) }
+        return scrim ? Theme.scrim : Theme.surface
+    }
+}
+
+/// Observes a board's connection and queue count so the badge updates live on every tap and sync.
+struct BoardSyncBadge: View {
+    @ObservedObject var board: ScoreboardModel
+    var scrim = false
+    var identifier = "scorer.connection"
+
+    var body: some View {
+        SyncStatusBadge(connection: board.connection, queued: board.queued, scrim: scrim, identifier: identifier)
+    }
+}
+
+/// Sticky notice when offline operations were rejected by the server (e.g. another device took over).
+/// Stays on screen across polls and relaunches until the scorer taps OK.
+struct DiscardedNoticeCard: View {
+    let summary: WatchRemote.DiscardedSummary
+    var scrim = false
+    var identifier = "scorer.discarded"
+    let acknowledge: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Theme.warn)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(summary.title)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !summary.detail.isEmpty {
+                    Text("Discarded: \(summary.detail.replacingOccurrences(of: " ×", with: "\u{00A0}×"))")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Discarded: \(summary.detail)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: acknowledge) {
+                Text("OK")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.ground)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(Theme.text, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .fixedSize()
+            .accessibilityLabel("OK, dismiss discarded changes")
+            .accessibilityIdentifier("\(identifier).ok")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(scrim ? Theme.scrim : Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.warn.opacity(0.75), lineWidth: 1.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 /// Set point reached: confirm, undo the last point, or keep playing.
 struct SetPointCard: View {
     @ObservedObject var board: ScoreboardModel
@@ -224,15 +345,37 @@ struct ScoreHalf: View {
     var body: some View {
         let slot = board.team(on: side)
         let team = board.info(slot)
+        let ink = Theme.onTeam(team?.color)
+        let setsWon = board.sets(slot)
         Button { board.tap(side) } label: {
-            VStack(spacing: 6) {
-                Text(team?.shortName ?? "—").font(Theme.score(30)).lineLimit(1).minimumScaleFactor(0.6)
-                Text("\(board.points(slot))").font(Theme.score(120)).monospacedDigit().minimumScaleFactor(0.5)
-                Text("Sets \(board.sets(slot))").font(.subheadline.weight(.semibold)).opacity(0.85)
+            VStack(spacing: 4) {
+                Text(team?.shortName ?? "—")
+                    .font(Theme.score(28))
+                    .kerning(0.5)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text("\(board.points(slot))")
+                    .font(Theme.score(120))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                Text(setsWon == 1 ? "1 SET" : "\(setsWon) SETS")
+                    .font(.caption.weight(.bold))
+                    .kerning(0.8)
+                    .monospacedDigit()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(ink.opacity(0.14), in: Capsule())
             }
-            .foregroundStyle(Theme.onTeam(team?.color))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.teamColor(team?.color), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(.white.opacity(0.12), lineWidth: 1)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
