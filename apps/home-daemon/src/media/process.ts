@@ -61,7 +61,12 @@ export function startProcess(
       resolve(exit);
     };
     child.once('exit', (code, signal) => finish({ code, signal }));
-    child.once('error', () => finish({ code: null, signal: null }));
+    // A spawn failure (ENOENT, EACCES) has no stderr: its message is the reason.
+    child.once('error', (error: Error) => {
+      tail.push(error.message.slice(0, 200));
+      if (tail.length > 4) tail.shift();
+      finish({ code: null, signal: null });
+    });
   });
   // Pipes to a dead process raise EPIPE/ECONNRESET; exit handling covers it.
   for (const stream of child.stdio) stream?.on('error', () => undefined);

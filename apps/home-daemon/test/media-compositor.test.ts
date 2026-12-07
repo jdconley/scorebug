@@ -223,7 +223,49 @@ describe('Compositor', () => {
     expect(encoder.writes).toHaveLength(8);
     clock.advance(33);
     expect(encoder.writes).toHaveLength(9);
+    // Frames 3..27 were never written.
+    expect(compositor.skipped).toBe(25);
     compositor.stop();
+  });
+
+  it('keeps the clock running when the encoder throws', () => {
+    const clock = fakeClock();
+    const errors: string[] = [];
+    let calls = 0;
+    let written = 0;
+    const compositor = new Compositor({
+      size,
+      fps: 30,
+      camera: fakeCamera(),
+      encoder: {
+        write: () => {
+          if (calls++ === 0) throw new Error('broken pipe');
+          written++;
+        },
+      },
+      background: (_context, out) => out.fill(50),
+      plan: () => onAir,
+      layer: () => noLayer,
+      cardRect: () => null,
+      now: clock.now,
+      schedule: clock.schedule,
+      log: {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+        error: (message: string) => errors.push(message),
+      },
+    });
+    compositor.start();
+    clock.advance(999);
+    // Frame 0 was refused; frames 1..29 went out on time.
+    expect(written).toBe(29);
+    clock.advance(1000);
+    expect(written).toBe(59);
+    expect(compositor.written).toBe(59);
+    expect(errors).toEqual(['compositor_tick_failed']);
+    compositor.stop();
+    expect(clock.pending()).toBe(0);
   });
 
   it('keeps going when the background throws', () => {

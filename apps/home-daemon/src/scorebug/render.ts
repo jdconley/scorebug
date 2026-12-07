@@ -56,7 +56,3 @@ export async function renderScorebugPng(
 ): Promise<Buffer> {
   return (await rasterize(state, size)).asPng();
 }
-
-export function transparentFrame(size: OverlaySize): Buffer {
-  return Buffer.alloc(size.width * size.height * 4);
-}

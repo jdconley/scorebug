@@ -27,8 +27,11 @@ describe('buildEncoderArgs', () => {
       bitrateKbps: 6000,
     });
     const joined = args.join(' ');
-    expect(joined).toContain('-f rawvideo -pix_fmt yuv420p -s 1920x1080 -r 30 -i pipe:0');
-    expect(joined).toContain('-f s16le -ar 48000 -ac 2 -i pipe:3');
+    // Raw inputs are not analyzed: FFmpeg must not wait for seconds of sound before starting.
+    expect(joined).toContain(
+      '-probesize 32 -analyzeduration 0 -f rawvideo -pix_fmt yuv420p -s 1920x1080 -r 30 -i pipe:0',
+    );
+    expect(joined).toContain('-probesize 32 -analyzeduration 0 -f s16le -ar 48000 -ac 2 -i pipe:3');
     expect(joined).toContain(
       '-c:v libx264 -preset veryfast -tune zerolatency -b:v 6000k -maxrate 6000k -bufsize 12000k -g 60 -pix_fmt yuv420p',
     );
@@ -104,6 +107,28 @@ describe('Encoder with a fake FFmpeg', () => {
     expect(encoder.frames).toBe(35);
   });
 
+  it('warns about an unexpected exit but not about one after stop', async () => {
+    const { spawn, children } = fakeSpawn({ fd3: 'write' });
+    const warnings: string[] = [];
+    const log = {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: (message: string) => warnings.push(message),
+      error: () => undefined,
+    };
+    encoder = new Encoder({ publishUrl: 'rtmps://view', size, bitrateKbps: 300, spawn, now, log });
+    encoder.start();
+    children[0]!.exit(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(warnings).toEqual(['encoder_exited']);
+    vi.advanceTimersByTime(2000);
+    const stopping = encoder.stop();
+    await vi.runAllTimersAsync();
+    await stopping;
+    expect(children[1]!.signals).toEqual(['SIGTERM']);
+    expect(warnings).toEqual(['encoder_exited']);
+  });
+
   it('kills and restarts an encoder that makes no progress for 15 s', async () => {
     const { spawn, children } = fakeSpawn({ fd3: 'write' });
     encoder = create(spawn);
@@ -145,6 +170,21 @@ describe('Encoder with FFmpeg', () => {
     const { streams } = await probe(publishUrl);
     expect(streams.map((stream) => stream.codec_name)).toEqual(['h264', 'aac']);
     expect(streams[0]).toMatchObject({ width: 64, height: 36 });
+  });
+
+  it('goes live on less than a second of input', { timeout: 15_000 }, async () => {
+    const publishUrl = join(directory, 'prompt.flv');
+    const encoder = new Encoder({ publishUrl, size, bitrateKbps: 200, ffmpegPath: ffmpeg });
+    stops.push(() => encoder.stop());
+    encoder.start();
+    // 20 frames (0.67 s), paced: FFmpeg must encode them without waiting for more sound.
+    for (let index = 0; index < 20; index++) {
+      encoder.write(grey, Buffer.alloc(6400));
+      await new Promise((resolve) => setTimeout(resolve, 33));
+    }
+    await waitFor(() => encoder.frames > 0, 3000);
+    expect(encoder.state).toBe('live');
+    expect(encoder.dropped).toBe(0);
   });
 
   // Review focus 1: the camera drops and returns mid-match; the output never restarts.

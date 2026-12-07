@@ -56,8 +56,11 @@ export class Compositor {
   /** Frames into the current dead-time period, or -1 while the camera is shown. */
   private deadFrame = -1;
   private failing = false;
+  private tickFailing = false;
   /** Frames handed to the encoder since start. */
   written = 0;
+  /** Frames never written because the clock fell more than 5 frames behind. */
+  skipped = 0;
 
   constructor(options: {
     size: OverlaySize;
@@ -106,12 +109,36 @@ export class Compositor {
   private tick(): void {
     this.cancel = undefined;
     if (!this.running) return;
-    const elapsed = this.now() - this.startedAt;
-    const due = Math.floor((elapsed * this.fps) / 1000 + 1e-9) + 1;
-    if (due - this.next > MAX_CATCH_UP) this.next = due - MAX_CATCH_UP;
-    for (; this.next < due; this.next++) this.compose();
-    const wait = this.startedAt + (this.next * 1000) / this.fps - this.now();
-    this.cancel = this.schedule(() => this.tick(), Math.max(0, wait));
+    try {
+      const elapsed = this.now() - this.startedAt;
+      const due = Math.floor((elapsed * this.fps) / 1000 + 1e-9) + 1;
+      if (due - this.next > MAX_CATCH_UP) {
+        this.skipped += due - MAX_CATCH_UP - this.next;
+        this.next = due - MAX_CATCH_UP;
+      }
+      for (; this.next < due; this.next++) {
+        try {
+          this.compose();
+          this.tickFailing = false;
+        } catch (error) {
+          // That frame is lost (the encoder refused it); the next one is still due on time.
+          this.tickFailed(error);
+        }
+      }
+    } catch (error) {
+      this.tickFailed(error);
+    } finally {
+      // Nothing may stop the output clock.
+      if (this.running) {
+        const wait = this.startedAt + (this.next * 1000) / this.fps - this.now();
+        this.cancel = this.schedule(() => this.tick(), Math.max(0, wait));
+      }
+    }
+  }
+
+  private tickFailed(error: unknown): void {
+    if (!this.tickFailing) this.log?.error('compositor_tick_failed', { error: String(error) });
+    this.tickFailing = true;
   }
 
   private compose(): void {

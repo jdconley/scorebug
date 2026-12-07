@@ -3,6 +3,8 @@ import type { Logger } from '../logger.js';
 import type { MediaSize } from './camera-source.js';
 import { startProcess, type MediaProcess, type Spawn } from './process.js';
 
+const rawInput = ['-probesize', '32', '-analyzeduration', '0'];
+
 /** FFmpeg arguments that encode raw yuv420p (stdin) and s16le stereo (fd 3) to H.264/AAC FLV. */
 export function buildEncoderArgs({
   publishUrl,
@@ -14,8 +16,12 @@ export function buildEncoderArgs({
   return [
     ...['-hide_banner', '-nostats', '-loglevel', 'error'],
     ...['-progress', 'pipe:1', '-stats_period', '0.5'],
+    // The raw inputs are fully described: without this FFmpeg 7 analyzes seconds of sound
+    // before it starts, while the writer stops at a second queued, and never starts.
+    ...rawInput,
     ...['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${width}x${height}`, '-r', `${fps}`],
     ...['-i', 'pipe:0'],
+    ...rawInput,
     ...['-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:3'],
     ...['-map', '0:v:0', '-map', '1:a:0'],
     ...['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency'],
@@ -179,11 +185,13 @@ export class Encoder {
     });
     void encoder.exited.then((exit) => {
       if (this.encoder !== encoder) return;
-      this.log?.warn('encoder_exited', {
-        ...exit,
-        frames: this.currentFrames,
-        reason: encoder.reason(),
-      });
+      // After stop() the exit is expected; only an encoder that dies on its own is news.
+      if (this.running)
+        this.log?.warn('encoder_exited', {
+          ...exit,
+          frames: this.currentFrames,
+          reason: encoder.reason(),
+        });
       this.earlierFrames += this.currentFrames;
       this.currentFrames = 0;
       if (!this.running) return;
