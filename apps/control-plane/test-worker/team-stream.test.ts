@@ -353,7 +353,7 @@ it('the alarm restarts a crashed container while live', async () => {
   expect(fakes.container.starts).toHaveLength(2);
   // Off: the alarm leaves the container alone and stops rescheduling.
   await endStream(owner);
-  await runDurableObjectAlarm(team(owner.teamId));
+  await fireCleanup(owner.teamId);
   expect(await runDurableObjectAlarm(team(owner.teamId))).toBe(false);
   expect(fakes.container.starts).toHaveLength(2);
 });
@@ -581,6 +581,19 @@ it('recordings still in progress reschedule the cleanup, three tries in all', as
   expect(fakes.stream.calls.filter((call) => call === 'deleteRecordings')).toHaveLength(3);
   expect(errors.mock.calls.some(([first]) => first === 'recordings_pending')).toBe(true);
   errors.mockRestore();
+});
+
+it('an alarm before the cleanup is due re-arms it', async () => {
+  const owner = await liveReadyTeam(h);
+  await startStream(owner);
+  const view = inputNamed(owner.teamId, 'view')!;
+  fakes.stream.recordings.set(view, ['v1']);
+  await endStream(owner);
+  // Too early: nothing is deleted, but the cleanup is still scheduled.
+  expect(await runDurableObjectAlarm(team(owner.teamId))).toBe(true);
+  expect(fakes.stream.deletedRecordings).toEqual([]);
+  expect(await fireCleanup(owner.teamId)).toBe(true);
+  expect(fakes.stream.deletedRecordings).toEqual(['v1']);
 });
 
 it('a failing recordings cleanup is logged and the alarm still completes', async () => {

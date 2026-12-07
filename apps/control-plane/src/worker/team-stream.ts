@@ -660,7 +660,12 @@ export class TeamStream {
   private async cleanRecordings(): Promise<void> {
     const due = this.load().recordings;
     const view = this.load().inputs.view;
-    if (!due || this.now() < due.dueAt) return;
+    if (!due) return;
+    if (this.now() < due.dueAt) {
+      // An early alarm must not drop the cleanup. While live, the guard's own alarm replaces this.
+      this.deps.setAlarm(due.dueAt);
+      return;
+    }
     const attempts = due.attempts + 1;
     let pending = 0;
     if (view) {
