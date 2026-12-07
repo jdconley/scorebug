@@ -123,8 +123,9 @@ extension MatchClientError {
         }
     }
 
-    var isNotFound: Bool {
-        if case .http(status: 404, _) = self { return true }
+    /// The server has no such match (deleted, or never made).
+    var isMatchNotFound: Bool {
+        if case .http(status: 404, code: "match_not_found") = self { return true }
         return false
     }
 }

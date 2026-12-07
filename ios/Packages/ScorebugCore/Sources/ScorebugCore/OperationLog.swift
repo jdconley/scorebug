@@ -59,11 +59,15 @@ public actor OperationLog {
     /// Offline "New match now": records the creation, sent before any command, and a base of the
     /// match as the server will create it. `createdAt` is this device's clock; with `start` it goes
     /// to the server as `startedAt` in server time (see `seed` for `serverOffset`). Repeating the
-    /// same creation is a no-op.
+    /// same creation is a no-op at any `createdAt`: the first start stands.
     public func create(_ creation: MatchCreation, createdAt: Date, serverOffset: TimeInterval?) throws -> OperationLogState {
         var record = try loaded()
-        let offset = serverOffset ?? record.serverOffset ?? 0
         var creation = creation
+        if let queued = record.creation {
+            creation.startedAt = queued.startedAt
+            if creation == queued { return state() }
+        }
+        let offset = serverOffset ?? record.serverOffset ?? 0
         // At the wire's millisecond precision, so a resend after relaunch is the identical request.
         let startedAt = ServerDate.parse(ServerDate.format(createdAt.addingTimeInterval(offset)))
         creation.startedAt = creation.start ? startedAt : nil
@@ -200,7 +204,7 @@ public actor OperationLog {
 
     /// A refusal for good (`MatchClientError.permanentRefusal`) means nothing queued can ever go
     /// through: the creation and every command are discarded with the server's code, never retried
-    /// forever. A refused creation, or a match the server no longer has, leaves no base. Without a
+    /// forever. A refused creation, or `match_not_found` (the match is gone), leaves no base. Without a
     /// queue there is nothing to lose, so nothing changes.
     private func discardIfRefused(_ error: Error) {
         guard let refusal = error as? MatchClientError, let code = refusal.permanentRefusal,
@@ -209,7 +213,7 @@ public actor OperationLog {
             ? .scoredElsewhere : .rejected(code: code)
         record.discarded = DiscardedOperations(reason: reason,
                                                operations: (record.discarded?.operations ?? []) + record.pending.map(\.operation))
-        if record.creation != nil || refusal.isNotFound { record.base = nil }
+        if record.creation != nil || refusal.isMatchNotFound { record.base = nil }
         record.creation = nil
         record.pending = []
         // A failed save leaves the queue on disk and in memory: the next attempt decides again.

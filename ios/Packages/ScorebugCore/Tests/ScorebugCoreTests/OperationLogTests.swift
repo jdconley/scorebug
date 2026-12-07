@@ -964,6 +964,17 @@ final class OperationLogTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
     }
 
+    func testOtherNotFoundDiscardsTheQueueButKeepsTheMatch() async throws {
+        let server = try server()
+        let log = log(server, store: MemoryLogStore())
+        _ = await log.sync()
+        await server.refuseExecute(.http(status: 404, code: "not_found"))
+        let state = try await log.submit(.awardPoint(side: .home))
+        XCTAssertEqual(state.discarded, DiscardedOperations(reason: .rejected(code: "not_found"),
+                                                            operations: [.awardPoint(side: .home)]))
+        XCTAssertEqual(state.match?.id, gameId, "Only match_not_found means the match is gone")
+    }
+
     func testCommandForADeletedMatchDiscardsTheQueueWithANotice() async throws {
         let server = try server()
         let store = MemoryLogStore()
@@ -999,6 +1010,9 @@ final class OperationLogTests: XCTestCase {
         XCTAssertEqual(saved?.creation?.court, creation.court)
         _ = try await log.create(creation, createdAt: local, serverOffset: offset)
         XCTAssertEqual(store.value, saved, "Repeating it is a no-op")
+        let repeated = try await log.create(creation, createdAt: local.addingTimeInterval(60), serverOffset: offset)
+        XCTAssertEqual(store.value, saved, "A later tap repeats it too, keeping the first start")
+        XCTAssertEqual(repeated.match?.startedAt, date)
         creation.court = "Court 9"
         do { _ = try await log.create(creation, createdAt: local, serverOffset: offset); XCTFail("The log already holds this match") }
         catch let error as ScoringError { XCTAssertEqual(error.code, "match_id_reused") }
@@ -1111,6 +1125,7 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     /// Creation requests that reached the store.
     private(set) var createRequests: [MatchCreation] = []
     private var createRefusal: MatchClientError?
+    private var executeRefusal: MatchClientError?
     private var losesNextIssueReply = false
     private(set) var scoring = ScoringState.initial
     private var date: Date
@@ -1161,6 +1176,7 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
     func revokeTokens() { tokens = [] }
     func setRejectsTokens(_ rejects: Bool) { rejectsTokens = rejects }
     func refuseCreation(_ refusal: MatchClientError?) { createRefusal = refusal }
+    func refuseExecute(_ refusal: MatchClientError?) { executeRefusal = refusal }
     /// The next credential is issued (and any creation made), but its reply never arrives.
     func loseNextIssueReply() { losesNextIssueReply = true }
 
@@ -1251,6 +1267,7 @@ private actor FakeScoringServer: MatchScoringClient, ScoringStateClient {
         try reachable()
         try authorize(credential)
         if failExecute { throw FakeFailure() }
+        if let executeRefusal { throw executeRefusal }
         sent.append(command)
         if let observer { observations.append(observer(command)) }
         if holdsNext {
