@@ -18,14 +18,14 @@ struct RootView: View {
             .screenBackground()
             .onOpenURL { url in app.open(url.absoluteString) }
             .sheet(item: $app.pendingLink) { link in
-                LinkConfirmSheet(link: link, app: app).presentationDetents([.medium])
+                LinkConfirmSheet(link: link, app: app).presentationDetents([.medium, .large])
             }
     }
 
     @ViewBuilder private var content: some View {
         switch app.route {
-        case .signIn:
-            SignInView(app: app)
+        case .welcome:
+            WelcomeView(app: app, camera: camera)
         case .home:
             HomeView(app: app, film: film, camera: camera)
         case .filming(let session):
@@ -91,10 +91,12 @@ private struct EngineMonitors: ViewModifier {
 }
 }
 
-/// A link never joins a team or a match without a tap.
+/// A link never joins a team or a match without a tap. Joining a team asks for the name
+/// teammates will see, if this phone's account has none yet.
 private struct LinkConfirmSheet: View {
     let link: AppModel.PendingLink
     @ObservedObject var app: AppModel
+    @State private var name = ""
 
     var body: some View {
         VStack(spacing: 20) {
@@ -102,10 +104,17 @@ private struct LinkConfirmSheet: View {
             Image(systemName: icon).font(.system(size: 34, weight: .semibold)).foregroundStyle(Theme.text)
             Text(title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
             Text(detail).font(.body).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if asksName {
+                TextField("Your name", text: $name)
+                    .textContentType(.name).textInputAutocapitalization(.words)
+                    .fieldStyle()
+                    .accessibilityIdentifier("link.name")
+            }
             Spacer(minLength: 0)
-            Button(confirm) { Task { await app.confirmPendingLink() } }
+            Button(confirm) { Task { await app.confirmPendingLink(name: asksName ? name : nil) } }
                 .buttonStyle(BigButtonStyle())
-                .disabled(app.busy)
+                .disabled(app.busy || (asksName && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 .accessibilityIdentifier("link.confirm")
             Button("Not now") { app.pendingLink = nil }
                 .foregroundStyle(Theme.muted).frame(minHeight: 44)
@@ -115,13 +124,14 @@ private struct LinkConfirmSheet: View {
         .background(Color(hex: "#111418").ignoresSafeArea())
     }
 
+    private var asksName: Bool { if case .teamInvite = link { app.needsName } else { false } }
     private var icon: String { if case .teamInvite = link { "person.3.fill" } else { "person.2.fill" } }
     private var title: String { if case .teamInvite = link { "Join a team on Scorebug?" } else { "Help score a match?" } }
     private var detail: String {
         switch link {
         case .teamInvite:
-            return app.account == nil
-                ? "Sign in with Google to join the team. You'll see its matches and can film and score them."
+            return asksName
+                ? "You'll see the team's matches and can film and score them from this phone. Tell your teammates who you are."
                 : "You'll see the team's matches and can film and score them from this phone."
         case .matchJoin:
             return "You'll score the match from this phone. No camera or account needed."
@@ -129,7 +139,7 @@ private struct LinkConfirmSheet: View {
     }
     private var confirm: String {
         switch link {
-        case .teamInvite: app.account == nil ? "Sign in and join" : "Join team"
+        case .teamInvite: "Join team"
         case .matchJoin: "Join and score"
         }
     }

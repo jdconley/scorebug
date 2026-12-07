@@ -13,18 +13,21 @@ extension XCTestCase {
     }
 
     /// Runs the sign-in redirect chain without a browser and returns a session token.
+    /// Signs in with the stand-in Google, then joins the team `invite` names, if any.
     func apiSignIn(_ email: String, name: String, invite: String? = nil) throws -> String {
         try identity(email, name: name)
         let verifier = String(repeating: "v", count: 43) + String(Int.random(in: 1000...9999))
         let challenge = Self.challenge(verifier)
         var components = URLComponents(url: localWorker.appendingPathComponent("v1/auth/google/start"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "challenge", value: challenge)] + (invite.map { [URLQueryItem(name: "invite", value: $0)] } ?? [])
+        components.queryItems = [URLQueryItem(name: "challenge", value: challenge)]
         var location = try redirect(components.url!)
         while location.scheme != "scorebug" { location = try redirect(location) }
         let ticket = try XCTUnwrap(URLComponents(url: location, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "ticket" }?.value,
                                    "sign-in for \(email) ended at \(location)")
         let session = try request("POST", "/v1/auth/session", body: ["ticket": ticket, "verifier": verifier])
-        return try XCTUnwrap(session["token"] as? String)
+        let token = try XCTUnwrap(session["token"] as? String)
+        if let invite { _ = try call("POST", "/v1/team-invites/accept", token: token, body: ["code": invite]) }
+        return token
     }
 
     func call(_ method: String, _ path: String, token: String, body: [String: Any]) throws -> [String: Any] {

@@ -39,6 +39,8 @@ import UIKit
     @Published private(set) var me: Me?
     @Published private(set) var route: Route = .welcome
     @Published var pendingLink: PendingLink?
+    /// A first team just made on Welcome: Home opens its page once.
+    var teamToOpen: String?
     @Published private(set) var busy = false
     @Published var error: String?
     /// The server everything goes to: scorebug.live, or the Debug override.
