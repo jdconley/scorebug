@@ -104,10 +104,14 @@ describe('/mcp', () => {
     const response = await h.json(
       '/mcp',
       { jsonrpc: '2.0', id: 1, method: 'ping' },
-      { headers: h.auth(tokens.access_token) },
+      {
+        headers: { ...h.auth(tokens.access_token), accept: 'application/json, text/event-stream' },
+      },
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true });
+    // A 2025-era request: the stateless legacy transport answers over a one-event SSE stream.
+    const data = /^data: (.*)$/m.exec(await response.text())?.[1] ?? '';
+    expect(JSON.parse(data)).toEqual({ jsonrpc: '2.0', id: 1, result: {} });
   });
 
   it('refuses a token it did not issue', async () => {

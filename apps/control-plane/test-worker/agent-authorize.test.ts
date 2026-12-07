@@ -205,7 +205,9 @@ describe('the Google sign-in leg', () => {
     const mcp = await h.json(
       '/mcp',
       { jsonrpc: '2.0', id: 1, method: 'ping' },
-      { headers: h.auth(tokens.access_token) },
+      {
+        headers: { ...h.auth(tokens.access_token), accept: 'application/json, text/event-stream' },
+      },
     );
     expect(mcp.status).toBe(200);
   });
