@@ -285,44 +285,118 @@ responses, and play a second device):
 
 - [ ] Step 1: tests above (RED). Step 2: implement. Step 3: whole ScorebugCore suite. Step 4: commit.
 
-### Task 5: App wiring, Watch, offline match start and new match
+### Task 3b: Match times come from the command, not the sync
 
-- The scorer view model reads the log's local state; buttons stay live offline.
-- The Watch keeps talking to the phone; the phone's log handles its commands.
-- Any non-ended match in the cached schedule can be started offline; "New match now" creates the
-  match locally with its client ID and queues the create.
-- Offline scoring is allowed only for matches whose status is explicitly `upcoming` or `active`.
-  Part 3 decodes unknown statuses as `.unknown`; an allow-list (not "refuse `.ended`") keeps an
-  unknown match from being scored offline. Test: a cached `.unknown` match refuses offline submit.
+**Files:** `apps/control-plane/src/matches-store.ts` (`execute`), `apps/control-plane/test/matches-store.test.ts`.
+
+- `startedAt` (when an operation starts an upcoming match) and `endedAt` (when it ends one) are the
+  command's `issuedAt`, clamped to `[match.createdAt (or startedAt for endedAt), now]`, not the
+  server's now. Online commands are ~now anyway; a queued one keeps when it really happened.
+- Tests: an `end_match` issued 3 min ago and accepted now has `endedAt` 3 min ago; a `start_match`
+  issued 2 h ago on a match created 1 h ago gets `startedAt` = createdAt; an `issuedAt` in the
+  allowed 5 s future is clamped to now; `endedAt` is never before `startedAt`.
+
+### Task 4b: The operation log knows part 3's match lifecycle
+
+**Files:** `OperationLog.swift`, `OperationLogModels.swift`, `OperationLogTests.swift` (ScorebugCore).
+
+**Interfaces (changes to Task 4):**
+
+```swift
+/// Gets this device's credential for the log's match: creates the match first when the log holds
+/// a queued creation (offline "New match now"), else joins (join is idempotent per device).
+public protocol MatchCredentialSource: Sendable {
+    func credential(gameId: String, creating: MatchCreation?) async throws -> MatchCredential
+}
+public struct OperationLogRecord {  // + fields
+    creation: MatchCreation?        // queued "New match now"; sent before any command
+}
+public actor OperationLog {
+    public init(client: any MatchScoringClient & ScoringStateClient, credentials: any MatchCredentialSource,
+                gameId: String, deviceId: String, endpointScope: String, store: any OperationLogStore,
+                now: @escaping @Sendable () -> Date = { Date() })
+    /// Seeds a log that has no base from a cached schedule snapshot so it can score offline.
+    /// upcoming → scoring = .initial (exact: nothing has been scored); active → scoring from the
+    /// snapshot's score/completedSets/status with empty history (undo reaches back only to what this
+    /// device scores). Any other status (ended, unknown) throws `not_scorable`. No-op if a base exists.
+    public func seed(_ snapshot: MatchSnapshot) throws -> OperationLogState
+    /// Offline "New match now": records the creation and a base of the match as the server will
+    /// create it (status active, scorer (deviceId, 1), revision 0, startedAt now, scoring .initial).
+    public func create(_ creation: MatchCreation, createdAt: Date) throws -> OperationLogState
+}
+```
+
+- No token is stored: the log asks `credentials` the first time it sends (and again after a 401).
+  A thrown error there is a transport error like any other (queue kept).
+- **Status allow-list:** `submit` and `seed` accept only `upcoming` and `active`
+  (projected). `.ended` and `.unknown` throw (`match_ended` / `not_scorable`). Test: a `.unknown`
+  cached match refuses `seed` and `submit`.
+- **Projection mirrors the server's `execute`:** seat = `.takeOver` or (`.startMatch` on an
+  upcoming match) → scorer (deviceId, epoch + 1); any other op needs this device as scorer. An op
+  other than take-over that applies to an upcoming match makes it active with `startedAt` =
+  issuedAt. An op that ends scoring sets status ended and `endedAt` = issuedAt.
+- **First claim wins:** two devices start the same upcoming match offline; the second to sync
+  gets `scorer_changed` and its whole queue is discarded with `.scoredElsewhere` (test with two
+  logs over one fake server).
+- Tests also cover: the creation is sent once before the first command, survives relaunch, and is
+  dropped from the record once the server has the match; a 401 asks for a fresh credential once.
+
+### Task 5: App wiring — the scorer runs on the log
+
+**Files:** `ios/Sources/Scorebug/Models/ScoreboardModel.swift`, `MatchDayModel.swift`,
+`MatchOutbox.swift` (becomes the log directory: `oplog-<gameId>.json`), a schedule cache, the
+Watch relay if it needs state; delete `MatchCommandCoordinator.swift`,
+`PendingCommandStore.swift` (`PendingMatchCommand`, `JSONFilePendingCommandStore`) and their tests.
+App tests in `ios/AppModelTests`.
+
+- `ScoreboardModel` holds an `OperationLog`. Taps call `submit` and show the projected snapshot at
+  once; `poll` calls `sync`. Published: `connection`, `queued`, `discarded` (with
+  `acknowledgeDiscarded()`). The engine's own refusals (e.g. `set_not_won`) show as today.
+  The tap-order `queue`/`drain` and the revision-conflict resend loop go: the log does that.
+- `MatchDayModel`: a credential source (join, or create-then-join for a queued creation); the
+  last schedule is cached to disk per team and loaded when the network is down, so a relaunch
+  offline still shows the day. Selecting a non-ended match makes a board even without a credential
+  (seeded from the cached snapshot). `startMatch` and `newMatchNow` work offline (`create`).
+  Allow-list: only `upcoming`/`active` matches get an offline board.
+- Logs are cleared when the server shows the match ended and nothing is queued; the two-day sweep
+  stays. Old `pending-command-*.json` files are left unread (part 3 ruling P).
+- One `OperationLog` per match per process (the model owns them).
+- Tests: tap offline → score shows, queued 1; reconnect → server has it once; relaunch offline →
+  schedule and queue restored; offline start of an upcoming match; offline new match syncs as
+  one created match with its points; another device took over → discard notice listing the ops;
+  an `.unknown` match gets no board.
 
 ### Task 6: Recording rollover after an offline end
 
-- **The end time is when it happened, not when it synced.** A match ended offline reaches the
-  server at sync, possibly minutes later. The server records the match's end time from the
-  accepted `end_match` command's `issuedAt` (clamped to no later than now and no earlier than the
-  match's start), and the snapshot exposes it (`endedAt`, from part 3's model if present).
-- **Retroactive split on the camera phone.** Part 3's `RollingArchiveSink.roll(to:)` splits at the
-  next video sample (now). Add a split at a past time: segments whose start is after the end time
-  move from the closing recording to the next one (part 1's per-segment archive is kept until the
-  save, so they still exist); the closing recording's mirror file is truncated at that segment
-  boundary and the next recording's mirror is rebuilt from its init segment plus the moved
-  segments. The split point is the 2 s segment boundary nearest the end time.
-- Tests in ScorebugMedia with real writers: end time 5 s in the past → the closed file's duration
-  drops by those whole segments, the next file starts with them, both play, and the total frame
-  count is unchanged. End time older than the current recording's start → no split (the whole
-  recording belongs to the next file's name rules), never negative.
-- Refine against part 1's `SegmentedArchiveWriter` and part 3's rollover code once part 3 merges.
+**Files:** ScorebugMedia (`ArchiveSegmentStore`/a new `ArchiveSplitter.swift` + tests), the app's
+recording library and `FilmModel.rollover`, and the camera code that calls it.
+
+- `rollover(closing:endedAt:)`: after the old file closes, if `endedAt` is more than one segment
+  (2 s) before the old file's last segment end, split the closed archive at the media segment
+  boundary nearest `endedAt` (never before the first media segment). The match file keeps
+  init + media before the boundary (its mirror truncated to exactly those bytes). The tail
+  (init + the later segments, renumbered from 1) becomes its own recording, named like footage
+  with no match on air (`<Team> warmup`) at `endedAt`, and is saved to Photos the same way.
+  Nothing is dropped.
+- Tests (ScorebugMedia, real writers): split 5 s back → match file loses whole segments, tail has
+  them, both mirrors play, frame totals equal the original; `endedAt` before the first media
+  segment or within the last segment → no split.
 
 ### Task 7: Scorer screen fresh look with offline state
 
-- The whole scorer screen is redesigned with the offline state and queued count built in, plus
-  the discarded-operations notice. Screenshots in light and dark, smallest and largest iPhone.
+- The whole scorer screen is redesigned (fresh look, per JD's rule) with the connection state
+  built in: online, "Offline · 3 to sync", syncing, and a sticky notice "Scored on another device
+  while you were offline" listing what was discarded ("Home point ×2, Undo, End set 2"), with OK.
+  Same on the Camera screen's scoring and the Watch note. Screenshots: light and dark (the app is
+  dark-only), iPhone SE and largest iPhone, online / offline-queued / discarded.
 
 ### Task 8: Proof
 
-- Simulator and device (XCUITest device driver), with a stubbed network layer that drops all
-  requests on a launch argument toggle: score offline, reconnect, check the server snapshot
-  matches; take over from a second device while offline and check the notice.
+- A launch argument (`-ScorebugOfflineSwitch`) adds a debug network switch in the transport layer
+  (requests fail with `URLError.notConnectedToInternet`) for simulator and device UI tests.
+- Simulator: score offline, relaunch offline, reconnect; server snapshot matches; second simulator
+  takes over while the first is offline → notice. Device: same via the XCUITest device driver
+  (never commit `DeviceDriverTests.swift`).
 
 ## Shipping
 
