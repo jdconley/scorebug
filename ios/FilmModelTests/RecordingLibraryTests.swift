@@ -308,6 +308,41 @@ final class RecordingLibraryTests: XCTestCase {
                        ["init" + media[7...].joined(), "init" + media[..<7].joined()])
     }
 
+    /// Once the tail is in place it is a recording: a failure syncing the folder after the move
+    /// mustn't undo the split and leave the tail behind as a duplicate.
+    func testTheTailIsCommittedByItsMove() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        // Status writes: begin, finish, the tail's status, then the library folder's sync.
+        let sync = FailingStatusSync(failingCall: 4)
+        let library = RecordingLibrary(rootDirectory: root, statusSync: { try sync.run($0) }, importer: FakeImporter())
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))
+        try await library.finish(id: draft.id, failure: nil)
+        let split = try await library.splitTail(id: draft.id, endedSecondsBeforeEnd: 6, startedAt: Date())
+        let tailID = try XCTUnwrap(split)
+        let rows = try await library.list()
+        XCTAssertEqual(Set(rows.map(\.id)), [draft.id, tailID])
+        XCTAssertEqual(rows.first { $0.id == draft.id }?.duration, 14, "the match file was trimmed")
+        XCTAssertEqual(rows.first { $0.id == tailID }?.duration, 6)
+    }
+
+    /// A split cut short leaves a staging tail (its media still whole in the match) or dropped
+    /// bundles; the first listing clears both.
+    func testListingClearsWhatACutShortSplitLeft() async throws {
+        let (library, _) = savingLibrary()
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))
+        try await library.finish(id: draft.id, failure: nil)
+        let root = draft.directory.deletingLastPathComponent()
+        let staging = root.appendingPathComponent(".split-\(UUID().uuidString)")
+        let dropped = draft.directory.appendingPathComponent(".drop-000011")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: dropped, withIntermediateDirectories: false)
+        let rows = try await library.list()
+        XCTAssertEqual(rows.map(\.duration), [20])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropped.path))
+    }
+
     func testNoSplitForAnEndHeardWithinASegment() async throws {
         let (library, _) = savingLibrary()
         let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))

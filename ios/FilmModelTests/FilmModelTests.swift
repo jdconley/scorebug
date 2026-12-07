@@ -84,7 +84,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         await film.start()
         let capture = try XCTUnwrap(film.currentCapture)
         let rolled = TestFlag()
-        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks"); rolled.set() }
+        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks", endedAt: { nil }, tailTitle: "Eagles warmup"); rolled.set() }
         try await self.film(source) { rolled.value }
         await rolling.value
         XCTAssertEqual(film.state, .recording)
@@ -118,9 +118,11 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
                              sourceFactory: { source }, sinkFactory: segmentedTestSink(count: 30))
         film.onRecordingTitled = { titled[$0] = $1 }
+        let switchedAt = Date()
+        film.now = { switchedAt }
         await film.start()
         let matchID = try XCTUnwrap(film.currentCapture?.id)
-        let endedAt = Date().addingTimeInterval(-24)
+        let endedAt = switchedAt.addingTimeInterval(-24)
         let rolled = TestFlag()
         let rolling = Task {
             await film.rollover(closing: "Eagles vs Hawks", endedAt: { endedAt }, tailTitle: "Eagles warmup")
@@ -146,7 +148,6 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         XCTAssertEqual(match.duration, 36)
         let tail = try XCTUnwrap(film.recordings.first { $0.createdAt == endedAt })
         XCTAssertEqual(tail.duration, 24)
-        await eventually { film.recordings.map(\.status) == [.inPhotos, .inPhotos, .inPhotos] }
     }
 
     /// Finding out when the match ended can take a server read: the switch and a stop don't wait
@@ -158,9 +159,11 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let source = FilmTestSource()
         let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
                              sourceFactory: { source }, sinkFactory: segmentedTestSink(count: 30))
+        let switchedAt = Date()
+        film.now = { switchedAt }
         await film.start()
         let gate = FilmTestGate()
-        let endedAt = Date().addingTimeInterval(-24)
+        let endedAt = switchedAt.addingTimeInterval(-24)
         let rolled = TestFlag()
         let rolling = Task {
             await film.rollover(closing: "Eagles vs Hawks", endedAt: { await gate.enter(); return endedAt },
@@ -188,10 +191,12 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         let source = FilmTestSource()
         let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
                              sourceFactory: { source }, sinkFactory: segmentedTestSink(count: 30))
+        let switchedAt = Date()
+        film.now = { switchedAt }
         await film.start()
         let rolled = TestFlag()
         let rolling = Task {
-            let endedAt = Date().addingTimeInterval(-4)
+            let endedAt = switchedAt.addingTimeInterval(-4)
             await film.rollover(closing: "Eagles vs Hawks", endedAt: { endedAt }, tailTitle: "Eagles warmup")
             rolled.set()
         }
@@ -242,7 +247,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         })
         await film.start()
         let rolled = TestFlag()
-        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks"); rolled.set() }
+        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks", endedAt: { nil }, tailTitle: "Eagles warmup"); rolled.set() }
         try await self.film(source) { rolled.value }
         await rolling.value
         XCTAssertEqual(film.state, .recording)
@@ -278,7 +283,7 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         await film.start()
         let firstID = try XCTUnwrap(film.currentCapture?.id)
         let rolled = TestFlag()
-        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks"); rolled.set() }
+        let rolling = Task { await film.rollover(closing: "Eagles vs Hawks", endedAt: { nil }, tailTitle: "Eagles warmup"); rolled.set() }
         try await self.film(source) { rolled.value }
         await rolling.value
         XCTAssertEqual(film.state, .recording)

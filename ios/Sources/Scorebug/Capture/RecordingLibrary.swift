@@ -2,6 +2,7 @@ import AVFoundation
 import Darwin
 import Foundation
 import ImageIO
+import os
 import ScorebugMedia
 import UniformTypeIdentifiers
 
@@ -98,6 +99,9 @@ actor RecordingLibrary {
             duration = archive.duration; byteCount = archive.byteCount; height = archive.profile.height
         }
     }
+    private static let log = Logger(subsystem: "live.scorebug", category: "recordings")
+    private static let splitPrefix = ".split-"
+    private var sweptSplitLeftovers = false
     private let statusSync: @Sendable (URL) throws -> Void
     private let rootDirectory: URL
     private var active: [String: StatusRecord] = [:]
@@ -170,31 +174,56 @@ actor RecordingLibrary {
         try prepareRoot()
         let tailID = UUID().uuidString
         // Not a recording's name until it's whole, so a list never shows it half made.
-        let staging = rootDirectory.appendingPathComponent(".split-\(tailID)", isDirectory: true)
+        let staging = rootDirectory.appendingPathComponent("\(Self.splitPrefix)\(tailID)", isDirectory: true)
         do {
             let tail = try ArchiveSplitter.writeTail(of: directory, from: sequence, to: staging, availableBytes: freeSpace)
             try writeStatus(StatusRecord(version: 1, id: tailID, createdAt: startedAt, completedAt: Date(),
                                          summary: Summary(tail)), directory: staging)
+            // The commit point: from here the tail is a recording, so nothing below throws and the
+            // caller saves it.
             try FileManager.default.moveItem(at: staging, to: try recordingURL(tailID))
-            try Self.syncStatusDirectory(rootDirectory)
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
         }
-        // The tail is a recording now: past here nothing throws, so the caller saves it.
-        let head = (try? ArchiveSplitter.trim(directory, before: sequence)) ?? (try? ArchiveSegmentStore.index(directory: directory))
+        do { try statusSync(rootDirectory) }
+        catch { Self.log.error("Split tail not synced: \(String(describing: error), privacy: .public)") }
+        let head: RecoveredArchive?
+        do { head = try ArchiveSplitter.trim(directory, before: sequence) }
+        catch {
+            // Both files hold the end: a duplicate, never a loss.
+            Self.log.error("Match file not trimmed after its split: \(String(describing: error), privacy: .public)")
+            head = try? ArchiveSegmentStore.index(directory: directory)
+        }
         if let head {
             status.summary = Summary(head)
-            try? writeStatus(status, directory: directory)
+            do { try writeStatus(status, directory: directory) }
+            catch { Self.log.error("Trimmed match's summary not saved: \(String(describing: error), privacy: .public)") }
         }
         return tailID
     }
 
     func list(excludingID: String? = nil) throws -> [RecordingEntry] {
         try prepareRoot()
+        sweepSplitLeftovers()
         return try FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)
             .filter { UUID(uuidString: $0.lastPathComponent) != nil && active[$0.lastPathComponent] == nil && $0.lastPathComponent != excludingID }
             .map { inspect($0) }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Once per launch: a split cut short leaves a `.split-*` tail that never became a recording (its
+    /// media is still whole in the match file) or `.drop-*` bundles in a match file.
+    private func sweepSplitLeftovers() {
+        guard !sweptSplitLeftovers else { return }
+        sweptSplitLeftovers = true
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: rootDirectory.path)) ?? [] {
+            let url = rootDirectory.appendingPathComponent(name)
+            if name.hasPrefix(Self.splitPrefix) {
+                try? FileManager.default.removeItem(at: url)
+            } else if UUID(uuidString: name) != nil, active[name] == nil, (try? requireDirectory(url)) != nil {
+                try? ArchiveSplitter.sweepDropped(url)
+            }
+        }
     }
 
     /// Moves the recording into Photos, named for when it started and `title` ("Eagles vs Hawks"),
