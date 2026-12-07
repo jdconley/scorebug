@@ -108,9 +108,10 @@ required because Google sign-in is offered.
   - `tournament?` (a free-text label)
   - `court?` (free text)
 
-  Rules come from a new **team default rules** setting, editable per match until it starts. Rules
-  gain a fixed-sets format ("play exactly 2 sets", common in pool play, where a match can end 1–1)
-  alongside best-of. *(Builder's call; JD to correct if his club's pool play works differently.)*
+  Rules stay exactly as they are today: the existing match formats (best of 3 or 5, 25/15, win by
+  2), plus the scoring operator's overrides to end a set or the match early. A scheduled match
+  carries its format, which defaults to the team's last-used format and can be changed until the
+  match starts. *(JD: reuse the existing rules and overrides.)*
 
   Lifecycle:
   - Created `upcoming`. The existing "new match now" flow creates it and immediately makes it
@@ -318,7 +319,7 @@ is one, otherwise just "Next", or the team name when nothing is scheduled.
 - **Tools:**
   - `list_teams`
   - `list_matches(team, include_ended?)`
-  - `add_matches(team, tournament?, matches[{home, away, scheduledAt?, court?, order?}])`, which
+  - `add_matches(team, tournament?, matches[{home, away, scheduledAt?, court?, order?, format?}])`, which
     returns created IDs and dedupes against existing upcoming matches with the same opponent and
     time
   - `update_match(match, fields)` for upcoming matches only
