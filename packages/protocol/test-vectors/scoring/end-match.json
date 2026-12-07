@@ -1,0 +1,688 @@
+{
+  "vectors": [
+    {
+      "name": "reason is trimmed",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 3,
+          "expect": {
+            "score": {
+              "home": 3,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 3,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "  rain  "
+          },
+          "expect": {
+            "score": {
+              "home": 3,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "ended",
+            "endReason": "rain",
+            "historyDepth": 3,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "blank reasons are invalid_end_reason",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 3,
+          "expect": {
+            "score": {
+              "home": 3,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 3,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": ""
+          },
+          "error": "invalid_end_reason"
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "   "
+          },
+          "error": "invalid_end_reason"
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": " \ufeff"
+          },
+          "error": "invalid_end_reason"
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "\u00a0\t\n"
+          },
+          "error": "invalid_end_reason"
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "injury"
+          },
+          "expect": {
+            "score": {
+              "home": 3,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "ended",
+            "endReason": "injury",
+            "historyDepth": 3,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "every operation after the end is match_ended",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 3,
+          "expect": {
+            "score": {
+              "home": 3,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 3,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "rain"
+          },
+          "expect": {
+            "score": {
+              "home": 3,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "ended",
+            "endReason": "rain",
+            "historyDepth": 3,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "match_ended"
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "error": "match_ended"
+        },
+        {
+          "op": {
+            "type": "undo"
+          },
+          "error": "match_ended"
+        },
+        {
+          "op": {
+            "type": "end_set"
+          },
+          "error": "match_ended"
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "time limit"
+          },
+          "error": "match_ended"
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "again"
+          },
+          "error": "match_ended"
+        }
+      ]
+    },
+    {
+      "name": "match_ended wins over an invalid reason",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "rain"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "ended",
+            "endReason": "rain",
+            "historyDepth": 0,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": ""
+          },
+          "error": "match_ended"
+        }
+      ]
+    },
+    {
+      "name": "end_match after the winning set",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 25,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_set"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 26,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 51,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_set"
+          },
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 2,
+              "homeSets": 2,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              },
+              {
+                "set": 2,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 52,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "forfeit"
+          },
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 2,
+              "homeSets": 2,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              },
+              {
+                "set": 2,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "ended",
+            "endReason": "forfeit",
+            "historyDepth": 52,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "end_match mid-set keeps the partial score",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 25,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_set"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 26,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 36,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 4,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 4,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 40,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "weather"
+          },
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 4,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "ended",
+            "endReason": "weather",
+            "historyDepth": 40,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "end_match at set point clears pendingSetEnd",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 25,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "curfew"
+          },
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "ended",
+            "endReason": "curfew",
+            "historyDepth": 25,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "end_match on a fresh match",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "cancelled"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "ended",
+            "endReason": "cancelled",
+            "historyDepth": 0,
+            "canUndo": false,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    }
+  ]
+}

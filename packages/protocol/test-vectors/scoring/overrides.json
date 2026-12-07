@@ -1,0 +1,1029 @@
+{
+  "vectors": [
+    {
+      "name": "early end with a winner and reason at 10-8",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "time limit"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 10,
+                "away": 8,
+                "winner": "home",
+                "overrideReason": "time limit"
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 19,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "override can name the trailing side",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "away",
+            "overrideReason": "forfeit"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 0,
+              "awaySets": 1
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 10,
+                "away": 8,
+                "winner": "away",
+                "overrideReason": "forfeit"
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 19,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "override can overrule a set already won on the board",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 25,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 10,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 35,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "away",
+            "overrideReason": "protest upheld"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 0,
+              "awaySets": 1
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 10,
+                "winner": "away",
+                "overrideReason": "protest upheld"
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 36,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "winner without a reason is invalid_override",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home"
+          },
+          "error": "invalid_override"
+        }
+      ]
+    },
+    {
+      "name": "reason without a winner is invalid_override",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "overrideReason": "time limit"
+          },
+          "error": "invalid_override"
+        }
+      ]
+    },
+    {
+      "name": "empty reason is invalid_override",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": ""
+          },
+          "error": "invalid_override"
+        }
+      ]
+    },
+    {
+      "name": "whitespace reason is invalid_override",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "   "
+          },
+          "error": "invalid_override"
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": " \ufeff"
+          },
+          "error": "invalid_override"
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "\u00a0\t\n"
+          },
+          "error": "invalid_override"
+        }
+      ]
+    },
+    {
+      "name": "reason is trimmed when stored",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 8,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 8,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 18,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "  ejected player \n"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 10,
+                "away": 8,
+                "winner": "home",
+                "overrideReason": "ejected player"
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 19,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "override on a tie is tied_set",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 10,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 10,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 20,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "time limit"
+          },
+          "error": "tied_set"
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home"
+          },
+          "error": "tied_set"
+        }
+      ]
+    },
+    {
+      "name": "override ending the match",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 25,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 25,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "home"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_set"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 26,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 36,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 5,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 5,
+              "set": 2,
+              "homeSets": 1,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 41,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "home",
+            "overrideReason": "curfew"
+          },
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 5,
+              "set": 2,
+              "homeSets": 2,
+              "awaySets": 0
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 25,
+                "away": 0,
+                "winner": "home",
+                "overrideReason": null
+              },
+              {
+                "set": 2,
+                "home": 10,
+                "away": 5,
+                "winner": "home",
+                "overrideReason": "curfew"
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 42,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "match_already_won"
+        }
+      ]
+    },
+    {
+      "name": "override naming the trailing side ends the match",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 25,
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 25,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 25,
+            "canUndo": true,
+            "pendingSetEnd": {
+              "winner": "away"
+            }
+          }
+        },
+        {
+          "op": {
+            "type": "end_set"
+          },
+          "expect": {
+            "score": {
+              "home": 0,
+              "away": 0,
+              "set": 2,
+              "homeSets": 0,
+              "awaySets": 1
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 0,
+                "away": 25,
+                "winner": "away",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 26,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "repeat": 10,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 0,
+              "set": 2,
+              "homeSets": 0,
+              "awaySets": 1
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 0,
+                "away": 25,
+                "winner": "away",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 36,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "repeat": 5,
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 5,
+              "set": 2,
+              "homeSets": 0,
+              "awaySets": 1
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 0,
+                "away": 25,
+                "winner": "away",
+                "overrideReason": null
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 41,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "end_set",
+            "winner": "away",
+            "overrideReason": "curfew"
+          },
+          "expect": {
+            "score": {
+              "home": 10,
+              "away": 5,
+              "set": 2,
+              "homeSets": 0,
+              "awaySets": 2
+            },
+            "completedSets": [
+              {
+                "set": 1,
+                "home": 0,
+                "away": 25,
+                "winner": "away",
+                "overrideReason": null
+              },
+              {
+                "set": 2,
+                "home": 10,
+                "away": 5,
+                "winner": "away",
+                "overrideReason": "curfew"
+              }
+            ],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 42,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        },
+        {
+          "op": {
+            "type": "award_point",
+            "side": "away"
+          },
+          "error": "match_already_won"
+        }
+      ]
+    }
+  ]
+}

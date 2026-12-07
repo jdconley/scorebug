@@ -1,0 +1,628 @@
+{
+  "vectors": [
+    {
+      "name": "bestOf 4 is invalid",
+      "rules": {
+        "bestOf": 4,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "bestOf 1 is invalid",
+      "rules": {
+        "bestOf": 1,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "bestOf 7 is invalid",
+      "rules": {
+        "bestOf": 7,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "pointsToWin 0 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 0,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "pointsToWin 100 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 100,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "decidingPointsToWin 0 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 0,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "decidingPointsToWin 100 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 100,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "winBy 0 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 0,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "winBy 11 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 11,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "non-integer pointsToWin is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25.5,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "non-integer decidingPointsToWin is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15.5,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "non-integer winBy is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 1.5,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "non-integer pointCap is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": 30.5
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "cap below pointsToWin is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": 24
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "cap below the larger deciding target is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 15,
+        "decidingPointsToWin": 25,
+        "winBy": 2,
+        "pointCap": 24
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "cap 200 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": 200
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "cap 0 is invalid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": 0
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "undo checks the rules first",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 0,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "undo"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "end_match checks the rules first",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 0,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "end_match",
+            "reason": "rain"
+          },
+          "error": "invalid_rules"
+        }
+      ]
+    },
+    {
+      "name": "pointsToWin 1 is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 1,
+        "decidingPointsToWin": 1,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "pointsToWin 99 is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 99,
+        "decidingPointsToWin": 99,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "winBy 1 is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 1,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "winBy 10 is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 10,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "bestOf 5 is valid",
+      "rules": {
+        "bestOf": 5,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": null
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap equal to the larger target is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": 25
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap equal to a larger deciding target is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 15,
+        "decidingPointsToWin": 25,
+        "winBy": 2,
+        "pointCap": 25
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap 199 is valid",
+      "rules": {
+        "bestOf": 3,
+        "pointsToWin": 25,
+        "decidingPointsToWin": 15,
+        "winBy": 2,
+        "pointCap": 199
+      },
+      "steps": [
+        {
+          "op": {
+            "type": "award_point",
+            "side": "home"
+          },
+          "expect": {
+            "score": {
+              "home": 1,
+              "away": 0,
+              "set": 1,
+              "homeSets": 0,
+              "awaySets": 0
+            },
+            "completedSets": [],
+            "status": "active",
+            "endReason": null,
+            "historyDepth": 1,
+            "canUndo": true,
+            "pendingSetEnd": null
+          }
+        }
+      ]
+    }
+  ]
+}
