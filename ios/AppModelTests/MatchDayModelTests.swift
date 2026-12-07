@@ -8,7 +8,7 @@ import XCTest
     private var outboxDirectory: URL!
     private let owner = TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "d1")
     private let member = TeamAccess(endpoint: "https://scorebug.live", token: "mom-session", teamId: "t1", deviceId: "d2")
-    private let team = Team(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB")
+    private let team = Team(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB", slug: "cascade-k3f9x")
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: outboxDirectory) }
 

@@ -87,7 +87,7 @@ actor FakeScorebugServer {
         return person
     }
     func addTeam(_ id: String, name: String, member personId: String, role: TeamRole) {
-        var team = teams[id] ?? FakeTeam(team: Team(id: id, name: name, shortName: ShortName.derive(from: name), color: "#2563EB"), roles: [:])
+        var team = teams[id] ?? FakeTeam(team: Team(id: id, name: name, shortName: ShortName.derive(from: name), color: "#2563EB", slug: "\(id)-k3f9x"), roles: [:])
         team.roles[personId] = role
         teams[id] = team
     }

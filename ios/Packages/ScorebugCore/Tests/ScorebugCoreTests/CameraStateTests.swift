@@ -57,4 +57,16 @@ final class CameraStateTests: XCTestCase {
             XCTAssertFalse(description.contains("srt://"))
         }
     }
+
+    func testPreviewRequestDecodesAsAFrameRateOrNil() throws {
+        let fixture = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "team-stream-v1", withExtension: "json", subdirectory: "Fixtures")))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        var object = try XCTUnwrap(root["cameraState"] as? [String: Any])
+        XCTAssertNil(try JSONDecoder().decode(CameraState.self, from: JSONSerialization.data(withJSONObject: object)).preview)
+        object["preview"] = ["fps": 2]
+        let asked = try JSONDecoder().decode(CameraState.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(asked.preview, PreviewRequest(fps: 2))
+        object["preview"] = NSNull()
+        XCTAssertNil(try JSONDecoder().decode(CameraState.self, from: JSONSerialization.data(withJSONObject: object)).preview)
+    }
 }

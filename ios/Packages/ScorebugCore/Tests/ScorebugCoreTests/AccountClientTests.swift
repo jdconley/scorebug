@@ -3,7 +3,7 @@ import XCTest
 
 final class AccountClientTests: XCTestCase {
     private let person = ##"{"id":"p1","email":"jd@example.com","name":"JD","picture":null}"##
-    private let team = ##"{"id":"t1","name":"Cascade 14 Black","shortName":"CASCADE","color":"#2563EB","createdAt":"2026-11-16T10:00:00.000Z"}"##
+    private let team = ##"{"id":"t1","name":"Cascade 14 Black","shortName":"CASCADE","color":"#2563EB","slug":"eagles-k3f9x","createdAt":"2026-11-16T10:00:00.000Z"}"##
 
     // MARK: PKCE
 
@@ -193,13 +193,35 @@ final class AccountClientTests: XCTestCase {
     }
 
     func testMeDecodesTeamsAndRoles() async throws {
-        let body = ##"{"person":\##(person),"identities":[{"provider":"google","email":"jd@example.com"}],"teams":[{"id":"t1","name":"Cascade 14 Black","shortName":"CASCADE","color":"#2563EB","role":"owner"}],"serverTime":"t"}"##
+        let body = ##"{"person":\##(person),"identities":[{"provider":"google","email":"jd@example.com"}],"teams":[{"id":"t1","name":"Cascade 14 Black","shortName":"CASCADE","color":"#2563EB","slug":"eagles-k3f9x","role":"owner"}],"serverTime":"t"}"##
         let client = try client(status: 200, body: body) { request in
             XCTAssertEqual(request.url?.path, "/v1/me")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
         }
         let me = try await client.me(token: "session")
-        XCTAssertEqual(me.teams, [TeamMembership(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB", role: .owner)])
+        XCTAssertEqual(me.teams, [TeamMembership(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB", slug: "eagles-k3f9x", role: .owner)])
+        let base = try XCTUnwrap(URL(string: "https://scorebug.live"))
+        XCTAssertEqual(me.teams[0].watchURL(base: base).absoluteString, "https://scorebug.live/eagles-k3f9x")
+        XCTAssertEqual(me.teams[0].watchPlayerURL(base: base).absoluteString, "https://scorebug.live/eagles-k3f9x/player")
+    }
+
+    func testSetTeamSlugPatchesAndSurfacesATakenSlug() async throws {
+        var seen: [String] = []
+        let taken = try client(status: 409, body: ##"{"error":"slug_taken"}"##) { request in
+            seen.append("\(request.httpMethod ?? "") \(request.url!.path) " + String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+        }
+        do {
+            _ = try await taken.setTeamSlug("t1", slug: "eagles", token: "s")
+            XCTFail("expected slug_taken")
+        } catch MatchClientError.http(status: 409, code: let code) {
+            XCTAssertEqual(code, "slug_taken")
+        }
+        let ok = try client(status: 200, body: ##"{"team":\##(team),"serverTime":"t"}"##) { request in
+            seen.append("\(request.httpMethod ?? "") \(request.url!.path) " + String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+        }
+        let renamed = try await ok.setTeamSlug("t1", slug: "eagles-k3f9x", token: "s")
+        XCTAssertEqual(renamed.slug, "eagles-k3f9x")
+        XCTAssertEqual(seen, [##"PATCH /v1/teams/t1 {"slug":"eagles"}"##, ##"PATCH /v1/teams/t1 {"slug":"eagles-k3f9x"}"##])
     }
 
     func testTeamRoutes() async throws {
