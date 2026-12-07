@@ -38,8 +38,12 @@ Watch ◀──WatchConnectivity──▶ paired iPhone
   stream does. It pulls the camera from Stream, draws the score or the next match on every
   frame, and pushes the result to the `view` input. It stops when the stream ends.
 
+An AI agent can fill the schedule too: Claude or Muse connects to the MCP server at
+`https://scorebug.live/mcp`, signs in with Apple or Google, and adds a team's matches from a
+tournament link (Settings → AI agent in the app has the steps).
+
 See [docs/architecture.md](docs/architecture.md) for details and
-[docs/api.md](docs/api.md) for the HTTP API.
+[docs/api.md](docs/api.md) for the HTTP API and the agent API.
 
 ## Repository layout
 

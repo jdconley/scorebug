@@ -518,6 +518,61 @@ One phone at a time is the team's camera: the latest to claim it. Any member's p
 - `onAir` and `next` are what the phone names its recordings and live screen after.
 - `stream` is the [team stream](#team-stream).
 
+## Agent API (MCP)
+
+AI agents (Claude, Muse or any MCP client) read and change a team's schedule through a remote
+MCP server at `https://scorebug.live/mcp`: streamable HTTP, stateless, with JSON responses
+(`src/worker/agent-*.ts`). The tools call the same team-object code as the app's schedule
+routes, with the same validation and membership checks.
+
+### Connecting
+
+- A request to `/mcp` without a token gets `401` with
+  `WWW-Authenticate: Bearer resource_metadata="https://scorebug.live/.well-known/oauth-protected-resource/mcp"`.
+- Metadata: `/.well-known/oauth-protected-resource/mcp` (RFC 9728) and
+  `/.well-known/oauth-authorization-server` (RFC 8414). The issuer is `https://scorebug.live`.
+- Clients register at `POST /oauth/register` (RFC 7591), or use a client ID metadata document
+  URL as their `client_id`. Public clients use PKCE (S256) and must send
+  `resource=https://scorebug.live/mcp`. Tokens come from `POST /oauth/token`. The authorization
+  response carries `iss` (RFC 9207).
+- Scopes are `matches:read` and `matches:write`. A request that names neither gets both.
+  `offline_access` is accepted. Each scope is separate: `matches:write` doesn't grant reads.
+- Access tokens last an hour. A grant lasts a year, and each refresh moves its expiry to 90 days
+  out. Grants, clients and tokens live in the `OAUTH_KV` namespace.
+
+### Sign-in and consent
+
+`GET /authorize` shows a consent page naming the app and what it may do, with "Continue with
+Apple" and "Continue with Google". Sign-in finds the person who already uses that Apple or
+Google account in the app. It never creates an account, so a person whose account is still
+only on their iPhone links Apple or Google in the app first (Settings → AI agent says so).
+Google returns through `/v1/auth/google/callback`, and Apple through `/oauth/apple/callback`.
+The Apple button shows only when `APPLE_WEB_SERVICES_ID` is set.
+
+Deleting the account revokes every agent grant.
+
+### Tools
+
+| Tool           | Scope           | Input                                                                                                  | Result                                                                        |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `list_teams`   | `matches:read`  |                                                                                                        | `{ teams: [{ id, name, shortName, role }] }`                                  |
+| `list_matches` | `matches:read`  | `team` (ID or exact name), `include_ended?`                                                            | `{ team, matches: [{ id, status, home, away, scheduledAt, … }] }`             |
+| `add_matches`  | `matches:write` | `team`, `tournament?`, `matches: [{ home, away, scheduledAt?, court?, order?, format? }]` (at most 50) | `{ created: [{ id, … }], skipped: [{ existingId, …, reason: 'duplicate' }] }` |
+| `update_match` | `matches:write` | `match` (ID), `home?`, `away?`, `scheduledAt?`, `court?`, `tournament?`, `format?`                     | the match                                                                     |
+| `remove_match` | `matches:write` | `match` (ID)                                                                                           | `{ removed: id }`                                                             |
+
+- `scheduledAt` is ISO 8601 with the venue's UTC offset, for example
+  `2026-12-12T08:00:00-07:00`. A time without an offset is refused. Times come back in UTC.
+- `format` is `{ bestOf: 3 | 5, pointsToWin?, decidingPointsToWin? }` over the team's latest
+  rules.
+- One side of each match must be the team, named as `list_teams` shows it. That side gets the
+  team's colour and short name, and the other side gets the app's opponent colour.
+- `add_matches` checks the whole call before adding anything. It skips a match when an upcoming
+  or active one has the same two teams (either way round) at the same time, or both are untimed
+  in the same tournament. Repeating a call is safe.
+- `update_match` and `remove_match` work only on upcoming matches. A match on another team reads
+  as not found.
+
 ## Worker endpoints
 
 The team stream container uses these. They are not public: the container reaches them only at
