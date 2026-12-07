@@ -32,9 +32,7 @@ struct ScorebugApp: App {
             for key in [StoreKey.account, StoreKey.route] { try? keychain.set(nil, for: key) }
             // The camera claim too, so a fresh local server isn't heartbeated with an old one.
             try? CameraClaimKeychain().save(nil)
-            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Scorebug", isDirectory: true)
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("pending-command.json"))
+            MatchOutbox.standard.removeAll()
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
         }
         #endif

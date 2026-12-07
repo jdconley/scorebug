@@ -26,7 +26,9 @@ import ScorebugCore
     @Published private(set) var board: ScoreboardModel?
     /// A refusal, a connection problem, or a nudge ("Eagles vs Hawks is still going. End it?").
     @Published var problem: String?
-    @Published private(set) var busy = false
+    /// Every local action counts as a change at its start and end (busy flipping), so a poll
+    /// that overlaps one never overwrites what it did.
+    @Published private(set) var busy = false { didSet { if busy != oldValue { localChanges += 1 } } }
 
     private(set) var source: Source
     /// Haptics and the Watch, for every board this model makes.
@@ -35,11 +37,14 @@ import ScorebugCore
     var onLayoutChange: (CourtLayout) -> Void = { _ in }
 
     private let clientFactory: AppModel.ClientFactory
-    private let pendingStore: () -> any PendingCommandStore
+    private let outbox: MatchOutbox
     private let newID: () -> String
     private var credentials: [String: MatchCredential] = [:]
     private var layout: CourtLayout
-    private var refreshing = false
+    /// The poll under way, which a second caller waits for rather than starting another.
+    private var refreshing: Task<Void, Never>?
+    private var localChanges = 0
+    private var sweptOutbox = false
     private var problemIsConnection = false
     /// Reused on retry so a lost reply can't create two matches.
     private var pendingCreationID: String?
@@ -48,11 +53,11 @@ import ScorebugCore
     private var settling: Task<Void, Never>?
 
     init(source: Source, clientFactory: @escaping AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0) },
-         pendingStore: @escaping () -> any PendingCommandStore = MatchDayModel.outbox,
+         outbox: MatchOutbox = .standard,
          newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.source = source
         self.clientFactory = clientFactory
-        self.pendingStore = pendingStore
+        self.outbox = outbox
         self.newID = newID
         if case .guest(let session) = source {
             layout = session.layout
@@ -60,14 +65,6 @@ import ScorebugCore
         } else {
             layout = CourtLayout()
         }
-    }
-
-    /// The durable scoring outbox on disk.
-    nonisolated static func outbox() -> any PendingCommandStore {
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Scorebug", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return JSONFilePendingCommandStore(url: directory.appendingPathComponent("pending-command.json"))
     }
 
     // MARK: What the screens show
@@ -98,17 +95,37 @@ import ScorebugCore
     /// The schedule and stream (or the guest's one match), then the selected match's board.
     /// Screens call this every 2 s while they show.
     func refresh() async {
-        guard !refreshing else { return }
-        refreshing = true
-        defer { refreshing = false }
+        if let refreshing { await refreshing.value; return }
+        let task = Task {
+            await load()
+            refreshing = nil
+        }
+        refreshing = task
+        await task.value
+    }
+
+    /// A refresh that reads the server after now: one already under way may predate a change.
+    private func refreshAfterNow() async {
+        if let refreshing { await refreshing.value }
+        await refresh()
+    }
+
+    private func load() async {
+        if !sweptOutbox { sweptOutbox = true; outbox.sweep() }
+        let issued = localChanges
         do {
             switch source {
             case .team(let access, _, _):
-                apply(try await team(access).schedule(token: access.token))
+                let schedule = try await team(access).schedule(token: access.token)
+                // Read before a local change finished: what it shows may undo that change.
+                guard issued == localChanges else { return }
+                apply(schedule)
             case .guest(let session):
                 let response = try await client(session.endpoint).snapshot(credential: session.credential)
+                guard issued == localChanges else { return }
                 matches = [response.snapshot]
                 stream = response.stream
+                if response.snapshot.status == .ended { outbox.clear([response.snapshot.id]) }
             }
             if problemIsConnection { problem = nil; problemIsConnection = false }
         } catch {
@@ -145,6 +162,8 @@ import ScorebugCore
         matches = schedule.matches
         stream = schedule.stream
         defaultRules = schedule.defaultRules
+        // An ended match's unsent command can't change it now: the server's score is final.
+        outbox.clear(schedule.matches.filter { $0.status == .ended }.map(\.id))
         if let selectedID, !matches.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
     }
 
@@ -205,7 +224,7 @@ import ScorebugCore
 
     private func afterStarting(_ id: String) async {
         busy = false
-        await refresh()
+        await refreshAfterNow()
         if let other = matches.first(where: { $0.status == .active && $0.id != id }) {
             problem = "\(other.title) is still going. End it?"
         }
@@ -401,7 +420,7 @@ import ScorebugCore
             startedAt = session.startedAt
         }
         let session = MatchSession(endpoint: endpoint, credential: credential, layout: layout, startedAt: startedAt)
-        let board = ScoreboardModel(session: session, client: client(endpoint), pendingStore: pendingStore(), takeOverOnStart: takeOver)
+        let board = ScoreboardModel(session: session, client: client(endpoint), pendingStore: outbox.store(for: credential.gameId), takeOverOnStart: takeOver)
         board.stream = stream
         board.feedback = { [weak self] in self?.feedback($0) }
         board.onLayoutChange = { [weak self] layout in

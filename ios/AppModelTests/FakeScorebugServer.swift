@@ -56,6 +56,8 @@ actor FakeScorebugServer {
     var inviteCodes: [String: String] = [:] // code → gameId
     var requests: [(method: String, path: String, body: [String: Any]?, token: String?)] = []
     var dropNextReply = false
+    /// Matches whose commands and receipts never get through, as on a dead connection.
+    var unreachableCommands: Set<String> = []
     var failNextWith: URLError.Code?
     var creationBodies: [[String: Any]] = []
 
@@ -70,6 +72,9 @@ actor FakeScorebugServer {
         if let teamId { addTeam(teamId, name: teams[teamId]?.team.name ?? "Team", member: person.id, role: .owner) }
     }
     func set(failNextWith code: URLError.Code?) { failNextWith = code }
+    func set(commandsUnreachable gameId: String, _ on: Bool = true) {
+        if on { unreachableCommands.insert(gameId) } else { unreachableCommands.remove(gameId) }
+    }
     func addMatch(_ snapshot: MatchSnapshot, team teamId: String? = nil) {
         matches[snapshot.id] = Match(snapshot: snapshot)
         matchTeams[snapshot.id] = teamId
@@ -211,6 +216,10 @@ actor FakeScorebugServer {
     func respond(_ request: URLRequest) throws -> (Data, URLResponse) {
         if let code = failNextWith { failNextWith = nil; throw URLError(code) }
         let path = request.url!.path
+        let segments = path.split(separator: "/").map(String.init)
+        if segments.count >= 4, segments[1] == "matches", segments[3] == "commands", unreachableCommands.contains(segments[2]) {
+            throw URLError(.networkConnectionLost)
+        }
         let method = request.httpMethod ?? "GET"
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let token = request.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Bearer ", with: "")
@@ -637,6 +646,15 @@ actor FakeScorebugServer {
 
     /// Jumps a match straight to a score (test setup only).
     /// A change that isn't the score, like going live.
+    /// Another phone ends a match.
+    func end(_ gameId: String) {
+        guard var match = matches[gameId], match.snapshot.status != .ended else { return }
+        match.snapshot.status = .ended
+        match.snapshot.endedAt = Date()
+        match.snapshot.revision += 1
+        matches[gameId] = match
+        if let teamId = matchTeams[gameId], streams[teamId]?.onAir == gameId { setStream(teamId) { $0.onAir = nil } }
+    }
     func bumpRevision(_ id: String) { matches[id]?.snapshot.revision += 1 }
     func force(_ gameId: String, home: Int, away: Int, set: Int = 1, homeSets: Int = 0, awaySets: Int = 0) {
         guard var match = matches[gameId] else { return }

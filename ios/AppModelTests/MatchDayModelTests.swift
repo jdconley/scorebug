@@ -1,28 +1,38 @@
 import Foundation
+import Combine
 import ScorebugCore
 import XCTest
 
 @MainActor final class MatchDayModelTests: XCTestCase {
     private var server: FakeScorebugServer!
+    private var outboxDirectory: URL!
     private let owner = TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "d1")
     private let member = TeamAccess(endpoint: "https://scorebug.live", token: "mom-session", teamId: "t1", deviceId: "d2")
     private let team = Team(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB")
 
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: outboxDirectory) }
+
     override func setUp() async throws {
         server = FakeScorebugServer()
+        outboxDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true)
         await server.signedIn("jd@example.com", token: "session", team: "t1", role: .owner)
         await server.signedIn("mom@example.com", token: "mom-session", team: "t1", role: .member)
     }
 
-    private func factory() -> AppModel.ClientFactory {
+    private func factory(holding held: HeldReply? = nil) -> AppModel.ClientFactory {
         let server = server!
-        return { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) }
+        return { MatchHTTPClient(endpoint: $0, transport: { request in
+            let reply = try await server.respond(request)
+            if let held, request.url?.path.hasSuffix("/schedule") == true { await held.hold() }
+            return reply
+        }) }
     }
 
-    private func makeDay(_ source: MatchDayModel.Source? = nil, ids: [String] = ["n1", "n2", "n3"]) -> MatchDayModel {
+    private func makeDay(_ source: MatchDayModel.Source? = nil, ids: [String] = ["n1", "n2", "n3"],
+                         holding held: HeldReply? = nil) -> MatchDayModel {
         var ids = ids
         return MatchDayModel(source: source ?? .team(owner, teamName: "Cascade 14 Black", role: .owner),
-                             clientFactory: factory(), pendingStore: { MemoryPendingCommandStore() },
+                             clientFactory: factory(holding: held), outbox: MatchOutbox(directory: outboxDirectory),
                              newID: { ids.removeFirst() })
     }
 
@@ -68,6 +78,151 @@ import XCTest
         await day.refresh()
         XCTAssertEqual(day.selected?.id, "m1")
         XCTAssertEqual(day.board?.snapshot?.id, "m1")
+    }
+
+    // MARK: Polls racing local changes
+
+    func testAPollFromBeforeTheStartNeverDropsTheNewBoard() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, teams: ("Eagles", "Hawks")), team: "t1")
+        let held = HeldReply()
+        let day = makeDay(holding: held)
+        await day.refresh()
+        var boards: [ScoreboardModel?] = []
+        let watching = day.$board.sink { boards.append($0) }
+        defer { watching.cancel() }
+
+        // A poll reads the schedule before the start and answers after it.
+        await held.arm()
+        let poll = Task { await day.refresh() }
+        await eventually { await held.holding }
+        let start = Task { await day.startMatch() }
+        await eventually { await self.server.operations("m1").contains("start_match") }
+        try await Task.sleep(for: .milliseconds(50))
+        await held.release()
+        await start.value
+        await poll.value
+
+        let board = try XCTUnwrap(day.board)
+        XCTAssertEqual(board.snapshot?.status, .active)
+        let installed = try XCTUnwrap(boards.firstIndex { $0 != nil })
+        XCTAssertTrue(boards[installed...].allSatisfy { $0 === board }, "the started board is never dropped or replaced")
+    }
+
+    func testStartingWhileAPollIsInFlightStillNudgesAndLoadsTheBoard() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, teams: ("Eagles", "Hawks")), team: "t1")
+        let held = HeldReply()
+        let day = makeDay(holding: held)
+        await day.refresh()
+        await server.startMatch("m1") // another phone; this one hasn't seen it yet
+
+        await held.arm()
+        let poll = Task { await day.refresh() }
+        await eventually { await held.holding }
+        var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: nil)
+        draft.team2.setName("Owls")
+        let start = Task { await day.newMatchNow(draft) }
+        await eventually { await self.server.requests.contains { $0.method == "POST" && $0.path == "/v1/teams/t1/matches" } }
+        try await Task.sleep(for: .milliseconds(50))
+        await held.release()
+        let created = await start.value
+        await poll.value
+
+        XCTAssertTrue(created)
+        XCTAssertEqual(day.problem, "Eagles vs Hawks is still going. End it?", "the nudge reads the schedule after the start")
+        XCTAssertEqual(day.board?.snapshot?.id, "n1", "the new board has loaded")
+    }
+
+    // MARK: The unsent-commands queue
+
+    func testOneMatchsStuckCommandNeverBlocksAnother() async throws {
+        let outbox = MatchOutbox(directory: outboxDirectory)
+        await server.addMatch(makeSnapshot(id: "mA", scorer: "d1", teams: ("Eagles", "Hawks"), order: 1), team: "t1")
+        await server.addMatch(makeSnapshot(id: "mB", scorer: "d1", teams: ("Eagles", "Owls"), order: 2), team: "t1")
+        await server.setStream("t1") { $0.onAir = "mA" }
+        let day = makeDay()
+        await day.refresh()
+
+        // A's point never gets through: its command stays queued on disk.
+        let boardA = try XCTUnwrap(day.board)
+        await settle(boardA)
+        XCTAssertEqual(boardA.snapshot?.id, "mA")
+        await server.set(commandsUnreachable: "mA")
+        boardA.tap(.left)
+        await settle(boardA)
+        XCTAssertNotNil(boardA.problem)
+        XCTAssertNotNil(try outbox.store(for: "mA").load(), "A's command is still queued on disk")
+
+        // B scores normally, as often as it likes.
+        day.select("mB")
+        await day.refresh()
+        let boardB = try XCTUnwrap(day.board)
+        XCTAssertEqual(boardB.snapshot?.id, "mB")
+        await settle(boardB)
+        boardB.tap(.left)
+        await settle(boardB)
+        boardB.tap(.right)
+        await settle(boardB)
+        XCTAssertNil(boardB.problem)
+        let snapshotB = await server.snapshot("mB")
+        let scoreB = try XCTUnwrap(snapshotB?.score)
+        XCTAssertEqual(scoreB.points(.team1) + scoreB.points(.team2), 2)
+
+        // A fresh model (a relaunch) on B still scores, with A's command still stuck.
+        let relaunched = makeDay()
+        relaunched.select("mB")
+        await relaunched.refresh()
+        let again = try XCTUnwrap(relaunched.board)
+        await settle(again)
+        again.tap(.left)
+        await settle(again)
+        XCTAssertNil(again.problem)
+        let snapshotAfter = await server.snapshot("mB")
+        let afterRelaunch = try XCTUnwrap(snapshotAfter?.score)
+        XCTAssertEqual(afterRelaunch.points(.team1) + afterRelaunch.points(.team2), 3)
+        XCTAssertNotNil(try outbox.store(for: "mA").load())
+
+        // Once A shows ended, its queue goes: the server's score is final.
+        await server.end("mA")
+        await relaunched.refresh()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outbox.url(for: "mA").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outbox.url(for: "mB").path))
+    }
+
+    func testAGuestMatchKeepsItsOwnQueue() async throws {
+        let outbox = MatchOutbox(directory: outboxDirectory)
+        await server.addMatch(makeSnapshot(id: "mA", scorer: "d1"), team: "t1")
+        await server.addMatch(makeSnapshot(id: "mG", scorer: "guest-phone"), team: "t1")
+        await server.setStream("t1") { $0.onAir = "mA" }
+        // A team match's command is stuck on this phone.
+        let teamDay = makeDay()
+        await teamDay.refresh()
+        let boardA = try XCTUnwrap(teamDay.board)
+        await settle(boardA)
+        await server.set(commandsUnreachable: "mA")
+        boardA.tap(.left)
+        await settle(boardA)
+        XCTAssertNotNil(try outbox.store(for: "mA").load())
+        let credential = await server.issueCredential(gameId: "mG", deviceId: "guest-phone", role: .score)
+        let session = MatchSession(endpoint: "https://scorebug.live", credential: credential, layout: CourtLayout(), startedAt: Date())
+        let day = makeDay(.guest(session))
+        await day.refresh()
+        let board = try XCTUnwrap(day.board)
+        await settle(board)
+        board.tap(.left)
+        await settle(board)
+        XCTAssertNil(board.problem)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outbox.url(for: "mG").path), "the guest match has its own file")
+
+        await server.end("mG")
+        await day.refresh()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outbox.url(for: "mG").path))
+        XCTAssertNotNil(try outbox.store(for: "mA").load(), "another match's queue is left alone")
+    }
+
+    func testOutboxFilesStayInTheirDirectory() {
+        let outbox = MatchOutbox(directory: URL(fileURLWithPath: "/tmp/outbox", isDirectory: true))
+        XCTAssertEqual(outbox.url(for: "6f1c-ab_2").lastPathComponent, "pending-command-6f1c-ab_2.json")
+        XCTAssertEqual(outbox.url(for: "../../x").deletingLastPathComponent().path, "/tmp/outbox")
     }
 
     // MARK: Starting
@@ -299,5 +454,25 @@ import XCTest
         relaunched.finish()
         XCTAssertEqual(relaunched.route, .home)
         XCTAssertEqual(makeTestApp(server: server, store: store, defaults: defaults).route, .home)
+    }
+}
+
+/// Holds one schedule reply, read from the server already, until released: a slow poll.
+actor HeldReply {
+    private var armed = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private(set) var holding = false
+
+    func arm() { armed = true }
+    func hold() async {
+        guard armed else { return }
+        armed = false
+        holding = true
+        await withCheckedContinuation { waiter = $0 }
+    }
+    func release() {
+        waiter?.resume()
+        waiter = nil
+        holding = false
     }
 }

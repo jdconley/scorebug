@@ -23,7 +23,7 @@ import XCTest
         let server = server!
         let factory: AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0, transport: { try await server.respond($0) }) }
         let day = MatchDayModel(source: .team(access, teamName: "Eagles", role: .owner), clientFactory: factory,
-                                pendingStore: { MemoryPendingCommandStore() })
+                                outbox: MatchOutbox(directory: root.appendingPathComponent("outbox", isDirectory: true)))
         await day.refresh()
         let preferences = AppPreferences(defaults: defaults)
         let backend = SimulatedCamera { _ in FilmTestSource() }
