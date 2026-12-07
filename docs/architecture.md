@@ -1,8 +1,9 @@
 # Architecture
 
-Scorebug streams a youth volleyball match to YouTube from one iPhone, with the live
-score burned onto the video. The phone films and publishes; a server-side worker
-draws the score and sends the result to YouTube.
+Scorebug streams a youth volleyball team's day to YouTube from one iPhone, with the live
+score burned onto the video. The team has one schedule and one stream. The phone films and
+publishes; a server-side container draws the score and sends the result to YouTube. Each match
+is also recorded on the phone and saved to Photos.
 
 It runs as a hosted service at [scorebug.live](https://scorebug.live), on Cloudflare.
 
@@ -10,17 +11,19 @@ It runs as a hosted service at [scorebug.live](https://scorebug.live), on Cloudf
 
 ```mermaid
 flowchart LR
-    Phone[iPhone: film + record] -->|SRT publish| Stream[Cloudflare Stream live input]
-    Stream -->|RTMPS playback| Container[Match container: FFmpeg + score]
-    Container -->|RTMPS| YouTube[YouTube liveBroadcast]
+    Phone[Camera iPhone: film + record] -->|SRT publish| Camera[Stream input: camera]
+    Camera -->|RTMPS playback| Container[Team container: compositor + FFmpeg]
+    Container -->|RTMPS| View[Stream input: view]
+    View -->|live output| YouTube[YouTube liveBroadcast]
     Phone -->|HTTPS| Worker[Cloudflare Worker]
-    Scorer[Second iPhone scoring] -->|HTTPS| Worker
-    Watch[Apple Watch scoring] <-->|WatchConnectivity| Phone
+    Scorer[Scoring iPhones] -->|HTTPS| Worker
+    Watch[Apple Watch scoring] <-->|WatchConnectivity| Scorer
     Worker --> D1[(D1)]
     Worker --> Team[TeamObject Durable Object]
     Team -->|starts, stops| Container
     Container -->|api.internal| Team
-    Team -->|Stream API| Stream
+    Team -->|Stream API| Camera
+    Team -->|Stream API| View
     Team -->|YouTube Data API| YouTube
 ```
 
@@ -29,15 +32,16 @@ flowchart LR
 A Hono app on Cloudflare Workers, configured by `apps/control-plane/wrangler.jsonc`
 and served at `scorebug.live`. It handles:
 
-- **Sign-in.** Google sign-in through a server redirect. The app opens
-  `/v1/auth/google/start` with a PKCE-style challenge. After Google, the callback
-  redirects to `scorebug://auth` with a single-use ticket, and the app trades the
-  ticket plus its verifier for a long-lived session token (`auth-routes.ts`).
-- **Open sign-in.** Any Google account with a verified email can sign in and
-  create teams. `DELETE /v1/me` deletes the account from the app's Settings
-  (`account.ts`): teams with no one else go with it, and on the rest the
-  longest-standing member becomes owner if needed. Admins (the `ADMIN_EMAILS` secret) see every team at `/admin`, a
-  server-rendered page (`admin-page.ts`).
+- **Accounts.** A phone starts as a device account that App Attest vouches for
+  (`app-attest.ts`). Sign in with Apple and Google link to it (`apple.ts`, `link.ts`). Google
+  sign-in is a server redirect: the app opens `/v1/auth/google/start` with a PKCE-style
+  challenge, the callback redirects to `scorebug://auth` with a single-use ticket, and the app
+  trades the ticket plus its verifier for a long-lived session token (`auth-routes.ts`).
+- **Open sign-in.** Any Apple or Google account can sign in and create teams.
+  `DELETE /v1/me` deletes the account from the app's Settings (`account.ts`): teams with no one
+  else go with it, and on the rest the longest-standing member becomes owner if needed. Admins
+  (the `ADMIN_EMAILS` secret) see every team at `/admin`, a server-rendered page
+  (`admin-page.ts`).
 - **Teams.** Teams have owners and members. Owners mint team invites (an 8-character
   code and a `https://scorebug.live/invite/<code>` link, optionally bound to one
   email).
@@ -46,10 +50,11 @@ and served at `scorebug.live`. It handles:
   connections as the team's channel. Refresh tokens and the stream's ingest URL are
   sealed with AES-256-GCM under a key derived from `SERVER_SECRET`
   (`secret-box.ts`).
-- **Match routing.** Match requests are forwarded to the team's Durable Object.
-  Member routes (`/v1/teams/:teamId/matches/...`) check membership first.
-  Match-token routes (`/v1/matches/:id/...`) look up the owning team in D1's
-  `match_index`.
+- **Routing.** Schedule, match, stream and camera requests are forwarded to the team's
+  Durable Object (`match-forwarding.ts`). Member routes (`/v1/teams/:teamId/schedule`,
+  `/matches/...`, `/stream/...`, `/camera/...`) check membership first and pass the member's
+  role, so the object can keep ending, extending and "Show camera between matches" to owners.
+  Match-token routes (`/v1/matches/:id/...`) look up the owning team in D1's `match_index`.
 - **Match join codes.** `POST /v1/invites/redeem` routes a 6-character code to its
   team through D1's `match_codes` and needs no account.
 - **Public pages.** The home page, `/support`, `/privacy`, `/terms`, the `/invite/:code` and
@@ -61,24 +66,26 @@ and served at `scorebug.live`. It handles:
   IP on `/v1/auth/*`, and 10 a minute on match code redemption and team invite
   accept.
 - **Daily sweep.** A cron trigger (`17 10 * * *`) runs `sweep.ts`. It visits every
-  team that could have something running, lets the team object apply its guards
-  and stop an orphaned container, deletes Stream inputs no open match uses, and
-  drops stale live slots. Each orphan it finds is logged as an error.
+  team that could have something running, lets the team object apply its guards,
+  stop an orphaned container and remove an orphaned live output, deletes Stream inputs no
+  team keeps (a leftover per-match input, or one named for a deleted team), and drops
+  stale live slots. Each orphan it finds is logged as an error.
 
 ### D1 (`apps/control-plane/migrations`)
 
-D1 holds everything that crosses teams: people, session tokens
-(SHA-256 hashes only), sign-in tickets, teams, memberships, team invites (keyed
+D1 holds everything that crosses teams: people and their Apple and Google identities, session
+tokens (SHA-256 hashes only), sign-in tickets, teams, memberships, team invites (keyed
 hashes of the codes), `match_index`, `match_codes`, YouTube grants and connections,
-and `live_slots`. Each team's matches do not live in D1.
+and `live_slots` (one row per running team stream). Each team's schedule and matches do not live
+in D1.
 
 ### Team objects
 
 Each team has one `TeamObject` Durable Object, named by the team ID
-(`team-object.ts`). Its SQLite storage holds the team's matches, scores, command
-receipts, match credentials, match join codes and media state. The match and scoring logic
-lives in `src/matches-store.ts`, `src/routes/matches.ts` and `src/routes/media.ts`. A team has at most one active match
-at a time.
+(`team-object.ts`). Its SQLite storage holds the team's schedule and matches, scores, command
+receipts, match credentials, match join codes and the team stream. The match and scoring logic
+lives in `src/matches-store.ts`, `src/scoring.ts` and `src/routes/matches.ts`. A team has one
+schedule: any number of upcoming matches, and at most one match on air.
 
 The object also owns a Cloudflare Container (`containers` in `wrangler.jsonc`,
 scheduling policy `durable_object`). The image is built from
@@ -87,48 +94,91 @@ container's only control channel is `http://api.internal/v1/worker/*`, an outbou
 intercept that forwards to its own team object (`worker-api.ts`). It holds no
 credential for the API.
 
-### Match flow
+### Team stream
 
-1. A team member creates a match (`POST /v1/teams/:teamId/matches`). The Worker
-   claims the client-chosen match ID for the team in `match_index`.
-2. The filming phone joins with role `capture`. That join creates the match's
-   Stream live input early so Go Live is fast.
-3. **Go Live** (a `start` media command). Before the command is accepted, the team
-   object checks that the team has a usable YouTube channel, creates the match's
-   one `liveBroadcast` (public, titled
-   `<team 1> vs <team 2> · <date>`) and binds it to the connection's reusable
-   `liveStream`, makes sure the Stream input exists, and claims a live slot under
-   `LIVE_MATCH_CAP`. Any failure is refused with a reason such as
-   `youtube_not_set`, `youtube_live_disabled` or `busy`.
-4. The phone asks for its publish URL (`POST /v1/matches/:id/media/publish`, naming
-   its publishing attempt) and publishes H.264/AAC over SRT to the Stream input.
-5. The team object starts the container. The worker in it polls its assignment,
-   reads the input's RTMPS playback URL, burns in the score with FFmpeg and
-   publishes RTMPS to the YouTube ingest. It reports its state about once a second,
-   and the app shows that state.
-6. A `stop` command stops the container. The input and broadcast stay, so the
-   next Go Live reuses them.
+The team stream (`team-stream.ts`) is the object's one stream, kept in its own row. It has a
+state, `off`, `starting`, `live` or `ending`, and `onAirMatchId`, the match being scored on air.
+`onAirMatchId` follows the match commands and survives the stream ending, so the camera phone can
+name a recording after the match. The row also holds the stream's start time and cap, the
+camera claim, "Show camera between matches", the YouTube broadcast and live output (while there
+are any), and the container's state.
 
-### Teardown and cost guards
+**Inputs.** The team has two persistent Stream live inputs, `scorebug:<teamId>:camera` and
+`scorebug:<teamId>:view`. Both are created on the first use, never swept, and deleted only with
+the team. The camera phone publishes SRT to `camera`. The container pulls `camera`'s RTMPS
+playback and pushes its composed RTMPS to `view`.
 
-A team object alarm runs every 30 seconds while a match has media open. It renews
-the container (which the platform stops after 5 minutes without a renewal) and the
-match's live slot, and applies the guards:
+**One container per team stream.** Any member starts the stream; only an owner ends it, extends
+it or changes "Show camera between matches". Starting needs no camera and no YouTube channel.
+The container runs the team stream worker (`apps/home-daemon`) from the start to the end of the
+stream:
 
-- **Match end.** When a match ends, the object stops the container, deletes the
-  Stream input and ends the YouTube broadcast. A broadcast that never went live is
-  deleted instead.
-- **Time limit.** A match is torn down 4 hours after it first went live.
-- **Account deletion.** Matches of a deleted team are torn down. A match on a
-  surviving team that streams to the deleted person's channel stops and forgets
-  its broadcast.
-- **Idle.** With no fresh output for 10 minutes, the container is parked. It starts
-  again when Stream reports the phone connected, or when the phone asks for its
-  publish URL.
-- **Crash.** A container that exits while wanted is restarted.
+1. A decoder FFmpeg turns the camera input into raw frames and sound at the output size. It is
+   the only part that restarts when the camera drops: a lost or replaced phone just shows as
+   "absent".
+2. A compositor in Node runs a 30 fps clock. Each frame is the camera, or the dead-time
+   background (`src/media/dead-time.ts`) when the camera is absent or hidden between matches,
+   with the scorebug or the "Next" card blended on top.
+3. An encoder FFmpeg encodes the frames to H.264 and AAC and pushes RTMPS to the `view` input.
+   It restarts only if it exits or stalls.
 
-A live slot not renewed for 3 minutes stops counting against `LIVE_MATCH_CAP`. The
-daily sweep is the backstop for all of these.
+The output never restarts for a point, a new match or a lost camera. Scene changes go through
+`SCORE_DELAY_MS` (3 s), so the score lines up with Stream's intake delay. The worker polls
+`GET /v1/worker/state` for the scene and camera URL, and reports its output and camera state
+about every 2 seconds.
+
+**YouTube.** With a team channel, a start makes the stream's one public `liveBroadcast` (titled
+`<tournament> · <Team>`, else `<Team> · <Mon D>`), binds it to the channel's reusable
+`liveStream`, and adds a Stream live output from the `view` input to that stream's RTMPS ingest.
+Without a channel the stream runs with no broadcast.
+
+**Guards.** The stream ends itself 14 hours after it starts (`MAX_STREAM_MS`). Owners are warned
+30 minutes before (`endingSoon`) and can extend it by two hours. `LIVE_STREAM_CAP` (5) bounds
+the team streams running at once across all teams; a start past it is refused with `busy`. A
+team object alarm runs every 30 seconds while the stream is not off. It renews the container
+(which the platform stops after 5 minutes without a renewal) and the stream's live slot, restarts
+a container that exited while wanted, and ends the stream at the cap or when an end was
+interrupted. A live slot not renewed for 3 minutes stops counting against the cap.
+
+**Ending.** An end stops the container, removes the live output, ends the YouTube broadcast and
+frees the slot. The two inputs stay. Every step runs even when one before it fails.
+
+**Health.** The camera phone sends its SRT stats with its heartbeats, and the container sends its
+status. `stream-health.ts` combines them into `good`, `fair`, `poor` or `offline`, which every
+screen shows, including the Apple Watch.
+
+**Camera phone.** The camera is the latest phone to claim it (`team-camera.ts`). A claim is a
+take-over: the epoch goes up by one, and the old phone hears `moved` on its next heartbeat (every
+2 seconds) and stops publishing. Only the current camera is given the SRT publish URL, and only
+while the stream is starting or live. It keeps recording locally either way.
+
+### Schedule and matches flow
+
+1. A team member adds matches to the schedule (`POST /v1/teams/:teamId/matches`). The Worker
+   claims the client-chosen match ID for the team in `match_index`. Matches can be edited,
+   deleted or reordered while upcoming.
+2. A member starts the team stream. Starting needs no camera, so the container can be
+   up before anyone films.
+3. The camera phone claims the camera, reads its publish URL from the claim and the 2 s
+   heartbeat, and publishes H.264/AAC over SRT. The container's first live report makes the
+   stream live.
+4. A match goes on air when it starts (`start_match` or its first point). While a match is on
+   air the scorebug shows its score; between matches the container shows the "Next" card, with
+   or without the camera. When the match ends, the next one waits for its start.
+5. The camera phone follows `onAir` in its heartbeats. When the on-air match ends it closes the
+   current recording and starts the next one without stopping the camera or SRT, and saves the
+   closed file to Photos named `YYYY-MM-DD HHmm <Home> vs <Away>.mp4`. Footage with no match on
+   air is saved as `... <Team> warmup.mp4`.
+6. An owner ends the stream (or it ends itself at the cap).
+
+### Other cleanup
+
+- **Account deletion.** A team deleted with its last member ends its stream and deletes both
+  inputs. A stream on a surviving team that broadcasts to the deleted person's channel keeps
+  running to its `view` input, but its broadcast ends and is forgotten.
+- **Crash.** A container that exits while wanted is restarted by the alarm.
+
+The daily sweep is the backstop for all of these.
 
 ### Deploy
 
@@ -143,45 +193,50 @@ URL, not its SRT playback. Through Stream's SRT playback, the iPhone's HaishinKi
 feed arrived corrupted: every frame failed to decode a few macroblock rows in. The
 RTMPS playback of the same input decodes cleanly. The phone's SRT URL asks for 2 s of
 latency, so a cellular stall delays video instead of losing it (at SRT's default 120 ms,
-lost video reached YouTube as smeared blocks). The container holds score changes for
+lost video reached YouTube as smeared blocks). The container holds scene changes for
 `SCORE_DELAY_MS` (3000 ms) so the score lines up with Stream's intake delay.
 
 ## iPhone and Watch apps (`ios/`)
 
-- **Scorebug** (iPhone) signs in with Google, manages teams, invites and the team's
-  YouTube channel, and runs matches. It films with the camera, keeps a clean local
-  recording with no overlay, and publishes over SRT. Recording does not depend on
-  the network: it keeps going if the stream, API or worker fails, and each finished
-  recording moves into Photos as a normal MP4 named for its start time and match.
-- The same app scores. Scoring commands carry a command ID and the expected
-  revision, and a durable outbox retries them after network loss without
-  double-counting points. A second phone joins with a match join code and takes over
-  scoring.
-- **ScorebugWatch** scores from the wrist. It mirrors the match open on its paired
-  iPhone over WatchConnectivity and sends taps back to that phone. It holds no
-  server credential.
+- **Scorebug** (iPhone) starts with a device account, then links Apple or Google. It manages
+  teams, invites and the team's YouTube channel, shows the team's schedule and one stream on
+  Home, and scores. A durable outbox retries scoring commands after network loss without
+  double-counting points. A second phone joins one match with a
+  match join code and takes over scoring.
+- **Camera phone.** Opening the camera screen claims the camera. The phone films, keeps a clean
+  local recording with no overlay, and publishes SRT to the team's camera input whenever the
+  stream is starting or live. Recording does not depend on the network: it keeps going if the
+  stream, API or container fails. When the on-air match changes, the recording rolls over to a
+  new file without stopping the camera or the SRT stream. Each closed recording moves into Photos
+  as a normal MP4 named for its start time and match (`YYYY-MM-DD HHmm <Home> vs <Away>.mp4`),
+  or `<Team> warmup` when no match was on air. If another phone takes the camera, this one shows
+  that the stream moved, and keeps recording.
+- **Stream status.** The phone shows the team stream's state and health (good, fair, poor or
+  offline) on Home, the scorer and the camera screen, and sends it to the Watch.
+- **ScorebugWatch** scores from the wrist. It mirrors the match selected on its paired iPhone
+  over WatchConnectivity, shows whether the stream is live and how it is doing, and sends taps
+  back to that phone. It holds no server credential.
 - Shared Swift packages live in `ios/Packages`. The publisher uses the pinned
   HaishinKit in `vendor/HaishinKit`.
 
-## Broadcast worker (`apps/home-daemon`)
+## Team stream worker (`apps/home-daemon`)
 
-A Node process that wraps FFmpeg. It polls the control plane for its assignment,
-reads the match's input, scales it to the selected video profile, burns in the
-current score and publishes RTMP(S). It renders the scorebug itself and feeds it to
-FFmpeg as a second input, stamped from the decoded video's timestamps, so score
-changes never restart the encoder. It only makes outbound connections.
+A Node process that wraps FFmpeg: the team stream container's image. It polls the team object for
+its stream (`/v1/worker/state`), decodes the camera, composes every output frame itself (the
+camera or the dead-time background, then the scorebug or the "Next" card), and pushes one RTMPS
+stream to the `view` input. Only the decoder restarts when the camera drops, so a point, a new
+match or a lost camera never restarts the output. It only makes outbound connections.
 
-The hosted match container runs it with the software (x264) encoder and
-`VIDEO_PROFILE` from `wrangler.jsonc` (`1080p30`). See
-[its README](../apps/home-daemon/README.md).
+The hosted container runs it with the software (x264) encoder and `VIDEO_PROFILE` from
+`wrangler.jsonc` (`1080p30`). See [its README](../apps/home-daemon/README.md).
 
 ## Shared contracts (`packages/protocol`)
 
-TypeScript types for matches, media state, worker status and invites, plus
-JSON fixtures that the Swift tests also read so both sides stay in sync.
+TypeScript types for matches, the schedule, the team stream and camera state, the worker's
+scene and status, and invites, plus JSON fixtures that the Swift tests also read so both sides
+stay in sync.
 
 ## Scope
 
-In scope: one active match per team, one camera, a few seconds of latency.
-Out of scope: multiple cameras, sub-second latency, automatic failover between
-hosts.
+In scope: one schedule and one stream per team, one camera at a time, a few seconds of latency.
+Out of scope: multiple cameras, sub-second latency, automatic failover between hosts.

@@ -87,5 +87,5 @@ cron trigger runs the sweep in `src/worker/sweep.ts`.
 `.github/workflows/deploy.yml` deploys on every push to `main` that
 touches this package, `apps/home-daemon`, `packages/protocol` or the lockfile. It
 runs `wrangler d1 migrations apply scorebug --remote`, then `wrangler deploy`,
-which also builds and pushes the match container image. Deploys queue rather than
+which also builds and pushes the team stream container image. Deploys queue rather than
 cancel, so a migration is never left without its code.

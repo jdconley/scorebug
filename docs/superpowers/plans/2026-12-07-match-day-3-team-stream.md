@@ -191,9 +191,7 @@ export type ScheduleResponse = {
     defaultRules: MatchRules | null;
     serverTime: string;
 };
-export type StreamStatsReport = {
-    /* unchanged from today's media.ts */
-};
+export type StreamStatsReport = {/* unchanged from today's media.ts */};
 export type CameraHeartbeat = { deviceId: string; epoch: number; stats?: StreamStatsReport };
 export type CameraState = {
     role: 'camera' | 'moved';

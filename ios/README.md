@@ -182,8 +182,8 @@ sets up: stage `input.mov` in the app's `Library/Application Support/Scorebug/QA
 `--var "DEV_PUBLISH_URL:srt://127.0.0.1:9000?streamid=tour"`.
 It saves a screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and
-the Worker tests' in-memory YouTube, Stream and match container. Go live returns a watch link, but
-the SRT stream goes nowhere. Use `127.0.0.1`, not `localhost`.
+the Worker tests' in-memory YouTube, Stream and team stream container. Starting the stream returns
+a watch link, but the SRT stream goes nowhere. Use `127.0.0.1`, not `localhost`.
 
 Start the local Worker:
 

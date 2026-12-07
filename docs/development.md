@@ -1,13 +1,13 @@
 # Development
 
 The server is a Cloudflare Worker (`apps/control-plane/src/worker`) that serves the iPhone app at
-`https://scorebug.live`. Each live match runs the broadcast worker (`apps/home-daemon`) in a
+`https://scorebug.live`. Each team's live stream runs the team stream worker (`apps/home-daemon`) in a
 Cloudflare Container. This page covers running the Worker locally, the iPhone apps, and the tests.
 
 ## Install
 
 - Node 22.13 or later and pnpm 9.15.0 (`corepack enable` picks up the pinned version).
-- Docker, for local match containers and the container test.
+- Docker, for local team stream containers and the container test.
 - FFmpeg with SRT, H.264 and AAC. On macOS use Homebrew's `ffmpeg-full`; the test scripts look for
   it in `/opt/homebrew/opt/ffmpeg-full/bin` before `PATH`.
 - For the iPhone and Watch apps: Xcode 27 and XcodeGen (`brew install xcodegen`).
@@ -31,10 +31,15 @@ It listens on `http://localhost:8787`.
 - **Sign-in.** Google sign-in needs the real `GOOGLE_CLIENT_SECRET`, and the Google OAuth client
   must allow `<PUBLIC_URL>/v1/auth/google/callback`.
 - **Admin.** `/admin` lists every team. It signs in only the emails in `ADMIN_EMAILS`.
-- **Go live.** Local containers are off (`dev.enable_containers` is `false` in
-  `apps/control-plane/wrangler.jsonc`), so Go live answers `container_unavailable`. To go live
-  locally, set it to `true`, run Docker, and put a real `STREAM_API_TOKEN` (Stream:Edit on the
-  Cloudflare account) in `.dev.vars`.
+- **Start stream.** Local containers are off (`dev.enable_containers` is `false` in
+  `apps/control-plane/wrangler.jsonc`), so starting the team stream answers `container_unavailable`.
+  To stream locally, set it to `true`, run Docker, and put a real `STREAM_API_TOKEN` (Stream:Edit
+  on the Cloudflare account) in `.dev.vars`.
+- **Vars.** `LIVE_STREAM_CAP` (team streams running at once, across all teams), `SCORE_DELAY_MS`
+  (how long the container holds scene changes) and `VIDEO_PROFILE` (`1080p30`, or `720p30` as the
+  fallback) are in `wrangler.jsonc`. The container gets the last two, with `CONTROL_PLANE_URL`,
+  `HOME_TOKEN` and `LOG_LEVEL`, when it starts (`apps/home-daemon/src/config.ts` also reads
+  `FFMPEG_PATH`).
 
 To work on the app's screens and scoring without Google, Stream or YouTube, use the stand-in Worker
 in `ios/AppUITests/LocalWorker` ([ios/README.md](../ios/README.md#screenshot-tour-against-a-local-worker)).
@@ -64,10 +69,23 @@ runs the Apple tests.
 | Command                                             | What it checks                                                       | Needs             |
 | --------------------------------------------------- | -------------------------------------------------------------------- | ----------------- |
 | `pnpm test`                                         | Unit tests for every package, plus the `scripts/test` Node tests     | FFmpeg            |
-| `pnpm --filter @scorebug/control-plane test:worker` | The hosted Worker in workerd: sign-in, teams, matches, Go live, site | —                 |
-| `pnpm test:worker-container <image>`                | The worker image encodes and overlays real media                     | Docker, image tag |
+| `pnpm --filter @scorebug/control-plane test:worker` | The hosted Worker in workerd: sign-in, teams, schedule, stream, site | —                 |
+| `pnpm test:worker-container <image>`                | The worker image composes, encodes and overlays real media           | Docker, image tag |
 | `pnpm -r typecheck`                                 | TypeScript                                                           | —                 |
 | `pnpm format:check`                                 | Prettier                                                             | —                 |
+
+To run the container test, build the image from the repository root and pass its tag:
+
+```sh
+docker build -f apps/home-daemon/Dockerfile -t scorebug/home-daemon:local .
+pnpm test:worker-container scorebug/home-daemon:local
+```
+
+It starts the image with no network and checks that the compiled worker starts and reports
+`control_unavailable`. Then it runs the real compositor and encoder inside the image: a generated
+camera clip, a match scene and a "between matches" scene go to an FLV file, which it probes (H.264
+and AAC at the right size) and checks for the scorebug and the Next card
+(`scripts/test-worker-container.mjs`).
 
 The Apple tests:
 
