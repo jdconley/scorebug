@@ -61,6 +61,19 @@ actor FakeScorebugServer {
     var failNextWith: URLError.Code?
     var creationBodies: [[String: Any]] = []
 
+    /// What `GET /v1/teams/{id}/camera/frame` answers, one reply per request, then 204 once they run out.
+    enum FrameReply {
+        case frame(Data, tag: String, ageMs: Int)
+        case unchanged
+        case none
+        case status(Int)
+        case unreachable
+    }
+    var frameReplies: [FrameReply] = []
+    /// The `If-None-Match` and `fps` of every frame request, in order.
+    var frameRequests: [(ifNoneMatch: String?, fps: String?)] = []
+    func script(frames replies: [FrameReply]) { frameReplies = replies }
+
     func set(dropNextReply: Bool) { self.dropNextReply = dropNextReply }
     func set(refuseAttestation: Bool) { self.refuseAttestation = refuseAttestation }
     /// Someone else's account that already uses this Apple ID.
@@ -221,6 +234,9 @@ actor FakeScorebugServer {
             throw URLError(.networkConnectionLost)
         }
         let method = request.httpMethod ?? "GET"
+        if method == "GET", segments.count == 5, segments[1] == "teams", segments[3] == "camera", segments[4] == "frame" {
+            return try frameReply(request)
+        }
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let token = request.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Bearer ", with: "")
         requests.append((method, path, body, token))
@@ -228,6 +244,22 @@ actor FakeScorebugServer {
         if dropNextReply { dropNextReply = false; throw URLError(.networkConnectionLost) }
         let data = status == 204 ? Data() : try JSONSerialization.data(withJSONObject: object)
         return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+
+    private func frameReply(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+        frameRequests.append((request.value(forHTTPHeaderField: "If-None-Match"), query?.first { $0.name == "fps" }?.value))
+        let reply = frameReplies.isEmpty ? FrameReply.none : frameReplies.removeFirst()
+        func respond(_ status: Int, _ data: Data = Data(), _ headers: [String: String] = [:]) -> (Data, URLResponse) {
+            (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
+        }
+        switch reply {
+        case .frame(let jpeg, let tag, let ageMs): return respond(200, jpeg, ["ETag": tag, "X-Frame-Age-Ms": String(ageMs)])
+        case .unchanged: return respond(304)
+        case .none: return respond(204)
+        case .status(let code): return respond(code, Data(#"{"error":"failed"}"#.utf8))
+        case .unreachable: throw URLError(.networkConnectionLost)
+        }
     }
 
     private func encode<T: Encodable>(_ value: T) -> Any {
