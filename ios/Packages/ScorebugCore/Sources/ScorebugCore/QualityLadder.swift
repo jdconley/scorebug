@@ -7,8 +7,10 @@ import Foundation
 /// Rules:
 /// - Start at 720p (capped by `maximum`).
 /// - Step down one rung after `pressureDuration` of continuous sender pressure
-///   (send buffer backed up, retransmit ratio high, or sender drops).
-/// - Step up one rung after `headroomDuration` of continuous headroom, never
+///   (send buffer backed up, sender drops, or a high resend ratio while the
+///   buffer is building).
+/// - Step up one rung after `headroomDuration` of continuous headroom (a near-empty
+///   send buffer), never
 ///   within `upgradeHoldoff` of a step down, and never while thermally serious.
 /// - Thermal `.serious`/`.critical`: step down one rung on entry; cap at 720p
 ///   while serious and 540p while critical.
@@ -64,8 +66,12 @@ public struct QualityLadder: Sendable, Equatable {
         public var stableDuration: Double = 5
         public var pressureBufferMilliseconds = 800
         public var headroomBufferMilliseconds = 300
+        /// Resends count as pressure only while the send buffer is above
+        /// `headroomBufferMilliseconds`. A lossy but fast link (gym Wi-Fi resends ~8% all
+        /// day with an empty buffer) delivers every resend well inside SRT's 2 s window;
+        /// once resends back the buffer up, this steps down before it reaches
+        /// `pressureBufferMilliseconds`.
         public var pressureRetransmitRatio = 0.10
-        public var headroomRetransmitRatio = 0.02
         /// Intervals with fewer sent packets carry no retransmit-ratio signal.
         public var minimumPacketsForRatio: Int64 = 20
         public init() {}
@@ -111,10 +117,10 @@ public struct QualityLadder: Sendable, Equatable {
             if sent >= configuration.minimumPacketsForRatio { ratio = Double(retransmitted) / Double(sent) }
             dropped = sample.droppedPackets > previous.droppedPackets
         }
+        let building = sample.senderBufferMilliseconds > configuration.headroomBufferMilliseconds
         if dropped || sample.senderBufferMilliseconds >= configuration.pressureBufferMilliseconds ||
-            ratio >= configuration.pressureRetransmitRatio { return .pressure }
-        if previous != nil, sample.senderBufferMilliseconds <= configuration.headroomBufferMilliseconds,
-           ratio <= configuration.headroomRetransmitRatio { return .headroom }
+            (building && ratio >= configuration.pressureRetransmitRatio) { return .pressure }
+        if previous != nil, !building { return .headroom }
         return .neutral
     }
 
