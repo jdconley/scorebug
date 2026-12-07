@@ -2,7 +2,7 @@ import Foundation
 
 /// Phone ↔ Watch messages. The Watch holds no server setup or credential: it mirrors
 /// the paired iPhone's current match and sends scoring intents back, which the phone
-/// runs through its own durable scoring outbox. Works for the filming phone and for
+/// runs through the match's operation log. Works for the filming phone and for
 /// a phone that joined through an invite.
 public enum WatchRemote {
     public static let messageKey = "scorebug.remote.v1"

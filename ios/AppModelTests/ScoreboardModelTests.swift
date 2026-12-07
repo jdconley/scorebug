@@ -4,36 +4,50 @@ import XCTest
 
 @MainActor final class ScoreboardModelTests: XCTestCase {
     private var server: FakeScorebugServer!
+    private var directory: URL!
     private var feedback: [ScoreboardModel.Feedback] = []
     private var savedLayouts: [CourtLayout] = []
 
     override func setUp() async throws {
         server = FakeScorebugServer()
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("boards-\(UUID().uuidString)", isDirectory: true)
         feedback = []; savedLayouts = []
     }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
 
     private func makeBoard(scorer: String = "phone", takeOver: Bool = false,
                            snapshot: MatchSnapshot? = nil) async -> ScoreboardModel {
         await server.addMatch(snapshot ?? makeSnapshot(scorer: scorer))
-        let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
-        let server = server!
-        let session = MatchSession(endpoint: "https://score.example.com", credential: credential,
-                                   layout: CourtLayout(), startedAt: Date())
-        let client = MatchHTTPClient(endpoint: try! ScoringEndpoint(session.endpoint), transport: { try await server.respond($0) })
-        let board = ScoreboardModel(session: session, client: client, pendingStore: MemoryPendingCommandStore(), takeOverOnStart: takeOver)
-        board.feedback = { [unowned self] in feedback.append($0) }
-        board.onLayoutChange = { [unowned self] in savedLayouts.append($0) }
+        let board = await board(takeOver: takeOver)
         await board.start()
         await settle(board)
         return board
     }
 
-    /// Waits until every queued change has been sent (CI machines can be slow).
+    /// A board scoring m1 as "phone", with its log in a fresh directory unless `outbox` (the same
+    /// directory again is a relaunch).
+    private func board(takeOver: Bool = false, outbox: MatchOutbox? = nil,
+                       transport: MatchHTTPClient.Transport? = nil) async -> ScoreboardModel {
+        let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
+        let server = server!
+        let outbox = outbox ?? MatchOutbox(directory: directory.appendingPathComponent(UUID().uuidString, isDirectory: true))
+        let endpoint = "https://score.example.com"
+        let client = MatchHTTPClient(endpoint: try! ScoringEndpoint(endpoint), transport: transport ?? { try await server.respond($0) })
+        let log = outbox.log(for: "m1", endpoint: endpoint, deviceId: "phone", client: client,
+                             credentials: ScoringCredentials(.guest(credential)))
+        let board = ScoreboardModel(gameId: "m1", deviceId: "phone", log: log, layout: CourtLayout(), takeOverOnStart: takeOver)
+        board.feedback = { [unowned self] in feedback.append($0) }
+        board.onLayoutChange = { [unowned self] in savedLayouts.append($0) }
+        return board
+    }
+
+    /// Waits until every change has reached the log and the server has answered or failed
+    /// (CI machines can be slow).
     private func settle(_ board: ScoreboardModel) async {
         for _ in 0..<50 { await Task.yield() }
         let deadline = Date().addingTimeInterval(10)
         while !board.isIdle, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-        await board.drain()
     }
 
     func testTapHalvesScoreTheTeamOnThatSide() async {
@@ -159,14 +173,7 @@ import XCTest
     /// The screens poll right after start(); that must not starve the queued take-over.
     func testTakeOverSurvivesAnImmediatePoll() async {
         await server.addMatch(makeSnapshot(scorer: "filming-phone"))
-        let credential = await server.issueCredential(gameId: "m1", deviceId: "phone", role: .score)
-        let server = server!
-        let session = MatchSession(endpoint: "https://score.example.com", credential: credential,
-                                   layout: CourtLayout(), startedAt: Date())
-        let board = ScoreboardModel(session: session,
-                                    client: MatchHTTPClient(endpoint: try! ScoringEndpoint(session.endpoint),
-                                                            transport: { try await server.respond($0) }),
-                                    pendingStore: MemoryPendingCommandStore(), takeOverOnStart: true)
+        let board = await board(takeOver: true)
         await board.start()
         async let polled: Void = board.poll()
         async let again: Void = board.poll()
@@ -176,24 +183,36 @@ import XCTest
         XCTAssertNil(board.problem)
     }
 
-    func testPollKeepsARejectionVisible() async {
+    func testTheEnginesRefusalShowsAPlainMessageAndSendsNothing() async {
         let board = await makeBoard()
-        await server.force("m1", home: 3, away: 3)
+        board.undo()
+        await settle(board)
+        XCTAssertEqual(board.problem, "Nothing to undo.")
+        XCTAssertTrue(feedback.contains(.problem))
+        XCTAssertEqual(board.queued, 0)
+        await board.poll()
+        XCTAssertEqual(board.problem, "Nothing to undo.", "a refusal stays until the next change")
         board.tap(.left)
         await settle(board)
-        XCTAssertNotNil(board.problem)
-        await board.poll()
-        XCTAssertNotNil(board.problem, "only connection problems clear on a good poll")
+        XCTAssertNil(board.problem)
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations, ["award_point"])
     }
 
-    func testRejectedChangeShowsAPlainMessage() async {
+    func testAChangeTheServerRefusesIsDiscardedWithANotice() async throws {
         let board = await makeBoard()
-        // Someone else scored on the server since our last look.
+        // The score moved on the server since this phone's last look.
         await server.force("m1", home: 3, away: 3)
         board.tap(.left)
         await settle(board)
-        XCTAssertEqual(board.problem, "The score changed on another device. Check it and try again.")
+        let notice = try XCTUnwrap(board.discarded)
+        XCTAssertEqual(notice.reason, .rejected(code: "revision_conflict"))
+        XCTAssertEqual(notice.operations, [.awardPoint(side: .home)])
+        XCTAssertEqual(board.snapshot?.score.home, 3, "the server's score, not the refused one")
+        XCTAssertEqual(board.queued, 0)
         XCTAssertTrue(feedback.contains(.problem))
+        board.acknowledgeDiscarded()
+        await eventually { await MainActor.run { board.discarded == nil } }
     }
 
     func testPointTappedAsTheStreamStartsStillCounts() async {
@@ -207,15 +226,117 @@ import XCTest
         XCTAssertEqual(snapshot?.score.home, 1, "counted once")
     }
 
-    func testOfflinePointIsCheckedThenSentWhenBack() async {
+    func testALostReplyIsSentAgainAndCountsOnce() async {
         let board = await makeBoard()
         await server.set(dropNextReply: true) // the point arrives, the reply is lost
         board.tap(.left)
         await settle(board)
-        XCTAssertEqual(board.problem, "Can't reach the server. The last change will be checked and sent.")
+        XCTAssertEqual(board.connection, .offline)
+        XCTAssertEqual(board.queued, 1)
+        XCTAssertEqual(board.snapshot?.score.home, 1)
         await board.poll()
-        XCTAssertNil(board.problem)
-        XCTAssertEqual(board.snapshot?.score.home, 1, "counted exactly once")
+        XCTAssertEqual(board.connection, .online)
+        XCTAssertEqual(board.queued, 0)
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.home, 1, "counted exactly once")
+    }
+
+    // MARK: Offline
+
+    func testATapOfflineShowsAtOnceAndIsSentOnceWhenBack() async {
+        let board = await makeBoard()
+        await server.set(offline: true)
+        board.tap(.left)
+        board.tap(.left)
+        await settle(board)
+        XCTAssertEqual(board.snapshot?.score.home, 2, "the board shows it without the server")
+        XCTAssertEqual(board.queued, 2)
+        XCTAssertEqual(board.connection, .offline)
+        XCTAssertTrue(board.canUndo)
+        var operations = await server.operations("m1")
+        XCTAssertEqual(operations, [])
+
+        await server.set(offline: false)
+        await board.poll()
+        XCTAssertEqual(board.queued, 0)
+        XCTAssertEqual(board.connection, .online)
+        operations = await server.operations("m1")
+        XCTAssertEqual(operations, ["award_point", "award_point"], "each sent once, in order")
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.home, 2)
+    }
+
+    func testATapShowsBeforeASlowServerAnswers() async {
+        await server.addMatch(makeSnapshot())
+        let server = server!
+        let gate = Gate()
+        let board = await board(transport: { request in
+            if request.httpMethod == "POST" { await gate.wait() }
+            return try await server.respond(request)
+        })
+        await board.start()
+        board.tap(.left)
+        await eventually { await MainActor.run { board.snapshot?.score.home == 1 } }
+        XCTAssertEqual(board.queued, 1, "shown while the server hasn't answered")
+        board.undo()
+        board.tap(.right)
+        await eventually { await MainActor.run { board.snapshot?.score.away == 1 } }
+        XCTAssertEqual(board.snapshot?.score.home, 0, "the undo applied in tap order")
+        XCTAssertEqual(board.queued, 3)
+        await gate.open()
+        await settle(board)
+        XCTAssertEqual(board.queued, 0)
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations, ["award_point", "undo", "award_point"])
+    }
+
+    func testARelaunchOfflineKeepsTheQueue() async {
+        let outbox = MatchOutbox(directory: directory)
+        await server.addMatch(makeSnapshot())
+        let first = await board(outbox: outbox)
+        await first.start()
+        await server.set(offline: true)
+        first.tap(.right)
+        await settle(first)
+
+        let relaunched = await board(outbox: MatchOutbox(directory: directory))
+        await relaunched.start()
+        XCTAssertEqual(relaunched.snapshot?.score.away, 1)
+        XCTAssertEqual(relaunched.queued, 1)
+        await server.set(offline: false)
+        await relaunched.poll()
+        XCTAssertEqual(relaunched.queued, 0)
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.away, 1)
+    }
+
+    func testAnotherDeviceTakingOverWhileOfflineDiscardsTheQueueWithANotice() async throws {
+        let board = await makeBoard()
+        board.tap(.left)
+        await settle(board)
+        await server.set(offline: true)
+        board.tap(.left)
+        board.tap(.left)
+        board.undo()
+        await settle(board)
+        XCTAssertEqual(board.queued, 3)
+        // Meanwhile another phone takes over and scores.
+        await server.run(.takeOver, on: "m1", by: "bench-phone")
+        await server.run(.awardPoint(side: .away), on: "m1", by: "bench-phone")
+
+        await server.set(offline: false)
+        await board.poll()
+        let notice = try XCTUnwrap(board.discarded)
+        XCTAssertEqual(notice.reason, .scoredElsewhere)
+        XCTAssertEqual(notice.operations, [.awardPoint(side: .home), .awardPoint(side: .home), .undo])
+        XCTAssertEqual(board.queued, 0)
+        XCTAssertEqual(board.snapshot?.score.home, 1, "the server's score: nothing merged")
+        XCTAssertEqual(board.snapshot?.score.away, 1)
+        XCTAssertTrue(board.scoringElsewhere)
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.home, 1, "the discarded changes never counted")
+        board.acknowledgeDiscarded()
+        await eventually { await MainActor.run { board.discarded == nil } }
     }
 
     func testWatchIntentsDriveTheBoardAndMirrorCourtSides() async throws {
@@ -300,5 +421,22 @@ import XCTest
         XCTAssertTrue(board.isEnded)
         XCTAssertEqual(board.snapshot?.endReason, "Ended by scorer")
         XCTAssertEqual(board.watchState?.ended, true)
+    }
+}
+
+/// Holds requests until opened: a slow server.
+actor Gate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !opened else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }

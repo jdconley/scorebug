@@ -135,7 +135,7 @@ struct ScorerScreen: View {
 
     @ViewBuilder private var content: some View {
         if let board = day.board {
-            ScoringBoard(board: board) { if !isGuest { day.select(board.session.credential.gameId) } }
+            ScoringBoard(board: board) { if !isGuest { day.select(board.gameId) } }
         } else if let match = day.selected, match.status == .upcoming {
             betweenMatches(match)
         } else if day.selected == nil, day.stream != nil {

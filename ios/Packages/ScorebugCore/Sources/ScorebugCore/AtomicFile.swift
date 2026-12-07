@@ -1,8 +1,5 @@
 import Foundation
 
-/// The step about to run on a prepared temporary file. Tests use it to fail between steps.
-enum AtomicFileOperation { case permissions, install }
-
 /// Atomically replaces a small private file: a 0600 temporary sibling, fsynced, then renamed over
 /// the target. A thrown write leaves the previous committed file unchanged.
 enum AtomicFile {
@@ -12,8 +9,7 @@ enum AtomicFile {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 
-    static func write(_ data: Data, to url: URL,
-                      beforeFileOperation: @Sendable (AtomicFileOperation, URL) throws -> Void = { _, _ in }) throws {
+    static func write(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -33,9 +29,7 @@ enum AtomicFile {
             try? handle.close()
             throw error
         }
-        try beforeFileOperation(.permissions, temporary)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        try beforeFileOperation(.install, temporary)
 
         // Same-directory POSIX rename atomically installs the prepared file.
         // This is the last fallible operation: success cannot subsequently be

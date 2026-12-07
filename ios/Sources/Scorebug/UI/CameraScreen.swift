@@ -89,7 +89,7 @@ struct CameraScreen: View {
         }
         .matchQuestions(day, $question, id: "live")
         .sheet(isPresented: $inviting) {
-            if let gameId = board?.session.credential.gameId { InviteSheet(gameId: gameId, access: live.access) }
+            if let gameId = board?.gameId { InviteSheet(gameId: gameId, access: live.access) }
         }
         .sheet(isPresented: $sharingLink) {
             if let team { WatchLinkSheet(app: app, team: team, base: app.server.url, canEdit: team.isOwner) }
@@ -108,7 +108,7 @@ struct CameraScreen: View {
         .onChange(of: app.teams) { _, _ in updateTeam() }
         // A match that ends here stays selected so its final shows; Done moves on.
         .onChange(of: board?.isEnded) { _, ended in
-            if ended == true, let id = board?.session.credential.gameId { day.select(id) }
+            if ended == true, let id = board?.gameId { day.select(id) }
         }
         .onDisappear {
             watch.follow(nil)

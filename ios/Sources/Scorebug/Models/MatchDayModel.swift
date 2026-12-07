@@ -7,6 +7,10 @@ import ScorebugCore
 ///
 /// The selection follows the stream: the match on air, else the next one, unless the person picks
 /// another. Once the selected match has started, `board` scores it.
+///
+/// Scoring works offline: the team's last schedule is kept on disk, every change goes through the
+/// match's operation log (`MatchOutbox`), and what the server hasn't heard yet shows over what it
+/// says until it has.
 @MainActor final class MatchDayModel: ObservableObject {
     enum Source: Equatable {
         /// A team member: the whole schedule, the stream controls their role allows.
@@ -28,6 +32,8 @@ import ScorebugCore
     @Published var problem: String?
     /// The server's clock at the last schedule read, to judge the camera's `lastSeenAt` by.
     private var serverTime: Date?
+    /// The server's clock minus this phone's, for changes made before the next read.
+    private var serverOffset: TimeInterval?
     /// Every local action counts as a change at its start and end (busy flipping), so a poll
     /// that overlaps one never overwrites what it did.
     @Published private(set) var busy = false { didSet { if busy != oldValue { localChanges += 1 } } }
@@ -44,8 +50,9 @@ import ScorebugCore
     /// to keep a board (the scorer does).
     private let boards: Bool
     private let newID: () -> String
-    private var credentials: [String: MatchCredential] = [:]
     private var layout: CourtLayout
+    /// The team's day as last shown, on disk too.
+    private var remembered: ScheduleCache.Day?
     /// The poll under way, which a second caller waits for rather than starting another.
     private var refreshing: Task<Void, Never>?
     private var localChanges = 0
@@ -67,7 +74,6 @@ import ScorebugCore
         self.newID = newID
         if case .guest(let session) = source {
             layout = session.layout
-            credentials[session.credential.gameId] = session.credential
         } else {
             layout = CourtLayout()
         }
@@ -78,6 +84,8 @@ import ScorebugCore
     var selected: MatchSnapshot? {
         if case .guest = source { return matches.first }
         if let selectedID, let match = matches.first(where: { $0.id == selectedID }) { return match }
+        // A phone that has never read the stream (offline since install) scores what it started.
+        guard stream != nil else { return matches.first { $0.status != .ended } }
         return onAir ?? next
     }
 
@@ -127,28 +135,84 @@ import ScorebugCore
     private func load() async {
         if !sweptOutbox { sweptOutbox = true; outbox.sweep() }
         let issued = localChanges
+        var ended: [MatchSnapshot] = []
         do {
             switch source {
             case .team(let access, _, _):
                 let schedule = try await team(access).schedule(token: access.token)
                 // Read before a local change finished: what it shows may undo that change.
-                guard issued == localChanges else { return }
-                apply(schedule)
+                guard await show(schedule, unless: issued) else { return }
+                remember()
+                ended = schedule.matches.filter { $0.status == .ended }
             case .guest(let session):
                 let response = try await client(session.endpoint).snapshot(credential: session.credential)
                 guard issued == localChanges else { return }
                 matches = [response.snapshot]
                 stream = response.stream
-                if response.snapshot.status == .ended { outbox.clear([response.snapshot.id]) }
+                ended = [response.snapshot].filter { $0.status == .ended }
             }
             if problemIsConnection { problem = nil; problemIsConnection = false }
         } catch {
+            if error is URLError, matches.isEmpty { await showCachedDay(issued) }
             if problem == nil || problemIsConnection {
                 problem = FriendlyError.message(error)
                 problemIsConnection = true
             }
         }
         await settle()
+        // After the board has seen the end, so it has nothing more to write.
+        await outbox.clear(ended: ended.map(\.id))
+    }
+
+    /// Without a connection, a relaunch still shows the team's day as this phone last showed it.
+    private func showCachedDay(_ issued: Int) async {
+        guard case .team(let access, _, _) = source, let day = cachedDay(access) else { return }
+        let shown = await withLocalWork(day.matches, stream: day.stream, syncing: false)
+        guard issued == localChanges, matches.isEmpty else { return }
+        apply(shown, defaultRules: day.defaultRules, serverTime: nil, serverOffset: day.serverOffset)
+    }
+
+    private func cachedDay(_ access: TeamAccess) -> ScheduleCache.Day? {
+        if remembered == nil { remembered = outbox.schedules.load(teamId: access.teamId) }
+        return remembered
+    }
+
+    /// Keeps the team's day on disk for a relaunch without a connection. The camera and stream
+    /// health are left out: they mean nothing offline.
+    private func remember() {
+        guard case .team(let access, _, _) = source else { return }
+        var kept = stream
+        kept?.camera = nil
+        kept?.health = nil
+        let day = ScheduleCache.Day(matches: matches, stream: kept, defaultRules: defaultRules, serverOffset: serverOffset)
+        guard day != remembered else { return }
+        remembered = day
+        outbox.schedules.save(day, teamId: access.teamId)
+    }
+
+    /// The day as this phone knows it: `server`'s matches, with what this phone did that the server
+    /// hasn't confirmed yet in place of theirs. That is a match with queued changes, or one started
+    /// here that the server doesn't know yet (`also` names this team's matches the server may not
+    /// have). A start or end the server hasn't heard moves the air as the server will.
+    /// `syncing` also sends the waiting logs no board polls.
+    private func withLocalWork(_ server: [MatchSnapshot], stream: TeamStreamView?, also: [String] = [],
+                               syncing: Bool) async -> (matches: [MatchSnapshot], stream: TeamStreamView?) {
+        var matches = server
+        var stream = stream
+        var seen = Set<String>()
+        for id in server.map(\.id) + also where seen.insert(id).inserted && outbox.hasLog(id) {
+            let log = openLog(id)
+            var state = await log.state()
+            let unknownToServer = !server.contains { $0.id == id }
+            guard state.queued > 0 || (unknownToServer && state.match?.status == .active) else { continue }
+            if syncing, board?.gameId != id { state = await log.sync() }
+            guard let local = state.match else { continue }
+            let known = server.first { $0.id == id }
+            if let index = matches.firstIndex(where: { $0.id == id }) { matches[index] = local } else { matches.insert(local, at: 0) }
+            if local.status == .active, known?.status != .active { stream?.onAirMatchId = id }
+            if local.status == .ended, stream?.onAirMatchId == id { stream?.onAirMatchId = nil }
+        }
+        return (matches, stream)
     }
 
     func select(_ id: String?) {
@@ -172,29 +236,43 @@ import ScorebugCore
         return task
     }
 
-    private func apply(_ schedule: ScheduleResponse) {
-        matches = schedule.matches
-        stream = schedule.stream
-        serverTime = schedule.serverTime
-        defaultRules = schedule.defaultRules
-        // An ended match's unsent command can't change it now: the server's score is final.
-        outbox.clear(schedule.matches.filter { $0.status == .ended }.map(\.id))
+    /// Shows the server's schedule with this phone's local work over it. A poll (`unless` the local
+    /// changes it started after) also sends waiting logs, and shows nothing if a local change
+    /// started meanwhile; a team action's own reply always shows.
+    @discardableResult private func show(_ schedule: ScheduleResponse, unless issued: Int? = nil) async -> Bool {
+        let offset = schedule.serverTime.timeIntervalSinceNow
+        var also: [String] = []
+        if case .team(let access, _, _) = source { also = cachedDay(access)?.matches.map(\.id) ?? [] }
+        guard issued.map({ $0 == localChanges }) ?? true else { return false }
+        let shown = await withLocalWork(schedule.matches, stream: schedule.stream, also: also, syncing: issued != nil)
+        guard issued.map({ $0 == localChanges }) ?? true else { return false }
+        apply(shown, defaultRules: schedule.defaultRules, serverTime: schedule.serverTime, serverOffset: offset)
+        return true
+    }
+
+    private func apply(_ shown: (matches: [MatchSnapshot], stream: TeamStreamView?), defaultRules: MatchRules?,
+                       serverTime: Date?, serverOffset: TimeInterval?) {
+        matches = shown.matches
+        stream = shown.stream
+        self.serverTime = serverTime
+        self.serverOffset = serverOffset
+        self.defaultRules = defaultRules
         if let selectedID, !matches.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
     }
 
-    /// The board follows the selection: none for an upcoming match, the same one while the match
-    /// stays selected, a new one (joining first) when another started match is picked.
+    /// The board follows the selection: none for an upcoming match (or one in a status this build
+    /// doesn't know), the same one while the match stays selected, a new one when another started
+    /// match is picked. A board needs no connection: it scores from the match's log.
     private func settleBoard() async {
         let generation = selectionGeneration
-        guard boards, let match = selected, match.status != .upcoming else { board = nil; return }
-        if let board, board.session.credential.gameId == match.id {
+        guard boards, let match = selected, match.status == .active || match.status == .ended else { board = nil; return }
+        if let board, board.gameId == match.id {
             board.stream = stream
             await board.start()
             return
         }
-        guard let credential = await credential(for: match.id), generation == selectionGeneration,
-              selected?.id == match.id, board?.session.credential.gameId != match.id else { return }
-        let board = makeBoard(credential)
+        let board = await makeBoard(for: match)
+        guard generation == selectionGeneration, selected?.id == match.id, self.board?.gameId != match.id else { return }
         self.board = board
         await board.start()
     }
@@ -223,8 +301,7 @@ import ScorebugCore
         }
         busy = true; problem = nil; problemIsConnection = false
         defer { busy = false }
-        guard let credential = await credential(for: match.id) else { return }
-        let board = board?.session.credential.gameId == match.id ? board! : makeBoard(credential)
+        let board = board?.gameId == match.id ? board! : await makeBoard(for: match)
         self.board = board
         await board.startMatch()
         guard let started = board.snapshot, started.status != .upcoming else {
@@ -237,20 +314,34 @@ import ScorebugCore
         await refreshAfterNow()
     }
 
-    /// "Start now": a new match, created started on this phone.
+    /// "Start now": a new match, created started on this phone. It starts here at once; the server
+    /// creates it when it hears.
     @discardableResult func newMatchNow(_ draft: NewMatchDraft, court: String? = nil, tournament: String? = nil) async -> Bool {
         guard case .team(let access, _, _) = source, !busy else { return false }
         guard draft.isValid else { problem = draft.issues.first?.message; return false }
         busy = true; problem = nil; problemIsConnection = false
         defer { busy = false }
-        guard let created = await create(draft, access: access, start: true, court: court, tournament: tournament) else { return false }
-        credentials[created.snapshot.id] = created.credential
+        let creation = draft.creation(id: newID(), deviceId: access.deviceId, start: true, scheduledAt: nil,
+                                      tournament: tournament, court: court)
+        let log = openLog(creation.id)
+        let created: MatchSnapshot
+        do {
+            guard let match = try await log.create(creation, createdAt: Date(), serverOffset: serverOffset).match else { return false }
+            created = match
+        } catch {
+            problem = FriendlyError.message(error)
+            return false
+        }
+        Task { _ = await log.sync() }
         selectedID = nil
         selectionGeneration += 1
-        matches.removeAll { $0.id == created.snapshot.id }
-        matches.insert(created.snapshot, at: 0)
-        if boards { board = makeBoard(created.credential) }
-        await afterStarting(created.snapshot.id)
+        matches.removeAll { $0.id == created.id }
+        matches.insert(created, at: 0)
+        // On air as soon as the server hears, as every new match started now is.
+        stream?.onAirMatchId = created.id
+        remember()
+        if boards { board = await makeBoard(for: created) }
+        await afterStarting(created.id)
         return true
     }
 
@@ -262,27 +353,16 @@ import ScorebugCore
         }
     }
 
-    /// Ends another match still going (the nudge's "End it").
+    /// Ends another match still going (the nudge's "End it"), taking it over first if another
+    /// device scores it. It ends here at once; the server hears when it can.
     func endMatch(_ id: String) async {
         guard !busy, let match = matches.first(where: { $0.id == id }), match.status == .active else { return }
-        if let board, board.session.credential.gameId == id {
-            await board.endMatch()
-            await refresh()
-            return
-        }
         busy = true; problem = nil; problemIsConnection = false
         defer { busy = false }
-        guard let credential = await credential(for: id), let endpoint = endpoint else { return }
-        let coordinator = MatchCommandCoordinator(client: client(endpoint), credential: credential,
-                                                  endpointScope: "\(endpoint)|end", store: MemoryPendingCommandStore())
-        do {
-            var state = try await coordinator.refresh()
-            if state.snapshot?.scorer.deviceId != credential.deviceId { state = try await coordinator.submit(.takeOver) }
-            if state.snapshot?.status == .active { state = try await coordinator.submit(.endMatch(reason: "Ended by scorer")) }
-            if let outcome = state.outcome, !outcome.accepted { problem = FriendlyError.message(code: outcome.error, status: 409) }
-        } catch {
-            problem = FriendlyError.message(error)
-        }
+        let board = board?.gameId == id ? board! : await makeBoard(for: match)
+        await board.endMatch()
+        if let refusal = board.problem { problem = refusal }
+        if let ended = board.snapshot { replace(ended) }
         busy = false
         await refresh()
     }
@@ -324,7 +404,7 @@ import ScorebugCore
 
     /// Puts these upcoming matches in this order, after the others.
     func move(_ ids: [String]) async {
-        await run { access, team in self.apply(try await team.reorder(ids, token: access.token)) }
+        await run { access, team in await self.show(try await team.reorder(ids, token: access.token)) }
     }
 
     private func create(_ draft: NewMatchDraft, access: TeamAccess, start: Bool, scheduledAt: Date? = nil,
@@ -393,7 +473,7 @@ import ScorebugCore
     }
 
     private func reload(_ access: TeamAccess, _ team: MatchHTTPClient.TeamClient) async {
-        if let schedule = try? await team.schedule(token: access.token) { apply(schedule) }
+        if let schedule = try? await team.schedule(token: access.token) { await show(schedule) }
     }
 
     // MARK: Plumbing
@@ -425,45 +505,51 @@ import ScorebugCore
 
     private func team(_ access: TeamAccess) -> MatchHTTPClient.TeamClient { client(access.endpoint).team(access.teamId) }
 
-    /// This phone's score credential for a match: joined once per match. Nil (with `problem`) when that failed.
-    private func credential(for id: String) async -> MatchCredential? {
-        if let known = credentials[id] { return known }
-        guard case .team(let access, _, _) = source else { return nil }
-        do {
-            let joined = try await team(access).join(id, deviceId: access.deviceId, token: access.token)
-            guard joined.credential.gameId == id, joined.credential.deviceId == access.deviceId else {
-                throw MatchClientError.invalidResponse
-            }
-            credentials[id] = joined.credential
-            return joined.credential
-        } catch {
-            problem = FriendlyError.message(error)
-            return nil
+    private var deviceId: String {
+        switch source {
+        case .team(let access, _, _): access.deviceId
+        case .guest(let session): session.credential.deviceId
         }
     }
 
-    private func makeBoard(_ credential: MatchCredential) -> ScoreboardModel {
+    /// The match's log for this phone: one per match in the process, whichever model asks.
+    private func openLog(_ id: String) -> OperationLog {
         let endpoint = endpoint ?? ScorebugService.url.absoluteString
+        let client = client(endpoint)
+        let credentials: ScoringCredentials
+        switch source {
+        case .team(let access, _, _): credentials = ScoringCredentials(.team(access, client.team(access.teamId)))
+        case .guest(let session): credentials = ScoringCredentials(.guest(session.credential))
+        }
+        return outbox.log(for: id, endpoint: endpoint, deviceId: deviceId, client: client, credentials: credentials)
+    }
+
+    /// A board for `match`, showing what its log holds. An upcoming or active match's log starts
+    /// from the schedule's snapshot when it has nothing yet, so it scores without a connection;
+    /// no other match is ever scored offline.
+    private func makeBoard(for match: MatchSnapshot) async -> ScoreboardModel {
+        let log = openLog(match.id)
+        if match.status == .upcoming || match.status == .active { _ = try? await log.seed(match, serverOffset: serverOffset) }
         var takeOver = false
-        var startedAt = Date()
         if case .guest(let session) = source {
             // Take over once, right after joining with the code; a relaunch never steals scoring back.
             takeOver = Date().timeIntervalSince(session.startedAt) < 60
-            startedAt = session.startedAt
         }
-        let session = MatchSession(endpoint: endpoint, credential: credential, layout: layout, startedAt: startedAt)
-        let board = ScoreboardModel(session: session, client: client(endpoint), pendingStore: outbox.store(for: credential.gameId), takeOverOnStart: takeOver)
+        let board = ScoreboardModel(gameId: match.id, deviceId: deviceId, log: log, layout: layout, showing: match,
+                                    takeOverOnStart: takeOver)
         board.stream = stream
         board.feedback = { [weak self] in self?.feedback($0) }
         board.onLayoutChange = { [weak self] layout in
             self?.layout = layout
             self?.onLayoutChange(layout)
         }
+        await board.show()
         return board
     }
 
     private func replace(_ snapshot: MatchSnapshot) {
         if let index = matches.firstIndex(where: { $0.id == snapshot.id }) { matches[index] = snapshot }
+        remember()
     }
 }
 
@@ -480,12 +566,4 @@ extension NewMatchDraft {
         if let defaultRules { draft.format = MatchFormat(rules: defaultRules) }
         return draft
     }
-}
-
-/// In-memory scoring outbox for one-off commands (ending another match).
-final class MemoryPendingCommandStore: PendingCommandStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: PendingMatchCommand?
-    func load() throws -> PendingMatchCommand? { lock.withLock { value } }
-    func save(_ pending: PendingMatchCommand?) throws { lock.withLock { value = pending } }
 }

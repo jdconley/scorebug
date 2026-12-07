@@ -24,12 +24,10 @@ enum FriendlyError {
             case .invalidResponse, .invalidIdentifier: return "Scorebug sent something unexpected. Try again."
             }
         }
-        if let error = error as? MatchCoordinatorError {
+        if let error = error as? OperationLogError {
             switch error {
-            case .scoringNotAllowed: return "Another device is scoring this match."
             case .storageFailure: return "Couldn't save on this phone. Free up space or unlock the phone, then try again."
-            case .busy, .pendingCommand: return "Still sending the last change."
-            default: return "The score didn't update. Try again."
+            case .scopeMismatch: return "The score didn't update. Try again."
             }
         }
         if error is ScoringEndpoint.ValidationError {
@@ -55,6 +53,7 @@ enum FriendlyError {
         case "revision_conflict", "scorer_changed": return "The score changed on another device. Check it and try again."
         case "command_expired": return "That change took too long to send. Check the score and try again."
         case "nothing_to_undo": return "Nothing to undo."
+        case "not_synced": return "Still loading this match. Try again in a moment."
         default:
             if status == 404 { return "Scorebug doesn't know that match." }
             if status >= 500 { return "Scorebug had a problem. Try again in a moment." }

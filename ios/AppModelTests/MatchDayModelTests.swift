@@ -6,6 +6,8 @@ import XCTest
 @MainActor final class MatchDayModelTests: XCTestCase {
     private var server: FakeScorebugServer!
     private var outboxDirectory: URL!
+    /// This test's process: a relaunch makes a new outbox over the same directory.
+    private var outbox: MatchOutbox!
     private let owner = TeamAccess(endpoint: "https://scorebug.live", token: "session", teamId: "t1", deviceId: "d1")
     private let member = TeamAccess(endpoint: "https://scorebug.live", token: "mom-session", teamId: "t1", deviceId: "d2")
     private let team = Team(id: "t1", name: "Cascade 14 Black", shortName: "CASCADE", color: "#2563EB", slug: "cascade-k3f9x")
@@ -15,6 +17,7 @@ import XCTest
     override func setUp() async throws {
         server = FakeScorebugServer()
         outboxDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)", isDirectory: true)
+        outbox = MatchOutbox(directory: outboxDirectory)
         await server.signedIn("jd@example.com", token: "session", team: "t1", role: .owner)
         await server.signedIn("mom@example.com", token: "mom-session", team: "t1", role: .member)
     }
@@ -29,22 +32,29 @@ import XCTest
     }
 
     private func makeDay(_ source: MatchDayModel.Source? = nil, ids: [String] = ["n1", "n2", "n3"],
-                         holding held: HeldReply? = nil, boards: Bool = true) -> MatchDayModel {
+                         holding held: HeldReply? = nil, boards: Bool = true, outbox: MatchOutbox? = nil) -> MatchDayModel {
         var ids = ids
         return MatchDayModel(source: source ?? .team(owner, teamName: "Cascade 14 Black", role: .owner),
-                             clientFactory: factory(holding: held), outbox: MatchOutbox(directory: outboxDirectory),
+                             clientFactory: factory(holding: held), outbox: outbox ?? self.outbox,
                              boards: boards, newID: { ids.removeFirst() })
+    }
+
+    /// The same phone after a relaunch: nothing in memory, the same files.
+    private func relaunch() -> MatchDayModel { makeDay(outbox: MatchOutbox(directory: outboxDirectory)) }
+
+    /// What is queued in a match's log on disk.
+    private func queuedOnDisk(_ id: String) throws -> Int? {
+        try JSONFileOperationLogStore(url: outbox.url(for: id)).load()?.pending.count
     }
 
     private func makeMemberDay() -> MatchDayModel { makeDay(.team(member, teamName: "Cascade 14 Black", role: .member)) }
 
-    /// Waits until the board has sent everything it queued.
+    /// Waits until the board's changes have reached the log and the server answered or failed.
     private func settle(_ board: ScoreboardModel?) async {
         guard let board else { return }
         for _ in 0..<50 { await Task.yield() }
         let deadline = Date().addingTimeInterval(10)
         while !board.isIdle, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-        await board.drain()
     }
 
     // MARK: Selection
@@ -103,6 +113,7 @@ import XCTest
         let started = await day.newMatchNow(draft, court: " Court 4 ", tournament: "Spring Classic")
         XCTAssertTrue(started, String(describing: day.problem))
         let bodies = await server.creationBodies
+        XCTAssertEqual(bodies.count, 1, "asked once, however many calls want the credential")
         let body = try XCTUnwrap(bodies.last)
         XCTAssertEqual(body["start"] as? Bool, true)
         XCTAssertEqual(body["court"] as? String, "Court 4")
@@ -164,7 +175,6 @@ import XCTest
     // MARK: The unsent-commands queue
 
     func testOneMatchsStuckCommandNeverBlocksAnother() async throws {
-        let outbox = MatchOutbox(directory: outboxDirectory)
         await server.addMatch(makeSnapshot(id: "mA", scorer: "d1", teams: ("Eagles", "Hawks"), order: 1), team: "t1")
         await server.addMatch(makeSnapshot(id: "mB", scorer: "d1", teams: ("Eagles", "Owls"), order: 2), team: "t1")
         await server.setStream("t1") { $0.onAir = "mA" }
@@ -178,8 +188,8 @@ import XCTest
         await server.set(commandsUnreachable: "mA")
         boardA.tap(.left)
         await settle(boardA)
-        XCTAssertNotNil(boardA.problem)
-        XCTAssertNotNil(try outbox.store(for: "mA").load(), "A's command is still queued on disk")
+        XCTAssertEqual(boardA.connection, .offline)
+        XCTAssertEqual(try queuedOnDisk("mA"), 1, "A's command is still queued on disk")
 
         // B scores normally, as often as it likes.
         day.select("mB")
@@ -191,26 +201,34 @@ import XCTest
         await settle(boardB)
         boardB.tap(.right)
         await settle(boardB)
-        XCTAssertNil(boardB.problem)
+        XCTAssertEqual(boardB.queued, 0)
         let snapshotB = await server.snapshot("mB")
         let scoreB = try XCTUnwrap(snapshotB?.score)
         XCTAssertEqual(scoreB.points(.team1) + scoreB.points(.team2), 2)
 
         // A fresh model (a relaunch) on B still scores, with A's command still stuck.
-        let relaunched = makeDay()
+        let relaunched = relaunch()
         relaunched.select("mB")
         await relaunched.refresh()
         let again = try XCTUnwrap(relaunched.board)
         await settle(again)
         again.tap(.left)
         await settle(again)
-        XCTAssertNil(again.problem)
+        XCTAssertEqual(again.queued, 0)
         let snapshotAfter = await server.snapshot("mB")
         let afterRelaunch = try XCTUnwrap(snapshotAfter?.score)
         XCTAssertEqual(afterRelaunch.points(.team1) + afterRelaunch.points(.team2), 3)
-        XCTAssertNotNil(try outbox.store(for: "mA").load())
+        XCTAssertEqual(try queuedOnDisk("mA"), 1)
+        XCTAssertEqual(relaunched.matches.first { $0.id == "mA" }?.score.home, 1, "the schedule shows A's unsent point")
 
-        // Once A shows ended, its queue goes: the server's score is final.
+        // Once A gets through, the schedule sends it, though no board shows A.
+        await server.set(commandsUnreachable: "mA", false)
+        await relaunched.refresh()
+        XCTAssertEqual(try queuedOnDisk("mA"), 0)
+        let snapshotA = await server.snapshot("mA")
+        XCTAssertEqual(snapshotA?.score.home, 1)
+
+        // Once A shows ended with nothing queued, its log goes: the server's score is final.
         await server.end("mA")
         await relaunched.refresh()
         XCTAssertFalse(FileManager.default.fileExists(atPath: outbox.url(for: "mA").path))
@@ -218,7 +236,6 @@ import XCTest
     }
 
     func testAGuestMatchKeepsItsOwnQueue() async throws {
-        let outbox = MatchOutbox(directory: outboxDirectory)
         await server.addMatch(makeSnapshot(id: "mA", scorer: "d1"), team: "t1")
         await server.addMatch(makeSnapshot(id: "mG", scorer: "guest-phone"), team: "t1")
         await server.setStream("t1") { $0.onAir = "mA" }
@@ -230,7 +247,7 @@ import XCTest
         await server.set(commandsUnreachable: "mA")
         boardA.tap(.left)
         await settle(boardA)
-        XCTAssertNotNil(try outbox.store(for: "mA").load())
+        XCTAssertEqual(try queuedOnDisk("mA"), 1)
         let credential = await server.issueCredential(gameId: "mG", deviceId: "guest-phone", role: .score)
         let session = MatchSession(endpoint: "https://scorebug.live", credential: credential, layout: CourtLayout(), startedAt: Date())
         let day = makeDay(.guest(session))
@@ -239,19 +256,36 @@ import XCTest
         await settle(board)
         board.tap(.left)
         await settle(board)
-        XCTAssertNil(board.problem)
+        XCTAssertEqual(board.queued, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: outbox.url(for: "mG").path), "the guest match has its own file")
 
         await server.end("mG")
         await day.refresh()
         XCTAssertFalse(FileManager.default.fileExists(atPath: outbox.url(for: "mG").path))
-        XCTAssertNotNil(try outbox.store(for: "mA").load(), "another match's queue is left alone")
+        XCTAssertEqual(try queuedOnDisk("mA"), 1, "another match's queue is left alone")
     }
 
     func testOutboxFilesStayInTheirDirectory() {
         let outbox = MatchOutbox(directory: URL(fileURLWithPath: "/tmp/outbox", isDirectory: true))
-        XCTAssertEqual(outbox.url(for: "6f1c-ab_2").lastPathComponent, "pending-command-6f1c-ab_2.json")
+        XCTAssertEqual(outbox.url(for: "6f1c-ab_2").lastPathComponent, "oplog-6f1c-ab_2.json")
         XCTAssertEqual(outbox.url(for: "../../x").deletingLastPathComponent().path, "/tmp/outbox")
+        XCTAssertEqual(outbox.schedules.url(for: "t1").lastPathComponent, "schedule-t1.json")
+        XCTAssertEqual(outbox.schedules.url(for: "../x").deletingLastPathComponent().path, "/tmp/outbox")
+    }
+
+    func testFilesFromBeforeTheLogAreNeverRead() async throws {
+        try FileManager.default.createDirectory(at: outboxDirectory, withIntermediateDirectories: true)
+        let old = outboxDirectory.appendingPathComponent("pending-command-mA.json")
+        try Data("not a log".utf8).write(to: old)
+        await server.addMatch(makeSnapshot(id: "mA", scorer: "d1"), team: "t1")
+        await server.setStream("t1") { $0.onAir = "mA" }
+        let day = makeDay()
+        await day.refresh()
+        let board = try XCTUnwrap(day.board)
+        board.tap(.left)
+        await settle(board)
+        XCTAssertEqual(board.queued, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path), "left as it was")
     }
 
     // MARK: Starting
@@ -268,10 +302,9 @@ import XCTest
         XCTAssertEqual(day.selected?.id, "m1")
         XCTAssertEqual(day.selected?.status, .active)
         XCTAssertEqual(day.onAir?.id, "m1")
+        await eventually { await self.server.operations("m1") == ["start_match"] }
         let requests = await server.requests.map { "\($0.method) \($0.path)" }
         XCTAssertTrue(requests.contains("POST /v1/teams/t1/matches/m1/join"))
-        let operations = await server.operations("m1")
-        XCTAssertEqual(operations, ["start_match"])
 
         // New match now: created started, it takes the air, and the one still going is a nudge.
         var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: day.defaultRules)
@@ -282,12 +315,13 @@ import XCTest
         XCTAssertEqual(day.board?.snapshot?.id, "n1")
         XCTAssertTrue(day.board?.canScore == true)
         XCTAssertEqual(day.problem, "Eagles vs Hawks is still going. End it?")
-        let body = await server.creationBodies.last
-        XCTAssertEqual(body?["start"] as? Bool, true)
+        let bodies = await server.creationBodies
+        XCTAssertEqual(bodies.count, 1)
+        XCTAssertEqual(bodies.last?["start"] as? Bool, true)
 
         await day.endMatch("m1")
-        let ended = await server.snapshot("m1")
-        XCTAssertEqual(ended?.status, .ended)
+        XCTAssertEqual(day.matches.first { $0.id == "m1" }?.status, .ended)
+        await eventually { await self.server.snapshot("m1")?.status == .ended }
         XCTAssertNil(day.problem)
         XCTAssertEqual(day.onAir?.id, "n1", "ending the other match leaves this one on air")
     }
@@ -317,14 +351,150 @@ import XCTest
         day.select("m2")
         await day.startMatch(ending: "m1")
         XCTAssertNil(day.problem)
-        let ended = await server.snapshot("m1")
-        XCTAssertEqual(ended?.status, .ended, "End it ends the other match, taking it over first")
+        await eventually { await self.server.snapshot("m1")?.status == .ended }
         XCTAssertEqual(day.selected?.id, "m2")
         XCTAssertEqual(day.selected?.status, .active)
         XCTAssertEqual(day.onAir?.id, "m2")
         XCTAssertTrue(day.board?.canScore == true)
         let operations = await server.operations("m1")
-        XCTAssertEqual(operations.suffix(2), ["take_over", "end_match"])
+        XCTAssertEqual(operations.suffix(2), ["take_over", "end_match"], "End it ends the other match, taking it over first")
+    }
+
+    // MARK: Offline
+
+    func testARelaunchOfflineShowsTheDayAndItsQueue() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", scorer: "d1", teams: ("Eagles", "Hawks"), order: 1), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, teams: ("Eagles", "Owls"), order: 2), team: "t1")
+        await server.setStream("t1") { $0.state = .live; $0.onAir = "m1" }
+        let day = makeDay()
+        await day.refresh()
+        let board = try XCTUnwrap(day.board)
+        await server.set(offline: true)
+        board.tap(.left)
+        await settle(board)
+        XCTAssertEqual(board.snapshot?.score.home, 1)
+        XCTAssertEqual(board.queued, 1)
+
+        let relaunched = relaunch()
+        await relaunched.refresh()
+        XCTAssertEqual(relaunched.matches.map(\.id), ["m1", "m2"], "the last schedule this phone read")
+        XCTAssertEqual(relaunched.onAir?.id, "m1")
+        XCTAssertNotNil(relaunched.problem, "and that it's offline")
+        let restored = try XCTUnwrap(relaunched.board)
+        XCTAssertEqual(restored.snapshot?.score.home, 1)
+        XCTAssertEqual(restored.queued, 1)
+        XCTAssertTrue(restored.canScore)
+
+        await server.set(offline: false)
+        await relaunched.refresh()
+        await settle(restored)
+        XCTAssertEqual(restored.queued, 0)
+        XCTAssertNil(relaunched.problem)
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations, ["award_point"], "sent once")
+        let snapshot = await server.snapshot("m1")
+        XCTAssertEqual(snapshot?.score.home, 1)
+    }
+
+    func testStartingAnUpcomingMatchOffline() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .upcoming, scorer: "creator", teams: ("Eagles", "Hawks")), team: "t1")
+        let day = makeDay()
+        await day.refresh()
+        await server.set(offline: true)
+        await day.startMatch()
+        let startedBy = Date()
+        let board = try XCTUnwrap(day.board)
+        XCTAssertNil(board.problem)
+        XCTAssertEqual(board.snapshot?.status, .active)
+        XCTAssertTrue(board.canScore, "starting it claims the seat")
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertEqual(day.selected?.status, .active)
+        board.tap(.right)
+        await settle(board)
+        XCTAssertEqual(board.queued, 2)
+        let waiting = await server.snapshot("m1")
+        XCTAssertEqual(waiting?.status, .upcoming)
+
+        await server.set(offline: false)
+        await day.refresh()
+        await settle(board)
+        XCTAssertEqual(board.queued, 0)
+        let fetched = await server.snapshot("m1")
+        let snapshot = try XCTUnwrap(fetched)
+        XCTAssertEqual(snapshot.status, .active)
+        XCTAssertEqual(snapshot.scorer.deviceId, "d1")
+        XCTAssertEqual(snapshot.score.away, 1)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(snapshot.startedAt), startedBy, "started when it really did")
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations, ["start_match", "award_point"])
+        XCTAssertEqual(day.onAir?.id, "m1")
+    }
+
+    func testNewMatchNowOfflineSyncsAsOneCreatedMatchWithItsPoints() async throws {
+        await server.set(offline: true)
+        let day = makeDay(ids: ["n1"])
+        await day.refresh()
+        var draft = NewMatchDraft.next(for: team, last: nil, defaultRules: nil)
+        draft.team2.setName("Owls")
+        let started = await day.newMatchNow(draft, court: "Court 2")
+        XCTAssertTrue(started, String(describing: day.problem))
+        XCTAssertEqual(day.selected?.id, "n1")
+        let board = try XCTUnwrap(day.board)
+        XCTAssertEqual(board.gameId, "n1")
+        XCTAssertTrue(board.canScore)
+        board.tap(.left)
+        board.tap(.left)
+        await settle(board)
+        XCTAssertEqual(board.snapshot?.score.home, 2)
+        XCTAssertEqual(board.queued, 2)
+
+        // Still offline after a relaunch: the new match and its points are there.
+        let relaunched = relaunch()
+        await relaunched.refresh()
+        XCTAssertEqual(relaunched.selected?.id, "n1")
+        let restored = try XCTUnwrap(relaunched.board)
+        XCTAssertEqual(restored.snapshot?.score.home, 2)
+        XCTAssertEqual(restored.queued, 2)
+
+        await server.set(offline: false)
+        await relaunched.refresh()
+        await settle(restored)
+        XCTAssertEqual(restored.queued, 0)
+        let bodies = await server.creationBodies
+        XCTAssertEqual(bodies.count, 1, "created once")
+        XCTAssertEqual(bodies.first?["court"] as? String, "Court 2")
+        XCTAssertNotNil(bodies.first?["startedAt"], "when it really started")
+        let operations = await server.operations("n1")
+        XCTAssertEqual(operations, ["award_point", "award_point"])
+        let fetched = await server.snapshot("n1")
+        let snapshot = try XCTUnwrap(fetched)
+        XCTAssertEqual(snapshot.status, .active)
+        XCTAssertEqual(snapshot.score.home, 2)
+        XCTAssertEqual(snapshot.scorer.deviceId, "d1")
+        XCTAssertEqual(relaunched.onAir?.id, "n1")
+        XCTAssertEqual(relaunched.matches.filter { $0.id == "n1" }.count, 1)
+    }
+
+    func testAMatchInAStatusThisBuildDoesNotKnowGetsNoBoard() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .unknown, scorer: "d1"), team: "t1")
+        await server.setStream("t1") { $0.onAir = "m1" }
+        let day = makeDay()
+        await day.refresh()
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertEqual(day.selected?.status, .unknown)
+        XCTAssertNil(day.board, "never scored, online or not")
+        await day.startMatch()
+        await day.endMatch("m1")
+        XCTAssertNil(day.board)
+
+        await server.set(offline: true)
+        let relaunched = relaunch()
+        await relaunched.refresh()
+        XCTAssertEqual(relaunched.selected?.status, .unknown)
+        XCTAssertNil(relaunched.board, "nor from the cached schedule")
+        let operations = await server.operations("m1")
+        XCTAssertEqual(operations, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outbox.url(for: "m1").path))
     }
 
     // MARK: Schedule
