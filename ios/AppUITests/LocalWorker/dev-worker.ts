@@ -13,15 +13,21 @@ export { WorkerApi } from '../../../apps/control-plane/src/worker/worker-api.js'
 
 // DEV_PUBLISH_URL (a wrangler var) points the app's SRT publish at a listener on this Mac, like
 // `srt-live-transmit "srt://:9000?mode=listener" file://con > /dev/null`, so Go Live really goes
-// live for screenshots. Empty: the fake Stream's unreachable URL.
+// live for screenshots. Empty: the fake Stream's unreachable URL. DEV_PLAYBACK_URL likewise points
+// the view input's HLS at a real manifest, so the team page plays real video.
 let publishUrl = '';
+let playbackUrl = '';
 const createInput = FakeStream.prototype.createInput;
 FakeStream.prototype.createInput = async function (
   name: string,
   options: Parameters<typeof createInput>[1],
 ) {
   const input = await createInput.call(this, name, options);
-  return publishUrl ? { ...input, publishUrl } : input;
+  return {
+    ...input,
+    ...(publishUrl ? { publishUrl } : {}),
+    ...(playbackUrl && name.endsWith(':view') ? { playbackUrl } : {}),
+  };
 };
 
 let email = 'jd@example.com';
@@ -55,7 +61,9 @@ const attestation: DeviceAttestation = { async verify() {} };
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    publishUrl = (env as Env & { DEV_PUBLISH_URL?: string }).DEV_PUBLISH_URL ?? '';
+    const dev = env as Env & { DEV_PUBLISH_URL?: string; DEV_PLAYBACK_URL?: string };
+    publishUrl = dev.DEV_PUBLISH_URL ?? '';
+    playbackUrl = dev.DEV_PLAYBACK_URL ?? '';
     const url = new URL(request.url);
     if (url.pathname === '/dev/identity' && request.method === 'POST') {
       const body = (await request.json()) as { email: string; name?: string };
