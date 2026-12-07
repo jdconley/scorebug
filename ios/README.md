@@ -76,8 +76,11 @@ scoring screens use Team 1, Team 2 and the team names.
    between matches the next one with **Start match** (one phone can film and score). Tap to focus,
    hold to lock, drag up or down for exposure; once a match is going, tap the left or right half
    of the picture to give the team on that side a point, and the arrow undoes. When the match on
-   air changes, the recording rolls over to a new file and a toast says "Saved to Photos: Eagles
-   vs Hawks" (a problem, like a video that didn't save, stays up until dismissed). When another
+   air changes, the recording rolls over to a new file (splitting retroactively at the nearest 2 s
+   segment when an offline match end arrives late) and a toast says "Saved to Photos: Eagles
+   vs Hawks" (a problem, like a video that didn't save, stays up until dismissed). Scoring offline
+   shows an `Offline · N to sync` pill above the score strip and any discarded-changes notice under
+   the status bar. When another
    phone takes the camera, the status reads "Streaming moved to <phone>" with **Take over**; this
    phone keeps recording (REC, still rolling over at each match end) until its shutter stops it.
    **•••** has **Swap sides**, **End set**,
@@ -99,8 +102,12 @@ scoring screens use Team 1, Team 2 and the team names.
    two large team-colored halves, **Undo**, **Swap sides** and the same set-point prompts. Between
    matches, the next one ("Next · 9:30 AM · Court 3") with **Start match**, which puts it on air;
    if another match is still going it asks "End Eagles vs Hawks first?" (**End it** or **Keep
-   both**). After a match ends, **Done** moves on to the next one. Scoring moves to the phone that
-   last took it; the other phone shows **Take over**.
+   both**). After a match ends, **Done** moves on to the next one. Scoring works offline: taps
+   apply immediately through the local scoring engine and persisted operation log, the match header
+   shows `Online`, `Syncing…` or `Offline · N to sync`, and a cached day survives an offline
+   relaunch. If another device took over while this phone was offline, a sticky notice ("Scored on
+   another device while you were offline") lists what was discarded until **OK** is tapped. Scoring
+   moves to the phone that last took it; the other phone shows **Take over**.
 9. **Recordings.** Each recording, grouped by day, with its teams and result, time, length and
    resolution, and one state: **In Photos**, **Saving to Photos…**, **Not saved** (with **Save to
    Photos**) or **Interrupted** (with **Recover**). Every recording moves into Photos when it stops,
@@ -125,11 +132,11 @@ local Worker (`AppUITests/LocalWorker`) accepts.
 
 The Watch needs no setup. While the paired iPhone has a match open, filming or scoring, the Watch
 shows two team-colored halves in court-side order: tap to score, long-press or the undo button to
-undo, swap sides, the set-point prompt and a LIVE indicator. **More → Camera** shows the team
-camera's latest preview frame (up to ~1 fps, relayed by the paired iPhone only while the sheet is
-open). Taps go to the iPhone over
-WatchConnectivity and run through the iPhone's own scoring outbox, so the Watch holds no server
-credential. With no match open the Watch shows "No match yet". It needs the iPhone in range.
+undo, swap sides, the set-point prompt, a LIVE indicator and the phone's offline/sync status.
+**More → Camera** shows the team camera's latest preview frame (up to ~1 fps, relayed by the paired
+iPhone only while the sheet is open). Taps go to the iPhone over WatchConnectivity and run through
+the iPhone's own operation log, so the Watch holds no server credential. With no match open the
+Watch shows "No match yet". It needs the iPhone in range.
 
 ## Build and test
 
@@ -169,6 +176,11 @@ Debug builds read these environment variables. Release builds ignore them.
 | `SCOREBUG_TEST_API_URL` | The server to use                                 | Debug builds           |
 | `SCOREBUG_TEST_LINK`    | A team invite or match join link to open on start | Debug builds           |
 | `SCOREBUG_TEST_RESET`   | `1` starts signed out, with no open match         | Debug Simulator builds |
+
+Passing the `-ScorebugOfflineSwitch` launch argument in Debug builds adds a **Go offline / Go
+online (Debug)** toggle to the scorer and camera menus that fails all `MatchHTTPClient` requests
+with `URLError.notConnectedToInternet` and persists across relaunches, used by
+`AppUITests/OfflineScoringTests.swift`.
 
 To try the Watch on simulators, run the **Scorebug** scheme on an iPhone simulator that has a paired
 Watch simulator, then run the **ScorebugWatch** scheme on that Watch from Xcode, and open a match on

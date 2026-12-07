@@ -215,20 +215,27 @@ lost video reached YouTube as smeared blocks). The container holds scene changes
   teams, watch links (`scorebug.live/<slug>` with QR code and owner-editable slug), invites and the
   team's YouTube channel, shows the team's schedule and one stream on Home (with a live poster that
   opens the in-app `/:slug/player` viewer), and scores (with an on-demand collapsible camera
-  preview). A durable outbox retries scoring commands after network loss without double-counting
-  points. A second phone joins one match with a match join code and takes over scoring.
+  preview). A Swift scoring engine in `ScorebugCore` (matching `apps/control-plane/src/scoring.ts`
+  and pinned by shared JSON test vectors) plus a per-match persisted `OperationLog` and cached team
+  schedule let a phone keep scoring, starting or creating matches offline—even across a cold
+  relaunch—and replay commands in order with their original IDs when back online. If another phone
+  took over while offline, rejected operations are shown in a sticky discard notice rather than
+  merged silently. A second phone joins one match with a match join code and takes over scoring.
 - **Camera phone.** Opening the camera screen claims the camera. The phone films, keeps a clean
   local recording with no overlay, and publishes SRT to the team's camera input whenever the
   stream is starting or live. Recording does not depend on the network: it keeps going if the
   stream, API or container fails. When the on-air match changes, the recording rolls over to a
-  new file without stopping the camera or the SRT stream. Each closed recording moves into Photos
+  new file without stopping the camera or the SRT stream; if an offline match end arrives more than
+  10 s late, the closed archive is split retroactively at the 2 s segment nearest `endedAt` and the
+  tail becomes its own recording. Each closed recording moves into Photos
   as a normal MP4 named for its start time and match (`YYYY-MM-DD HHmm <Home> vs <Away>.mp4`),
   or `<Team> warmup` when no match was on air. If another phone takes the camera, this one shows
   that the stream moved, and keeps recording.
 - **Stream status.** The phone shows the team stream's state and health (good, fair, poor or
   offline) on Home, the scorer and the camera screen, and sends it to the Watch.
 - **ScorebugWatch** scores from the wrist. It mirrors the match selected on its paired iPhone
-  over WatchConnectivity, shows whether the stream is live and how it is doing, sends taps
+  over WatchConnectivity—including the phone's offline connection state, queued operation count and
+  any discard notice—shows whether the stream is live and how it is doing, sends taps
   back to that phone, and can request the camera phone's latest preview frame (~1 fps, relayed by
   the iPhone) from **More → Camera**. It holds no server credential.
 - Shared Swift packages live in `ios/Packages`. The publisher uses the pinned
@@ -248,8 +255,9 @@ The hosted container runs it with the software (x264) encoder and `VIDEO_PROFILE
 ## Shared contracts (`packages/protocol`)
 
 TypeScript types for matches, the schedule, the team stream and camera state, the worker's
-scene and status, and invites, plus JSON fixtures that the Swift tests also read so both sides
-stay in sync.
+scene and status, and invites, plus JSON fixtures and scoring test vectors
+(`packages/protocol/test-vectors/scoring/`) that both Vitest and the Swift `ScorebugCore` tests
+replay so both sides stay in sync.
 
 ## Scope
 

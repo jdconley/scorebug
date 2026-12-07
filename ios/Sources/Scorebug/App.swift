@@ -36,6 +36,9 @@ struct ScorebugApp: App {
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
         }
         #endif
+        #if DEBUG
+        OfflineDebugSwitch.restore()
+        #endif
         let streaming = CameraStreamModel()
         #if DEBUG && targetEnvironment(simulator)
         let backend = SimulatedCamera { profile in
@@ -91,3 +94,22 @@ struct ScorebugApp: App {
         }
     }
 }
+
+#if DEBUG
+/// Persists the `-ScorebugOfflineSwitch` state across relaunches so UI tests can relaunch offline
+/// before the very first network call leaves the app.
+enum OfflineDebugSwitch {
+    private static let key = "debug.offlineSwitch"
+    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("-ScorebugOfflineSwitch") }
+    static func restore() {
+        guard enabled else { DebugOfflineSwitch.isOffline = false; return }
+        DebugOfflineSwitch.isOffline = UserDefaults.standard.bool(forKey: key)
+    }
+    static func toggle() {
+        guard enabled else { return }
+        let next = !DebugOfflineSwitch.isOffline
+        DebugOfflineSwitch.isOffline = next
+        UserDefaults.standard.set(next, forKey: key)
+    }
+}
+#endif

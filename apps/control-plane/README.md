@@ -11,8 +11,11 @@ frames (`team-frames.ts`), and runs the team stream's container, built from
 composed stream back to Stream (serving live HLS on the team page and forwarding to YouTube).
 
 The team object serves the match routes in `src/routes/` (the schedule, matches, scoring
-commands and match join codes) over its own SQLite storage. They use
-`src/matches-store.ts` and `src/scoring.ts`. `src/worker/team-stream.ts` runs the team's one
+commands, `GET /v1/matches/:id/scoring` for full undo history, and match join codes) over its own
+SQLite storage. They use `src/matches-store.ts` and `src/scoring.ts` (pinned against the Swift
+engine by shared vectors in `packages/protocol/test-vectors/scoring/`); queued offline commands are
+accepted up to 14 hours after `issuedAt`, and `startedAt`/`endedAt` preserve the command's real
+time. `src/worker/team-stream.ts` runs the team's one
 stream: its persistent Stream inputs, the YouTube broadcast and live output, the container,
 and the 14-hour cap. See
 [docs/architecture.md](../../docs/architecture.md) for how the pieces fit and

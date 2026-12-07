@@ -326,6 +326,15 @@ struct CameraScreen: View {
             }
             Button { withAnimation { tutorial = true } } label: { Label("How it works", systemImage: "questionmark.circle") }
                 .accessibilityIdentifier("live.help")
+            #if DEBUG
+            if OfflineDebugSwitch.enabled {
+                Button { OfflineDebugSwitch.toggle() } label: {
+                    Label(DebugOfflineSwitch.isOffline ? "Go online (Debug)" : "Go offline (Debug)",
+                          systemImage: DebugOfflineSwitch.isOffline ? "wifi" : "wifi.slash")
+                }
+                .accessibilityIdentifier("debug.offlineSwitch")
+            }
+            #endif
         } label: { CircleFace(symbol: "ellipsis") }
             .accessibilityLabel("More")
             .accessibilityIdentifier("live.menu")

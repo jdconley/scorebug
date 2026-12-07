@@ -349,7 +349,7 @@ replays its first outcome, and `GET /v1/matches/:id/commands/:commandId` looks i
 up after a lost response. Only the current scorer can score; another device sends
 `take_over` with the snapshot's `scorer.epoch` first. `start_match` on an upcoming match works
 from any device with a credential and takes the scorer seat. A refusal's `error` is one of
-`scoring_access_required`, `match_ended`, `clock_skew`, `command_expired` (older than 10 s),
+`scoring_access_required`, `match_ended`, `clock_skew`, `command_expired` (older than 14 h),
 `revision_conflict`, `scorer_changed`, or a scoring rule's own code.
 
 The scoring phone queues commands while offline and replays them in order, with
@@ -366,7 +366,9 @@ scoring state, including undo history, so the phone can score and undo offline.
 `pendingSetEnd`, `scheduledAt`, `order`, `tournament`, `court`, `startedAt` and `endedAt`.
 
 - A match is `upcoming` until it is started (`start_match`, or its first scoring command) and
-  `ended` when scoring ends.
+  `ended` when scoring ends. `startedAt` and `endedAt` are stamped from the starting or ending
+  command's `issuedAt` (clamped to `[createdAt, now]` and `[startedAt, now]`) so offline starts and
+  ends keep their real times and the camera phone can trim late-arriving ends retroactively.
 - `pendingSetEnd: { winner } | null` is set when the current set is won under the
   rules. The apps prompt the scorer to confirm with `end_set`. Further points stay
   allowed and recompute it.
@@ -657,6 +659,21 @@ phone-to-Watch link, not an HTTP route. Part of `WatchRemote` in ScorebugCore.
   code has no camera access, so it sends none.
 - When the camera goes stale or turns off, frames simply stop arriving with no "gone" signal — the
   Watch keeps its last frame and lets its age tick up.
+
+### Watch offline state
+
+`WatchRemote.State` (carried inside `WatchRemote.Envelope` under `scorebug.remote.v1`) also sends
+the phone's offline scoring state to the Watch:
+
+- `connection`: `"online"`, `"offline"` or `"failing"` (defaults to `"online"` when absent).
+- `queuedCount`: number of local operations waiting to sync to the server (defaults to `0`).
+- `discarded`: `{ title, detail, count, scoredElsewhere }` when queued offline operations were
+  rejected by the server (e.g. `"Scored on another device while you were offline"` with
+  `"CASCADE point ×2, Undo"`), or `null` once acknowledged.
+- `note`: short status string (e.g. `"Offline · 3 to sync"`, `"Syncing · 3"`,
+  `"Scored elsewhere · check iPhone"`).
+- `WatchRemote.Intent.acknowledgeDiscarded` (`{"type": "acknowledgeDiscarded"}`) dismisses the
+  sticky discard notice on the phone.
 
 ## Worker endpoints
 

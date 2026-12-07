@@ -1,4 +1,20 @@
 import Foundation
+#if DEBUG
+import os
+#endif
+
+#if DEBUG
+/// Debug-only network switch enabled by `-ScorebugOfflineSwitch` for simulator and device UI tests.
+/// When offline, every `MatchHTTPClient(endpoint:)` call fails immediately with
+/// `URLError(.notConnectedToInternet)` without waiting 20 s for connectivity.
+public enum DebugOfflineSwitch {
+    private static let state = OSAllocatedUnfairLock(initialState: false)
+    public static var isOffline: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+#endif
 
 public enum MatchClientError: Error, Equatable, Sendable {
     case unauthorized
@@ -30,7 +46,15 @@ public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
     }()
 
     public init(endpoint: ScoringEndpoint) {
+        #if DEBUG
+        let session = Self.defaultSession
+        self.init(endpoint: endpoint, transport: { request in
+            if DebugOfflineSwitch.isOffline { throw URLError(.notConnectedToInternet) }
+            return try await session.data(for: request)
+        })
+        #else
         self.init(endpoint: endpoint, session: Self.defaultSession)
+        #endif
     }
 
     public init(endpoint: ScoringEndpoint, session: URLSession) {

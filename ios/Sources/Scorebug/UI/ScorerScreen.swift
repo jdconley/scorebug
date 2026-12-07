@@ -107,7 +107,12 @@ struct ScorerScreen: View {
     /// End set and End match while scoring, and the team's watch link.
     @ViewBuilder private var menu: some View {
         let board = day.board.flatMap { $0.isActive ? $0 : nil }
-        if board != nil || team != nil {
+        #if DEBUG
+        let hasDebug = OfflineDebugSwitch.enabled
+        #else
+        let hasDebug = false
+        #endif
+        if board != nil || team != nil || hasDebug {
             Menu {
                 if let board {
                     Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
@@ -119,6 +124,15 @@ struct ScorerScreen: View {
                 if team != nil {
                     WatchLinkMenuItem { sharingLink = true }.accessibilityIdentifier("scorer.watchLink")
                 }
+                #if DEBUG
+                if OfflineDebugSwitch.enabled {
+                    Button { OfflineDebugSwitch.toggle() } label: {
+                        Label(DebugOfflineSwitch.isOffline ? "Go online (Debug)" : "Go offline (Debug)",
+                              systemImage: DebugOfflineSwitch.isOffline ? "wifi" : "wifi.slash")
+                    }
+                    .accessibilityIdentifier("debug.offlineSwitch")
+                }
+                #endif
             } label: {
                 circleFace("ellipsis")
             }
