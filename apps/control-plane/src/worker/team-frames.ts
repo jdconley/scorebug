@@ -17,8 +17,8 @@ export class TeamFrames {
 
   constructor(private readonly now: () => number) {}
 
-  put(frame: { bytes: Uint8Array; deviceId: string; epoch: number }): void {
-    this.frame = { bytes: frame.bytes, seq: ++this.seq, receivedAt: this.now() };
+  put(bytes: Uint8Array): void {
+    this.frame = { bytes, seq: ++this.seq, receivedAt: this.now() };
   }
 
   /** The frame, unless it is stale. Sequence numbers keep counting across `clear`. */

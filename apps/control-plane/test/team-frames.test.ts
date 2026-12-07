@@ -6,7 +6,7 @@ function frames() {
   return { clock, frames: new TeamFrames(() => clock.now) };
 }
 const jpeg = (n = 4) => new Uint8Array([0xff, 0xd8, ...new Array(n).fill(1), 0xff, 0xd9]);
-const put = (f: TeamFrames) => f.put({ bytes: jpeg(), deviceId: 'phone-a', epoch: 1 });
+const put = (f: TeamFrames) => f.put(jpeg());
 
 it('wants nothing at first', () => {
   expect(frames().frames.wanted()).toBeNull();

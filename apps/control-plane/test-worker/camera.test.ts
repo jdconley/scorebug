@@ -573,6 +573,8 @@ it('serves the latest frame only while someone asks, and the camera hears of the
   const etag = got.headers.get('etag')!;
   expect(etag).toMatch(/^"\d+"$/);
   expect((await getFrame(member, 1, { 'if-none-match': etag })).status).toBe(304);
+  expect((await getFrame(member, 1, { 'if-none-match': `W/${etag}` })).status).toBe(304);
+  expect((await getFrame(member, 1, { 'if-none-match': `"0", ${etag}` })).status).toBe(304);
   await putFrame(owner, 'phone-a', 1);
   expect((await getFrame(member, 1, { 'if-none-match': etag })).status).toBe(200);
 });
@@ -580,12 +582,12 @@ it('serves the latest frame only while someone asks, and the camera hears of the
 it('a new claim clears the frame and the old camera can no longer upload', async () => {
   const owner = await ownerWithTeam(h);
   const member = await memberOf(owner);
-  await claim(owner, 'phone-a', 'A phone');
+  expect((await claim(owner, 'phone-a', 'A phone')).preview).toBeNull();
   await getFrame(member, 1);
   expect((await putFrame(owner, 'phone-a', 1)).status).toBe(200);
   expect((await getFrame(member, 1)).status).toBe(200);
 
-  await claim(member, 'phone-b', 'B phone');
+  expect((await claim(member, 'phone-b', 'B phone')).preview).toEqual({ fps: 1 });
   const old = await putFrame(owner, 'phone-a', 1);
   expect(old.status).toBe(409);
   expect(await body(old)).toEqual({ error: 'not_camera' });
@@ -623,4 +625,46 @@ it('stops asking for a preview 10 s after the last ask', async () => {
     (instance.stream as unknown as { now: () => number }).now = () => at + 10_001;
   });
   expect((await heartbeat(owner, { deviceId: 'phone-a', epoch: 1 })).preview).toBeNull();
+});
+
+it('refuses a frame whose camera was replaced while it uploaded', async () => {
+  const owner = await ownerWithTeam(h);
+  const member = await memberOf(owner);
+  await claim(owner, 'phone-a', 'A phone');
+  await getFrame(owner, 1);
+  await runInDurableObject(env.TEAM.getByName(owner.teamId), async (instance: TeamObject) => {
+    const stream = instance.stream;
+    const check = stream.isCurrentCamera.bind(stream);
+    // Phone B's claim lands right after the route's first check, before the frame is stored.
+    vi.spyOn(stream, 'isCurrentCamera').mockImplementationOnce((deviceId, epoch) => {
+      const current = check(deviceId, epoch);
+      void stream.claimCamera('phone-b', 'B phone');
+      return current;
+    });
+    const response = await putFrame(owner, 'phone-a', 1);
+    expect(response.status).toBe(409);
+    expect(await body(response)).toEqual({ error: 'not_camera' });
+  });
+  expect((await getFrame(member, 1)).status).toBe(204);
+});
+
+it('caps a frame sent without a Content-Length', async () => {
+  const owner = await ownerWithTeam(h);
+  await claim(owner, 'phone-a', 'A phone');
+  const chunked = (size: number) =>
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(jpeg(size));
+        controller.close();
+      },
+    });
+  const send = (size: number) =>
+    h.call(`/v1/teams/${owner.teamId}/camera/frame?deviceId=phone-a&epoch=1`, {
+      method: 'PUT',
+      headers: h.auth(owner.token),
+      body: chunked(size),
+      duplex: 'half',
+    } as RequestInit);
+  expect((await send(60_001)).status).toBe(400);
+  expect((await send(60_000)).status).toBe(200);
 });
