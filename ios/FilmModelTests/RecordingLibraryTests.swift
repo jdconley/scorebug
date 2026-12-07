@@ -326,6 +326,17 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.id == tailID }?.duration, 6)
     }
 
+    /// Saving clears bundles a trim dropped but didn't delete, so they don't keep disk.
+    func testSavingClearsDroppedBundles() async throws {
+        let (library, _) = savingLibrary()
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: segmentedTestSink(count: 10))
+        try await library.finish(id: draft.id, failure: nil)
+        let dropped = draft.directory.appendingPathComponent(".drop-000011")
+        try FileManager.default.createDirectory(at: dropped, withIntermediateDirectories: false)
+        _ = try await library.saveToPhotos(id: draft.id, title: "Eagles vs Hawks")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropped.path))
+    }
+
     /// A split cut short leaves a staging tail (its media still whole in the match) or dropped
     /// bundles; the first listing clears both.
     func testListingClearsWhatACutShortSplitLeft() async throws {

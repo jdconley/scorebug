@@ -217,6 +217,25 @@ import XCTest
         await live.film.stop()
     }
 
+    /// The rollover gave up (its next file didn't start): its lookup of the end time reads the
+    /// schedule no more.
+    func testACancelledEndLookupReadsNoMore() async throws {
+        let (live, _, _) = await makeModel()
+        func scheduleReads() async -> Int { await server.requests.filter { $0.path.hasSuffix("/schedule") }.count }
+        let before = await scheduleReads()
+        let lookup = Task { await live.endedAt(of: "m1") }
+        lookup.cancel()
+        let cancelled = await lookup.value
+        XCTAssertNil(cancelled)
+        let afterCancelled = await scheduleReads()
+        XCTAssertEqual(afterCancelled, before)
+        // Uncancelled, the same lookup reads twice for a match still on air.
+        let ended = await live.endedAt(of: "m1")
+        XCTAssertNil(ended)
+        let afterUncancelled = await scheduleReads()
+        XCTAssertEqual(afterUncancelled, before + 2)
+    }
+
     /// An ordinary end (heard on the next heartbeat) closes the whole file as the match.
     func testAMatchEndedJustNowIsNotCut() async throws {
         let (live, _, importer) = await makeModel(sinkFactory: segmentedTestSink(count: 60))

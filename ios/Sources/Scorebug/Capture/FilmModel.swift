@@ -197,9 +197,10 @@ struct CurrentCapture: Sendable {
     /// `endedAt` says when the match really ended (nil: it didn't). An end made offline reaches this
     /// phone late, so the closed file also holds what was filmed after it: the file is cut at the
     /// segment nearest that time, and the rest is saved as its own video, `tailTitle` (the match
-    /// on air now, else "Eagles warmup"), named for it. An end heard within `lateEnd` is an ordinary rollover. Finding out
-    /// may take a server read: it runs alongside the switch, and only the save waits for it, so
-    /// neither the switch nor a stop does.
+    /// on air now, else "Eagles warmup"), named for it. An end heard within `lateEnd` is an
+    /// ordinary rollover. Finding out may take a server read: it runs alongside the switch, and
+    /// only the save waits for it, so neither the switch nor a stop does. It is cancelled when the
+    /// rollover gives up.
     func rollover(closing title: String, endedAt: @escaping @MainActor () async -> Date?, tailTitle: String) async {
         while let running = rolloverTask {
             await running.value
@@ -256,7 +257,8 @@ struct CurrentCapture: Sendable {
         Task {
             var tail: String?
             if let endedAt = await ended.value, switchedAt.timeIntervalSince(endedAt) > Self.lateEnd {
-                // Not cut (no room for the copy, say): the match's video keeps the end; nothing is lost.
+                // Not cut (no room for the copy, say): the match's video keeps the end; nothing is
+                // lost.
                 do {
                     tail = try await library.splitTail(id: old.id, endedSecondsBeforeEnd: switchedAt.timeIntervalSince(endedAt),
                                                        startedAt: endedAt)

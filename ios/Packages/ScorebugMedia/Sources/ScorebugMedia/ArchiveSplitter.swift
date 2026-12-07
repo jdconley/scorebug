@@ -17,8 +17,8 @@ public enum ArchiveSplitterError: Error, Equatable, Sendable {
 /// any other recording.
 ///
 /// The tail is written in full (`writeTail`) before the recording loses anything (`trim`), so a
-/// crash part way leaves both whole: at worst the later segments are in both. Each fMP4 fragment carries its own decode
-/// time, so the tail needs no rewriting: it plays from its first fragment.
+/// crash part way leaves both whole: at worst the later segments are in both. Each fMP4 fragment
+/// carries its own decode time, so the tail needs no rewriting: it plays from its first fragment.
 public enum ArchiveSplitter {
     /// Room kept free for the recording that runs while the tail's mirror is written.
     public static let defaultReserveBytes: Int64 = 256 * 1024 * 1024
@@ -153,7 +153,8 @@ public enum ArchiveSplitter {
         }
     }
 
-    static let dropPrefix = ".drop-"
+    /// What a trim renames a dropped bundle to, until it is deleted.
+    public static let dropPrefix = ".drop-"
     static func dropName(_ sequence: Int) -> String { String(format: "\(dropPrefix)%06d", sequence) }
 }
 

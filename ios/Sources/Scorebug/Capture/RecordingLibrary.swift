@@ -191,7 +191,9 @@ actor RecordingLibrary {
         let head: RecoveredArchive?
         do { head = try ArchiveSplitter.trim(directory, before: sequence) }
         catch {
-            // Both files hold the end: a duplicate, never a loss.
+            // Never a loss: the tail is whole. The match file holds the end too, or (stopped after
+            // dropping it) exactly its own segments with a mirror too long to offer, so its save
+            // assembles from the pieces.
             Self.log.error("Match file not trimmed after its split: \(String(describing: error), privacy: .public)")
             head = try? ArchiveSegmentStore.index(directory: directory)
         }
@@ -309,10 +311,12 @@ actor RecordingLibrary {
         return destination
     }
 
-    /// Everything but the status and the part header, which say what the recording was.
+    /// Everything but the status and the part header, which say what the recording was. Includes
+    /// bundles a trim dropped but didn't get to delete.
     private func removeMedia(_ directory: URL) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasSuffix(".segment") || name == "manifest.json" || name == ArchiveSegmentStore.mirrorFileName {
+        for name in names where name.hasSuffix(".segment") || name.hasPrefix(ArchiveSplitter.dropPrefix)
+            || name == "manifest.json" || name == ArchiveSegmentStore.mirrorFileName {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }

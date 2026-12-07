@@ -116,12 +116,13 @@ import ScorebugCore
     /// made offline is when it was made, maybe minutes ago. The schedule is read again when it
     /// doesn't show the end yet: twice at most, as a read already under way may predate the change.
     /// Nil for a match that left the air without ending, known as soon as a read shows it off the
-    /// air but not ended.
-    private func endedAt(of matchID: String) async -> Date? {
+    /// air but not ended. Cancelled (the rollover gave up), it reads no more.
+    func endedAt(of matchID: String) async -> Date? {
         for attempt in 0...2 {
             let match = day.matches.first { $0.id == matchID }
             if let match, match.status == .ended { return match.endedAt }
             if attempt > 0, let stream = day.stream, stream.onAirMatchId != matchID { return nil }
+            if Task.isCancelled { return nil }
             if attempt < 2 { await day.refresh() }
         }
         return nil
