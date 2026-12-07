@@ -8,6 +8,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { AGENT_SCOPES, McpFetch } from './agent-oauth.js';
+import { registerScheduleTools } from './agent-schedule-tools.js';
 import { Directory, type Person, type Team, type TeamRole } from './directory.js';
 import type { Env } from './env.js';
 
@@ -31,7 +32,7 @@ export type AgentContext = {
 export type ToolRegistrar = (server: McpServer, ctx: AgentContext) => void;
 
 /** The tool groups every request's server gets, each tool gated by its scope. */
-const REGISTRARS: ToolRegistrar[] = [registerTeamTools];
+const REGISTRARS: ToolRegistrar[] = [registerTeamTools, registerScheduleTools];
 
 /** The /mcp handler. */
 export function agentMcp(deps: { now: () => number }): McpFetch {
