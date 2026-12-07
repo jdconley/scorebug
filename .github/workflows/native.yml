@@ -3,10 +3,18 @@ name: Native Apple
 on:
   push:
     branches: [main]
-    paths: ['ios/**', 'vendor/HaishinKit/**', '.github/workflows/native.yml']
+    paths:
+      - 'ios/**'
+      - 'vendor/HaishinKit/**'
+      - 'packages/protocol/test-vectors/**'
+      - '.github/workflows/native.yml'
   pull_request:
     branches: [main]
-    paths: ['ios/**', 'vendor/HaishinKit/**', '.github/workflows/native.yml']
+    paths:
+      - 'ios/**'
+      - 'vendor/HaishinKit/**'
+      - 'packages/protocol/test-vectors/**'
+      - '.github/workflows/native.yml'
   workflow_dispatch:
 
 permissions:
