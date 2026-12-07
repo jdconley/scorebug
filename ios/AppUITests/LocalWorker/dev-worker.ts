@@ -66,7 +66,7 @@ const attestation: DeviceAttestation = { async verify() {} };
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    const dev = env as Env & { DEV_PUBLISH_URL?: string; DEV_PLAYBACK_URL?: string };
+    const dev = env as Env & { DEV_PUBLISH_URL?: string; DEV_PLAYBACK_URL?: string; DEV_MEDIA_ORIGIN?: string };
     publishUrl = dev.DEV_PUBLISH_URL ?? '';
     playbackUrl = dev.DEV_PLAYBACK_URL ?? '';
     const url = new URL(request.url);
@@ -110,6 +110,12 @@ export default {
         headers: { ...headers, 'content-type': 'image/jpeg' },
         body: await request.arrayBuffer(),
       });
+    }
+    // DEV_MEDIA_ORIGIN serves a local HLS and its poster through this Worker, so the player's CSP
+    // ('self') allows them: a folder with dev/manifest/video.m3u8 and dev/thumbnails/thumbnail.jpg
+    // behind `python3 -m http.server`, and DEV_PLAYBACK_URL=<this Worker>/dev/manifest/video.m3u8.
+    if (dev.DEV_MEDIA_ORIGIN && request.method === 'GET' && /^\/dev\/(manifest|thumbnails)\//.test(url.pathname)) {
+      return fetch(`${dev.DEV_MEDIA_ORIGIN}${url.pathname}`);
     }
     return createWorkerApp({ env, google, attestation }).fetch(request, env, ctx);
   },

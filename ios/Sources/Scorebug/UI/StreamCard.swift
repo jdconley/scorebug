@@ -1,31 +1,40 @@
 import ScorebugCore
 import SwiftUI
 
-/// The team's one stream on the Schedule, kept short so the matches stay in view: how it's
-/// doing on one line, the camera and the watch link on the next. Everything else (the camera
-/// between matches, Extend, End stream) is in the details sheet the card opens.
+/// The team's one stream on the Schedule, kept short so the match on air and the next one stay
+/// in view. Three rows: how the stream is doing; the team's watch link (the live picture while
+/// live, to watch it here, and Share); then the camera phone while it runs, or Start stream.
+/// Everything else (the camera between matches, Extend, End stream) is in the details sheet the
+/// status row opens.
 struct StreamCard: View {
+    @ObservedObject var app: AppModel
     @ObservedObject var day: MatchDayModel
     let team: TeamMembership
     /// Outer nil: not read yet. Inner nil: no channel set.
     let channel: TeamYouTube??
     @State private var details = false
+    @State private var sharing = false
+    @State private var watching = false
 
     private var stream: TeamStreamView? { day.stream }
     private var state: StreamState { stream?.state ?? .off }
     private var running: Bool { state == .starting || state == .live }
+    private var base: URL { app.server.url }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Button { details = true } label: { statusRow }
                 .buttonStyle(.borderless)
                 .disabled(stream == nil)
                 .accessibilityHint("Stream details")
                 .accessibilityIdentifier("schedule.streamState")
+            WatchRow(team: team, base: base, live: state == .live, poster: stream?.posterURL,
+                     open: { if state == .live { watching = true } else { sharing = true } },
+                     share: { sharing = true })
             if stream != nil {
                 switch state {
-                case .starting, .live: liveRow
-                case .off, .unknown: offRows
+                case .starting, .live: cameraRow
+                case .off, .unknown: startRows
                 case .ending: EmptyView()
                 }
             }
@@ -39,6 +48,12 @@ struct StreamCard: View {
         }
         .sheet(isPresented: $details) {
             StreamDetailsSheet(day: day, team: team, channel: channel)
+        }
+        .sheet(isPresented: $sharing) {
+            WatchLinkSheet(app: app, team: team, base: base, canEdit: team.isOwner)
+        }
+        .fullScreenCover(isPresented: $watching) {
+            WatchStreamView(url: team.watchPlayerURL(base: base), link: team.watchURL(base: base), title: team.name)
         }
     }
 
@@ -69,41 +84,32 @@ struct StreamCard: View {
         .contentShape(Rectangle())
     }
 
-    /// The camera phone, and the watch link to send around the gym.
-    private var liveRow: some View {
-        HStack(spacing: 10) {
-            Button { details = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "video.fill").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.secondary).accessibilityHidden(true)
-                    Text(stream?.camera?.deviceName ?? "No camera")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(stream?.camera == nil ? Theme.warn : Theme.text)
-                        .lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: 44).contentShape(Rectangle())
+    /// The phone sending the picture; it opens the details, where the rest of the camera is.
+    private var cameraRow: some View {
+        Button { details = true } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "video.fill").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.secondary).frame(width: 18).accessibilityHidden(true)
+                Text("Camera").font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondary)
+                Spacer(minLength: 8)
+                Text(stream?.camera?.deviceName ?? "No camera")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(stream?.camera == nil ? Theme.warn : Theme.text)
+                    .lineLimit(1).truncationMode(.middle)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Camera: \(stream?.camera?.deviceName ?? "none")")
-            .accessibilityIdentifier("schedule.cameraName")
-            if let url = stream?.youtube?.url {
-                ShareWatchLink(url: url, team: team.name)
-            }
+            .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .padding(.top, -6)
+        .buttonStyle(.borderless)
+        .overlay(alignment: .top) { Theme.line.frame(height: 1) }
+        .padding(.bottom, -6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Camera: \(stream?.camera?.deviceName ?? "none")")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("schedule.cameraName")
     }
 
-    /// The channel it goes to, then Start stream.
-    @ViewBuilder private var offRows: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "play.rectangle.fill").font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.secondary).accessibilityHidden(true)
-            Text(ChannelText.name(channel, team: team)).font(.subheadline.weight(.medium))
-                .foregroundStyle(ChannelText.missing(channel) && team.isOwner ? Theme.warn : Theme.secondary)
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
+    /// A YouTube problem worth seeing before the gym, then Start stream.
+    @ViewBuilder private var startRows: some View {
         if let note = ChannelText.note(channel, team: team) {
             Label(note, systemImage: "exclamationmark.triangle.fill")
                 .font(.footnote.weight(.medium)).foregroundStyle(Theme.warn)
@@ -115,7 +121,97 @@ struct StreamCard: View {
         }
         .buttonStyle(BigButtonStyle(kind: .live, height: 54))
         .disabled(day.busy || state == .unknown)
+        .padding(.top, 2)
         .accessibilityIdentifier("schedule.startStream")
+    }
+}
+
+/// The watch link, in every state: a 16:9 tile (the live picture with a play glyph, else the
+/// team's crest), the link and what it does, and Share.
+private struct WatchRow: View {
+    let team: TeamMembership
+    let base: URL
+    let live: Bool
+    let poster: URL?
+    let open: () -> Void
+    let share: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    tile
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(TeamSlug.linkText(team.watchURL(base: base)))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text(live ? "Watch now" : "Your team's watch link")
+                            .font(.footnote.weight(live ? .semibold : .regular))
+                            .foregroundStyle(live ? Theme.text : Theme.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(live ? "Watch the stream" : "Watch link")
+            .accessibilityValue(TeamSlug.linkText(team.watchURL(base: base)))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("schedule.watch")
+            Button(action: share) {
+                Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
+                    .offset(y: -1)
+                    .frame(width: 44, height: 44).background(Theme.raised, in: Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Share watch link")
+            .accessibilityIdentifier("schedule.share")
+        }
+    }
+
+    private var tile: some View {
+        ZStack {
+            if live {
+                Color.black
+                PosterImage(url: poster)
+                Image(systemName: "play.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 30, height: 30).background(Theme.scrim, in: Circle())
+            } else {
+                Theme.teamColor(team.color)
+                Text(team.shortName).font(Theme.score(20)).foregroundStyle(Theme.onTeam(team.color))
+                    .lineLimit(1).minimumScaleFactor(0.5).padding(.horizontal, 8)
+            }
+        }
+        .frame(width: 96, height: 54)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+/// The live picture, fetched again every 20 s; the last one stays until the next arrives.
+private struct PosterImage: View {
+    let url: URL?
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image { Image(uiImage: image).resizable().scaledToFill() } else { Color.clear }
+        }
+        .task(id: url) {
+            guard let url else { image = nil; return }
+            while !Task.isCancelled {
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+                request.setValue("image/*", forHTTPHeaderField: "Accept")
+                if let (data, response) = try? await URLSession.shared.data(for: request),
+                   (response as? HTTPURLResponse)?.statusCode == 200, let fetched = UIImage(data: data) {
+                    image = fetched
+                }
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
     }
 }
 
@@ -143,15 +239,9 @@ private struct StreamDetailsSheet: View {
                                   valueColor: stream?.camera == nil ? (running ? Theme.warn : Theme.secondary) : Theme.text)
                             .accessibilityIdentifier("streamDetails.camera")
                         Theme.line.frame(height: 1)
-                        DetailRow(symbol: "play.rectangle.fill", title: "YouTube",
+                        DetailRow(symbol: "play.rectangle.fill", title: "Also on YouTube",
                                   value: ChannelText.name(channel, team: team),
                                   valueColor: ChannelText.missing(channel) && team.isOwner ? Theme.warn : Theme.text)
-                        if let url = stream?.youtube?.url {
-                            Theme.line.frame(height: 1)
-                            DetailRow(symbol: "link", title: "Watch link", value: "", valueColor: Theme.text) {
-                                ShareWatchLink(url: url, team: team.name, id: "streamDetails.share")
-                            }
-                        }
                     }
                     if let note = ChannelText.note(channel, team: team) {
                         Label(note, systemImage: "exclamationmark.triangle.fill")
@@ -386,53 +476,24 @@ extension StreamHealth.Status {
     }
 }
 
-/// "Share" in a capsule: the YouTube watch link, for the parents in the stands.
-private struct ShareWatchLink: View {
-    let url: URL
-    let team: String
-    var id = "schedule.share"
-    var body: some View {
-        ShareLink(item: url, subject: WatchLinkText.subject(team), message: WatchLinkText.message(team, url)) {
-            Label("Share", systemImage: "square.and.arrow.up")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                .padding(.horizontal, 12).frame(minHeight: 32)
-                .background(Theme.raised, in: Capsule())
-                .frame(minHeight: 44)
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Share the YouTube link")
-        .accessibilityIdentifier(id)
-    }
-}
-
-/// "Camera      Riley's iPhone", with an optional control kept as its own element.
-private struct DetailRow<Accessory: View>: View {
+/// "Camera      Riley's iPhone".
+private struct DetailRow: View {
     let symbol: String
     let title: String
     let value: String
     let valueColor: Color
-    @ViewBuilder var accessory: Accessory
 
     var body: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
-                    .frame(width: 20).accessibilityHidden(true)
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
-                Spacer(minLength: 8)
-                Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(valueColor)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            .accessibilityElement(children: .combine)
-            accessory
+            Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+                .frame(width: 20).accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
+            Spacer(minLength: 8)
+            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(valueColor)
+                .lineLimit(1).truncationMode(.middle)
         }
         .frame(minHeight: 48)
-    }
-}
-
-extension DetailRow where Accessory == EmptyView {
-    init(symbol: String, title: String, value: String, valueColor: Color) {
-        self.init(symbol: symbol, title: title, value: value, valueColor: valueColor) { EmptyView() }
+        .accessibilityElement(children: .combine)
     }
 }
 

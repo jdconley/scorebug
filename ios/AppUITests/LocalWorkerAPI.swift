@@ -1,4 +1,5 @@
 import CryptoKit
+import UIKit
 import XCTest
 
 /// The local Worker's API (ios/AppUITests/LocalWorker), called from the test runner by the screen
@@ -60,6 +61,32 @@ extension XCTestCase {
                                  body: ["streamId": streamId, "output": "live", "camera": "connected", "frames": 900])
         }
     }
+
+    /// A camera frame for the scorer's preview, through a stand-in camera phone that claims the
+    /// camera (POST /dev/teams/<teamId>/frame). Frames go stale after 10 s: post again while waiting.
+    /// The JPEG at SCOREBUG_TEST_FRAME (a test pattern), else drawn color bars.
+    func cameraFrame(team: String) throws {
+        var request = URLRequest(url: URL(string: "/dev/teams/\(team)/frame", relativeTo: localWorker)!)
+        request.httpMethod = "POST"
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Self.testFrame
+        let (data, response) = try send(request, follow: true)
+        XCTAssertLessThan(response.statusCode, 400, "frame: \(String(decoding: data, as: UTF8.self))")
+    }
+
+    private static let testFrame: Data = {
+        if let path = ProcessInfo.processInfo.environment["SCOREBUG_TEST_FRAME"], let data = FileManager.default.contents(atPath: path) {
+            return data
+        }
+        let colors: [UIColor] = [.white, .yellow, .cyan, .green, .magenta, .red, .blue]
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 480, height: 270)).image { context in
+            for (index, color) in colors.enumerated() {
+                color.setFill()
+                context.fill(CGRect(x: CGFloat(index) * 480 / 7, y: 0, width: 480 / 7 + 1, height: 270))
+            }
+        }
+        return image.jpegData(compressionQuality: 0.7) ?? Data()
+    }()
 
     /// Waits for `element`, keeping the container's reports coming.
     func waitFeeding(_ element: XCUIElement, _ container: () throws -> Void, timeout: Int = 40) throws -> Bool {

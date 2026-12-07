@@ -428,6 +428,12 @@ actor FakeScorebugServer {
         case ("PATCH", []):
             guard owner else { return (403, ["error": "owner_required"]) }
             if let name = body["name"] as? String { team.team.name = name }
+            if let slug = body["slug"] as? String {
+                guard !teams.values.contains(where: { $0.team.slug == slug && $0.team.id != team.team.id }) else {
+                    return (409, ["error": "slug_taken"])
+                }
+                team.team.slug = slug
+            }
             teams[team.team.id] = team
             return (200, ["team": encode(team.team), "serverTime": Self.now()])
         case ("POST", ["invites"]):

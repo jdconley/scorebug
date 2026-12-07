@@ -222,7 +222,8 @@ final class ScreenTourTests: XCTestCase {
         let startStream = app.buttons["schedule.startStream"]
         XCTAssertTrue(startStream.waitForExistence(timeout: 10))
         startStream.tap()
-        XCTAssertTrue(app.buttons["schedule.share"].waitForExistence(timeout: 30), "the stream has a YouTube link")
+        let running = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Stream starting' OR label == 'Stream live'")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 30), "the stream starts")
         app.buttons["schedule.addMatch"].firstMatch.tap()
         let team2 = app.textFields["newMatch.team2.name"]
         XCTAssertTrue(team2.waitForExistence(timeout: 5))
@@ -264,12 +265,10 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(watchLink.waitForExistence(timeout: 20))
         shot(app, "17e-menu")
         watchLink.tap()
-        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(app.buttons["watchLink.done"].waitForExistence(timeout: 5))
         shot(app, "18-share-watch-link")
-        // Close the share sheet, then stop recording and leave the camera.
-        XCUIApplication().swipeDown(velocity: .fast)
-        Thread.sleep(forTimeInterval: 1)
-        if app.buttons["Close"].exists { app.buttons["Close"].tap() }
+        // Close the link sheet, then stop recording and leave the camera.
+        app.buttons["watchLink.done"].tap()
         shutter.tap()
         app.buttons["Stop recording"].firstMatch.tap()
         let leave = app.buttons["live.leave"]
@@ -331,6 +330,38 @@ final class ScreenTourTests: XCTestCase {
         }
         let code = inviteCode(app)
         let coach = try apiSignIn("riley+\(stamp)@example.com", name: "Riley Martinez", invite: code)
+        XCTAssertTrue(app.staticTexts["team.watchLink.link"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "team")
+
+        // The watch link: the big QR code, then a new link (a reserved word is taken).
+        app.buttons["team.watchLink.qr"].tap()
+        let sheetLink = app.staticTexts["watchLink.link"]
+        XCTAssertTrue(sheetLink.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "watch-link")
+        app.buttons["watchLink.change"].tap()
+        let slugField = app.textFields["watchLink.field"]
+        XCTAssertTrue(slugField.waitForExistence(timeout: 5))
+        app.buttons["watchLink.clear"].tap()
+        slugField.tap()
+        slugField.typeText("watch")
+        app.buttons["watchLink.save"].tap()
+        let message = app.staticTexts["watchLink.message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertEqual(message.label, "That link is taken")
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "watch-link-taken")
+        let slug = "cascade-black-\(stamp % 100_000)"
+        app.buttons["watchLink.clear"].tap()
+        slugField.tap()
+        slugField.typeText(slug)
+        app.buttons["watchLink.save"].tap()
+        let changed = app.staticTexts.matching(NSPredicate(format: "identifier == 'watchLink.link' AND label ENDSWITH %@", "/\(slug)")).firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout: 10), "the new link shows")
+        app.buttons["watchLink.done"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "identifier == 'team.watchLink.link' AND label ENDSWITH %@", "/\(slug)"))
+            .firstMatch.waitForExistence(timeout: 5), "Team shows the new link")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let teamId = try shownTeamId(app)
 
@@ -413,6 +444,15 @@ final class ScreenTourTests: XCTestCase {
             XCTAssertTrue(row.exists)
             XCTAssertLessThanOrEqual(row.frame.maxY, bar, "\(id) is above the Score bar")
         }
+
+        // The stream as parents see it, from the card's live picture.
+        app.buttons["schedule.watch"].tap()
+        let close = app.buttons["watch.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 6)
+        shot(app, "player")
+        close.tap()
+        XCTAssertTrue(app.buttons["schedule.score"].waitForExistence(timeout: 5))
         app.swipeUp()
         try healthy()
         Thread.sleep(forTimeInterval: 2.5)
@@ -511,7 +551,7 @@ final class ScreenTourTests: XCTestCase {
         let streamId = try XCTUnwrap((started["stream"] as? [String: Any])?["id"] as? String)
         let claim = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
                              body: ["deviceId": "riley-phone-\(stamp)", "deviceName": "Riley's iPhone"])
-        let epoch = try XCTUnwrap(claim["epoch"] as? Int)
+        var epoch = try XCTUnwrap(claim["epoch"] as? Int)
         let attempt = UUID().uuidString.lowercased()
         var dropped = 0
         func stats(rung: String = "1080p", backlog: Int = 120, camera: String = "connected") throws {
@@ -543,6 +583,10 @@ final class ScreenTourTests: XCTestCase {
         score.tap()
         let start = app.buttons["scorer.startMatch"]
         XCTAssertTrue(start.waitForExistence(timeout: 20))
+        // The camera's picture starts shut (an earlier run may have left it open).
+        let openPreview = app.buttons["scorer.preview.open"], shutPreview = app.buttons["scorer.preview.close"]
+        if shutPreview.exists { shutPreview.tap() }
+        XCTAssertTrue(openPreview.waitForExistence(timeout: 5))
         try chipReads("Live · Good") { try stats() }
         shot(app, "next")
 
@@ -559,6 +603,35 @@ final class ScreenTourTests: XCTestCase {
         }
         try chipReads("Live · Good") { try stats() }
         shot(app, "live-good")
+
+        // The camera's picture, from a stand-in camera phone, with the score halves still big.
+        try cameraFrame(team: teamId)
+        openPreview.tap()
+        let picture = app.images["scorer.preview.image"]
+        for _ in 0..<10 where !picture.exists {
+            try cameraFrame(team: teamId)
+            _ = picture.waitForExistence(timeout: 1.5)
+        }
+        XCTAssertTrue(picture.exists, "the camera's picture shows")
+        XCTAssertGreaterThanOrEqual(left.frame.height, 220, "the score halves keep their room")
+        shot(app, "preview-open")
+        app.buttons["scorer.preview.watch"].tap()
+        let close = app.buttons["watch.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 6)
+        shot(app, "scorer-player")
+        close.tap()
+        XCTAssertTrue(shutPreview.waitForExistence(timeout: 5))
+        try cameraFrame(team: teamId)
+        Thread.sleep(forTimeInterval: 12)
+        XCTAssertTrue(app.staticTexts["No picture from the camera"].waitForExistence(timeout: 10), "a stale picture goes")
+        shot(app, "preview-no-camera")
+        shutPreview.tap()
+        XCTAssertTrue(openPreview.waitForExistence(timeout: 5))
+        // Riley's phone takes the camera back from the stand-in.
+        let reclaim = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
+                               body: ["deviceId": "riley-phone-\(stamp)", "deviceName": "Riley's iPhone"])
+        epoch = try XCTUnwrap(reclaim["epoch"] as? Int)
 
         // The camera struggles, then drops out.
         try chipReads("Live · Poor") { try stats(rung: "360p", backlog: 2200) }
@@ -734,6 +807,14 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["live.menu"].tap()
         XCTAssertTrue(app.buttons["live.endMatch"].waitForExistence(timeout: 5))
         shot(app, "camera-menu")
+        app.buttons["live.watchLink"].tap()
+        XCTAssertTrue(app.buttons["watchLink.done"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "camera-watch-link")
+        app.buttons["watchLink.done"].tap()
+        try container()
+        app.buttons["live.menu"].tap()
+        XCTAssertTrue(app.buttons["live.endMatch"].waitForExistence(timeout: 5))
         app.buttons["live.endMatch"].tap()
         let endMatch = app.buttons["live.endMatch.confirm"].firstMatch
         XCTAssertTrue(endMatch.waitForExistence(timeout: 5))

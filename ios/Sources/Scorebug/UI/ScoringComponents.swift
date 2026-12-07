@@ -329,21 +329,16 @@ extension View {
     }
 }
 
-/// The words sent with the team stream's YouTube link, wherever it's shared.
+/// The words sent with the team's watch link, wherever it's shared.
 enum WatchLinkText {
-    static func subject(_ team: String?) -> Text { Text("Watch \(team ?? "our match") live") }
-    static func message(_ team: String?, _ url: URL) -> Text {
-        Text("Watch \(team ?? "our volleyball match") live on YouTube: \(url.absoluteString)")
-    }
+    static func subject(_ team: String) -> Text { Text("Watch \(team) live") }
+    static func message(_ team: String, _ url: URL) -> Text { Text("Watch \(team) live: \(url.absoluteString)") }
 }
 
-/// Share watch link in a scoring screen's menu, for the families watching.
+/// Share watch link in a scoring screen's menu: opens the link sheet (QR code, Share, Copy).
 struct WatchLinkMenuItem: View {
-    let url: URL
-    let teamName: String?
+    let action: () -> Void
     var body: some View {
-        ShareLink(item: url, subject: WatchLinkText.subject(teamName), message: WatchLinkText.message(teamName, url)) {
-            Label("Share watch link", systemImage: "square.and.arrow.up")
-        }
+        Button(action: action) { Label("Share watch link", systemImage: "square.and.arrow.up") }
     }
 }

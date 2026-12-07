@@ -581,6 +581,31 @@ import XCTest
         XCTAssertEqual(team.members.map(\.email), ["jd@example.com"])
     }
 
+    func testOwnerChangesTheWatchLink() async {
+        await server.addTeam("t2", name: "Summit 14 Red", member: "p-coach", role: .owner)
+        let team = makeTeam()
+        await team.load(app)
+
+        let changed = await team.setSlug("  Cascade-Black ", app: app)
+        XCTAssertTrue(changed, "typed in any case, saved in lowercase")
+        XCTAssertEqual(team.detail?.team.slug, "cascade-black")
+        XCTAssertEqual(app.teams.first { $0.id == "t1" }?.slug, "cascade-black", "every screen sees the new link")
+
+        let taken = await team.setSlug("t2-k3f9x", app: app)
+        XCTAssertFalse(taken)
+        XCTAssertEqual(team.error, "That link is taken")
+
+        for text in ["ab", "no spaces", "eagles--k3", "-eagles"] {
+            let invalid = await team.setSlug(text, app: app)
+            XCTAssertFalse(invalid, text)
+            XCTAssertEqual(team.error, "Use 3 to 40 letters, numbers and dashes", text)
+        }
+        let reserved = await team.setSlug("watch", app: app)
+        XCTAssertFalse(reserved)
+        XCTAssertEqual(team.error, "That link is taken")
+        XCTAssertEqual(app.teams.first { $0.id == "t1" }?.slug, "cascade-black")
+    }
+
     func testTheOnlyOwnerCannotLeave() async {
         let team = makeTeam()
         await team.load(app)

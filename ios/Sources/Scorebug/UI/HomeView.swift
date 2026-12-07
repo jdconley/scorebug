@@ -136,7 +136,7 @@ private struct ScheduleView: View {
             Group {
                 ScheduleHeader(team: team, actions: actions)
                     .padding(.bottom, 6)
-                StreamCard(day: day, team: team, channel: home.channels[team.id])
+                StreamCard(app: app, day: day, team: team, channel: home.channels[team.id])
                 if let problem = day.problem ?? home.error ?? app.error {
                     ProblemLine(text: problem)
                 }
