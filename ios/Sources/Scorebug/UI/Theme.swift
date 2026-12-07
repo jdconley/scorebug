@@ -125,6 +125,11 @@ extension View {
 }
 
 extension View {
+    /// A group of rows or a block of content on the screen background.
+    func card(_ fill: Color = Theme.surface) -> some View {
+        background(fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
     func fieldStyle() -> some View {
         padding(.horizontal, 14).frame(minHeight: 52)
             .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

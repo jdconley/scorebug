@@ -1,0 +1,318 @@
+import ScorebugCore
+import SwiftUI
+
+/// Settings, from the gear on Home or Account on Welcome: who you are and how the account is
+/// kept, the team tools (camera, AI agent), then sign out and delete account.
+struct SettingsView: View {
+    @ObservedObject var app: AppModel
+    @ObservedObject var camera: CameraModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmSignOut = false
+    @State private var confirmDelete = false
+    @State private var deleteError: String?
+    @State private var renaming = false
+    @State private var draftName = ""
+    @State private var developer = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        AccountHeader(app: app) { draftName = app.account?.person.name ?? ""; renaming = true }
+                        if let error = app.error {
+                            Text(error).font(.footnote).foregroundStyle(Theme.warn)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings.error")
+                        }
+                    }
+                    if app.canSignOut { signInWith } else { keepTeams }
+                    teamTools
+                    if app.canSignOut { signOut }
+                    deleteAccount
+                    #if DEBUG
+                    developerServer
+                    #endif
+                }
+                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
+                .frame(maxWidth: 560).frame(maxWidth: .infinity)
+            }
+            .screenBackground()
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { app.error = nil }
+            .alert("Your name", isPresented: $renaming) {
+                TextField("Name", text: $draftName).textInputAutocapitalization(.words)
+                Button("Save") { Task { await app.rename(draftName) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Your teammates see this name.")
+            }
+            .confirmationDialog("Sign out of Scorebug?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button("Sign out", role: .destructive) { Task { dismiss(); await app.signOut() } }
+            } message: {
+                Text("This phone starts fresh, with no teams. Sign in again to get them back.")
+            }
+            .alert("Delete your Scorebug account?", isPresented: $confirmDelete) {
+                Button("Delete account", role: .destructive) { Task { await delete() } }
+                    .accessibilityIdentifier("settings.deleteAccount.confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(Self.deleteMessage)
+            }
+            .sheet(isPresented: $developer) { DeveloperServerSheet(app: app) }
+        }
+    }
+
+    /// A device account: sign in to keep its teams.
+    private var keepTeams: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Keep your teams")
+            Text("Your teams are on this iPhone only. Sign in so you don't lose them with this phone, and to use them on another.")
+                .font(.subheadline).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 4)
+            SignInButtons(app: app, type: .continue)
+        }
+    }
+
+    /// Linked sign-ins, and adding the other one.
+    private var signInWith: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Sign in with")
+            VStack(spacing: 0) {
+                ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
+                    if index > 0 { Divider().overlay(Theme.line).padding(.leading, 60) }
+                    identityRow(provider)
+                }
+            }
+            .card()
+        }
+    }
+
+    /// Linked sign-ins first, then the ones to add.
+    private var providers: [IdentityProvider] {
+        IdentityProvider.allCases.filter { app.me?.identity($0) != nil } + IdentityProvider.allCases.filter { app.me?.identity($0) == nil }
+    }
+
+    @ViewBuilder private func identityRow(_ provider: IdentityProvider) -> some View {
+        if let identity = app.me?.identity(provider) {
+            HStack(spacing: 14) {
+                ProviderMark(provider: provider)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.title).font(.body.weight(.semibold))
+                    Text(identity.email ?? "Email hidden").font(.subheadline).foregroundStyle(Theme.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundStyle(Theme.ok)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 64)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.identity.\(provider.rawValue)")
+        } else {
+            Button {
+                Task { provider == .apple ? await app.signInWithApple() : await app.signInWithGoogle() }
+            } label: {
+                HStack(spacing: 14) {
+                    ProviderMark(provider: provider)
+                    Text("Add \(provider.title)").font(.body.weight(.semibold))
+                    Spacer(minLength: 8)
+                    if app.busy { ProgressView() } else {
+                        Image(systemName: "plus").font(.subheadline.weight(.bold)).foregroundStyle(Theme.secondary)
+                    }
+                }
+                .padding(.horizontal, 16).frame(minHeight: 64)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(app.busy)
+            .accessibilityIdentifier("settings.add.\(provider.rawValue)")
+        }
+    }
+
+    private var teamTools: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Team tools")
+            VStack(spacing: 0) {
+                NavigationLink { CameraSettingsView(camera: camera) } label: {
+                    SettingsRow(symbol: "camera.fill", title: "Camera", value: camera.settings.label)
+                }
+                .accessibilityIdentifier("settings.camera")
+                Divider().overlay(Theme.line).padding(.leading, 58)
+                NavigationLink { AgentConnectView(app: app) } label: {
+                    SettingsRow(symbol: "sparkles", title: "AI agent", value: "Claude, Muse")
+                }
+                .accessibilityIdentifier("settings.agent")
+            }
+            .buttonStyle(.plain)
+            .card()
+        }
+    }
+
+    private var signOut: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { confirmSignOut = true } label: { actionLabel("Sign out", color: Theme.text) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.signOut")
+            footnote("Recordings stay on this phone. Sign in again any time to get your teams back.")
+        }
+    }
+
+    private var deleteAccount: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { confirmDelete = true } label: {
+                if app.busy { actionLabel(nil, color: Theme.live) } else { actionLabel("Delete account", color: Theme.live) }
+            }
+            .buttonStyle(.plain)
+            .disabled(app.busy)
+            .accessibilityIdentifier("settings.deleteAccount")
+            if let deleteError {
+                Text(deleteError).font(.footnote).foregroundStyle(Theme.warn).padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.deleteAccount.error")
+            } else {
+                footnote("Deletes your Scorebug account and its data for good.")
+            }
+        }
+    }
+
+    #if DEBUG
+    private var developerServer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Developer")
+            Button { developer = true } label: {
+                SettingsRow(symbol: "server.rack", title: "Server", value: app.server.url.absoluteString).card()
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("settings.developer")
+        }
+    }
+    #endif
+
+    /// A full-width action in its own card: Sign out, Delete account. Nil shows progress.
+    private func actionLabel(_ title: String?, color: Color) -> some View {
+        Group {
+            if let title { Text(title).font(.body.weight(.semibold)).foregroundStyle(color) } else { ProgressView() }
+        }
+        .frame(maxWidth: .infinity, minHeight: 54)
+        .card()
+        .contentShape(Rectangle())
+    }
+
+    private func footnote(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(Theme.secondary).padding(.horizontal, 4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Exactly what DELETE /v1/me removes (apps/control-plane/src/worker/account.ts).
+    static let deleteMessage = """
+        This can't be undone. Scorebug deletes your account, signs you out on every device, \
+        stops Sign in with Apple for Scorebug, disconnects any AI agents, and removes your YouTube \
+        channel connections and Scorebug's access to them. A match streaming to your channel stops.
+
+        Teams only you are on are deleted with their matches. You leave teams with other people; \
+        if you're the only owner, the longest-standing member becomes owner.
+
+        Recordings stay on this iPhone.
+        """
+
+    private func delete() async {
+        deleteError = nil
+        if await app.deleteAccount() { dismiss() } else { deleteError = app.error ?? "Couldn't delete your account. Try again." }
+    }
+}
+
+/// A row in a settings card that opens another screen: symbol, title, value, chevron.
+private struct SettingsRow: View {
+    let symbol: String
+    let title: String
+    var value: String? = nil
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.muted)
+                .frame(width: 28).accessibilityHidden(true)
+            Text(title).font(.body.weight(.semibold)).layoutPriority(1)
+            Spacer(minLength: 8)
+            if let value {
+                Text(value).font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16).frame(minHeight: 56)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Apple's logo or Google's G, at one size, for the sign-in rows.
+private struct ProviderMark: View {
+    let provider: IdentityProvider
+    var body: some View {
+        Group {
+            if provider == .apple {
+                Image(systemName: "apple.logo").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ground)
+                    .frame(width: 30, height: 30).background(.white, in: Circle())
+            } else {
+                GoogleMark().scaleEffect(30 / 28).frame(width: 30, height: 30)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Who this phone is: an initial, the name teammates see (tap to change), and how it's kept.
+private struct AccountHeader: View {
+    @ObservedObject var app: AppModel
+    let rename: () -> Void
+
+    var body: some View {
+        Button(action: rename) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(Theme.line)
+                    if let initial {
+                        Text(initial).font(Theme.score(28)).foregroundStyle(Theme.text)
+                    } else {
+                        Image(systemName: "person.fill").font(.system(size: 22)).foregroundStyle(Theme.secondary)
+                    }
+                }
+                .frame(width: 56, height: 56)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name ?? "Add your name").font(.title3.weight(.bold))
+                        .foregroundStyle(name == nil ? Theme.secondary : Theme.text).lineLimit(1)
+                    Text(status).font(.subheadline).foregroundStyle(Theme.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.secondary)
+            }
+            .padding(16)
+            .card()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name.map { "Name, \($0). \(status)" } ?? "Add your name. \(status)")
+        .accessibilityHint("Changes the name your teammates see")
+        .accessibilityIdentifier("settings.name")
+    }
+
+    private var name: String? { app.account?.person.name.flatMap { $0.isEmpty ? nil : $0 } }
+    private var initial: String? { name?.first.map { String($0).uppercased() } }
+    private var status: String {
+        let linked = app.me?.identities.map(\.provider) ?? []
+        switch (linked.contains(.apple), linked.contains(.google)) {
+        case (true, true): return "Signed in with Apple and Google"
+        case (true, false): return "Signed in with Apple"
+        case (false, true): return "Signed in with Google"
+        case (false, false): return "On this iPhone only"
+        }
+    }
+}
+
+extension IdentityProvider {
+    var title: String { self == .apple ? "Apple" : "Google" }
+}

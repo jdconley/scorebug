@@ -100,9 +100,12 @@ scoring screens use Team 1, Team 2 and the team names.
 10. **Settings.** The account: the name teammates see (tap to change) and how it's kept. A device
     account offers Sign in with Apple or Google to keep its teams. A signed-in one lists its Apple
     and Google sign-ins, can add the other, and has **Sign out**, which starts the phone fresh on a
-    new device account. Then **Camera** (the format, stabilization, grid and the lens the camera
-    opens at) and **Delete account**, which asks first, deletes the account on the server
-    (`DELETE /v1/me`) and starts the phone fresh. Recordings stay in Photos.
+    new device account. Then the team tools: **Camera** (the format, stabilization, grid and the
+    lens the camera opens at) and **AI agent**, which explains how to connect Claude or Muse to
+    `https://scorebug.live/mcp` so it adds a team's matches from a tournament link (a device account
+    is asked to sign in with Apple or Google first, since the agent signs in on the web). Last,
+    **Delete account**, which asks first, deletes the account on the server (`DELETE /v1/me`),
+    disconnects its agents and starts the phone fresh. Recordings stay in Photos.
 
 Debug builds can use another server: the **Server** button on Welcome, Settings → Developer, or the
 `SCOREBUG_TEST_API_URL` environment variable. Changing the server starts the phone fresh on it. The
@@ -163,7 +166,7 @@ the phone.
 ### Screenshot tour against a local Worker
 
 `AppUITests/AccountScreensTests.swift` walks Welcome, the sign-in sheet, Create a team, joining by
-team code and Settings before and after signing in. `AppUITests/ScreenTourTests.swift` signs in with
+team code, and Settings and its AI agent screen before and after signing in. `AppUITests/ScreenTourTests.swift` signs in with
 a new account, creates a team, connects
 YouTube, invites a member, joins a second team by code, scores its match and goes live. Its
 `testScheduleTour` shows the Schedule on its own: an empty day, the match editor, and a live day with
