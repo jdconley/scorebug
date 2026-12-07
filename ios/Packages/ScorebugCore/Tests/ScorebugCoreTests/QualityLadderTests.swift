@@ -65,15 +65,33 @@ final class QualityLadderTests: XCTestCase {
         XCTAssertEqual(ladder.current, .p720)
     }
 
-    func testRetransmitRatioAndSenderDropsAreDownwardPressure() {
+    func testSenderDropsAreDownwardPressure() {
         var ladder = QualityLadder()
         var feed = Feed()
         _ = run(&ladder, &feed, seconds: 1) { $0.next() }
-        XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(packets: 150, retransmits: 30) }, [.p540])
-        var dropping = QualityLadder()
+        XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(drops: 2) }, [.p540])
+    }
+
+    /// Gym Wi-Fi resends ~8% of packets all day with the send backlog near zero: the resends
+    /// land well inside SRT's 2 s window, so they neither step down nor block a step up.
+    func testResendsWithAnEmptyBacklogAreHeadroom() {
+        var ladder = QualityLadder()
+        var feed = Feed()
+        XCTAssertEqual(run(&ladder, &feed, seconds: 21) { $0.next(bufferMs: 10, packets: 150, retransmits: 30) }, [.p1080])
+    }
+
+    /// Once resends start backing up the send buffer, a high resend ratio steps down well
+    /// before the backlog reaches the 800 ms buffer limit, let alone the 2 s window.
+    func testResendsThatBackUpTheSendBufferAreDownwardPressure() {
+        var ladder = QualityLadder()
+        var feed = Feed()
+        _ = run(&ladder, &feed, seconds: 1) { $0.next() }
+        XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(bufferMs: 400, packets: 150, retransmits: 30) }, [.p540])
+        var steady = QualityLadder()
         var other = Feed()
-        _ = run(&dropping, &other, seconds: 1) { $0.next() }
-        XCTAssertEqual(run(&dropping, &other, seconds: 3.5) { $0.next(drops: 2) }, [.p540])
+        _ = run(&steady, &other, seconds: 1) { $0.next() }
+        XCTAssertEqual(run(&steady, &other, seconds: 10) { $0.next(bufferMs: 400, packets: 150, retransmits: 3) }, [],
+                       "a modest backlog with few resends holds the rung")
     }
 
     func testContinuedPressureWalksDownToTheBottomRung() {
