@@ -31,7 +31,7 @@ struct ScorerScreen: View {
                     .accessibilityIdentifier("scorer.dayProblem")
             }
             if let board = day.board {
-                ScoringBoard(board: board) { app.finish(lastSnapshot: board.snapshot) }
+                ScoringBoard(board: board) { app.finish() }
             } else {
                 Spacer()
                 startCard
@@ -41,7 +41,7 @@ struct ScorerScreen: View {
         .padding(.horizontal, 16).padding(.bottom, 12)
         .screenBackground()
         .confirmationDialog("Stop scoring on this phone?", isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button("Stop scoring", role: .destructive) { app.finish(lastSnapshot: isGuest ? day.board?.snapshot : nil) }
+            Button("Stop scoring", role: .destructive) { app.finish() }
         } message: {
             Text(isGuest ? "You can join again with the same code." : "The team's matches carry on.")
         }

@@ -317,10 +317,9 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // An owner ends the day's stream.
-        let end = app.buttons["schedule.endStream"]
-        XCTAssertTrue(end.waitForExistence(timeout: 10))
-        end.tap()
+        // An owner ends the day's stream, from the stream's details.
+        openStreamDetails(app)
+        app.buttons["schedule.endStream"].tap()
         app.buttons["schedule.endStream.confirm"].firstMatch.tap()
         XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
         app.buttons["home.settings"].tap()
@@ -372,8 +371,9 @@ final class ScreenTourTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         shot(app, "editor-actions")
         app.buttons["newMatch.schedule"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.match.'")).firstMatch
-            .waitForExistence(timeout: 10))
+        let added = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.match.'")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 10))
+        let next = String(added.identifier.dropFirst("schedule.match.".count))
 
         // The rest of the day, from Riley's phone: one match over, one on air, two later.
         let cascade = ("Cascade 14 Black", "CASCADE", "#2563eb")
@@ -417,21 +417,66 @@ final class ScreenTourTests: XCTestCase {
         try healthy()
         Thread.sleep(forTimeInterval: 2.5)
         shot(app, "schedule-live")
+        // On the smallest phone too, the match on air and the next one show without scrolling.
+        let bar = app.buttons["schedule.score"].frame.minY
+        for id in [onAir.id, next] {
+            let row = app.buttons["schedule.match.\(id)"]
+            XCTAssertTrue(row.exists)
+            XCTAssertLessThanOrEqual(row.frame.maxY, bar, "\(id) is above the Score bar")
+        }
         app.swipeUp()
         try healthy()
         Thread.sleep(forTimeInterval: 2.5)
         shot(app, "schedule-live-lower")
+        app.swipeDown()
+
+        // The stream's details: the camera, the link, between matches, Extend and End stream.
+        try healthy()
+        openStreamDetails(app)
+        XCTAssertTrue(app.switches["schedule.showCamera"].exists)
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "stream-details")
+        app.buttons["streamDetails.done"].tap()
+
+        // Two matches at any time: Reorder drags them (only them; timed matches keep time order).
+        let first = try createMatch(team: teamId, token: coach, home: cascade, away: ("Tahoma 14", "TAHOMA", "#0891b2"),
+                                    start: false, court: "Court 1")
+        let second = try createMatch(team: teamId, token: coach, home: cascade, away: ("Baker 14", "BAKER", "#db2777"),
+                                     start: false, court: "Court 1")
+        let reorder = app.buttons["schedule.reorder"]
+        XCTAssertTrue(reorder.waitForExistence(timeout: 10))
+        reorder.tap()
+        app.swipeUp()
+        let handle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reorder'")).element(boundBy: 1)
+        XCTAssertTrue(handle.waitForExistence(timeout: 5), "the second match at any time has a drag handle")
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "reorder")
+        handle.press(forDuration: 0.6, thenDragTo: app.buttons["schedule.match.\(first.id)"])
+        let moved = NSPredicate { _, _ in
+            let schedule = try? self.request("GET", "/v1/teams/\(teamId)/schedule", token: coach)
+            let ids = (schedule?["matches"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
+            return (ids.firstIndex(of: second.id) ?? .max) < (ids.firstIndex(of: first.id) ?? .min)
+        }
+        wait(for: [expectation(for: moved, evaluatedWith: NSNull())], timeout: 10)
+        app.swipeDown()
+        XCTAssertTrue(reorder.waitForExistence(timeout: 5))
+        reorder.tap()
 
         // JD owns the team: End stream asks first, then the stream is off (and frees its slot).
-        app.swipeDown()
-        let end = app.buttons["schedule.endStream"]
-        XCTAssertTrue(end.waitForExistence(timeout: 5))
-        end.tap()
+        openStreamDetails(app)
+        app.buttons["schedule.endStream"].tap()
         let confirm = app.buttons["schedule.endStream.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         shot(app, "end-stream-confirm")
         confirm.tap()
         XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
+    }
+
+    private func openStreamDetails(_ app: XCUIApplication) {
+        let card = app.buttons["schedule.streamState"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        XCTAssertTrue(app.buttons["schedule.endStream"].waitForExistence(timeout: 5))
     }
 
     // MARK: Matches through the API

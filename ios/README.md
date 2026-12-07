@@ -35,12 +35,14 @@ scoring screens use Team 1, Team 2 and the team names.
    back to Welcome.
 2. **Home (the Schedule).** One team's day; tap the team name to switch teams, **Join with a code**
    or make a **New team**. The people button opens Team and the gear opens Settings. At the top, the
-   team's one stream: **Start stream** (any member), then LIVE with its health (`Good · 1080p`),
-   when it ends (`Ends 10:45 PM`; within 30 minutes, `Ends in 25 min` and **Extend** for owners),
-   the camera phone or **No camera**, the YouTube link to share, **Show camera between matches**
-   and **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
-   court, tournament) and those ended in the last day with their final score. Tap a match to score
-   it; swipe or hold an upcoming one to edit or delete it; **Reorder** drags them. **Add match**
+   team's one stream, kept short: **Start stream** (any member), then one line with LIVE, its
+   health (`Good · 1080p`) and when it ends (`Ends 10:45 PM`, or `Ends in 25 min` in amber), and
+   one with the camera phone (or **No camera**) and **Share** for the YouTube link. Tap the card
+   for the stream's details: **Show camera between matches**, **Add 2 hours** and **End stream**
+   (owners). Below, **Today**: the match on air, the next one, later ones (time, court,
+   tournament) and those ended in the last day with their final score. Tap a match to score it;
+   swipe or hold an upcoming one to edit or delete it; **Reorder** drags the ones at any time
+   (timed ones keep time order). **Add match**
    opens the match editor. **Recordings** is at the end. **Score** and **Camera** stay at the
    bottom edge.
 3. **Team.** Tap a team on Home. The owner connects the team's YouTube channel once with **Connect a
@@ -153,7 +155,9 @@ a new account, creates a team, connects
 YouTube, invites a member, joins a second team by code, scores its match and goes live. Its
 `testScheduleTour` shows the Schedule on its own: an empty day, the match editor, and a live day with
 a healthy stream (the local Worker's `POST /dev/teams/<teamId>/worker-status` stands in for the
-stream container). It uses new accounts each run, so it can repeat in light and dark on each phone.
+stream container), the stream's details, and Reorder dragging two matches at any time. It checks
+that the match on air and the next one show above the Score bar, then ends the stream. It uses new
+accounts each run, so it can repeat in light and dark on each phone.
 It saves a screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and
 the Worker tests' in-memory YouTube, Stream and match container. Go live returns a watch link, but

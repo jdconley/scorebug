@@ -488,11 +488,8 @@ import ScorebugCore
         route = .guest(session)
     }
 
-    /// Back to Home (or Welcome). A match-code scorer's finished match becomes the Home card.
-    func finish(lastSnapshot: MatchSnapshot? = nil) {
-        if let lastSnapshot, lastSnapshot.status == .ended {
-            preferences.lastMatch = MatchRecap(snapshot: lastSnapshot, date: Date())
-        }
+    /// Back to Home (or Welcome).
+    func finish() {
         try? store.setValue(SavedRoute?.none, for: StoreKey.route)
         routeWasRestored = false
         route = restingRoute

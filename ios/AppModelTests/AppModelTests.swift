@@ -474,15 +474,8 @@ import XCTest
         guard case .guest(let session) = relaunched.route else { return XCTFail() }
         XCTAssertEqual(session.layout.leftTeam, .team2)
 
-        relaunched.finish(lastSnapshot: makeSnapshot(home: 15, away: 12, set: 3, homeSets: 2, awaySets: 1, status: .ended))
+        relaunched.finish()
         XCTAssertEqual(relaunched.route, .home)
-        XCTAssertEqual(relaunched.preferences.lastMatch?.title, "CASCADE 2–1 SUMMIT")
-        XCTAssertEqual(relaunched.preferences.lastMatch?.final, true)
-        XCTAssertFalse(MatchRecap(snapshot: makeSnapshot(home: 5, homeSets: 1, status: .ended), date: Date()).final,
-                       "ended early is not a final")
-        let early = MatchRecap(snapshot: makeSnapshot(home: 7, away: 4, status: .ended), date: Date())
-        XCTAssertEqual(early.title, "CASCADE 7–4 SUMMIT", "a match ended early shows the set's points, not 0–0 sets")
-        XCTAssertEqual(early.status, "Ended early in set 1")
         XCTAssertNil(try store.value(SavedRoute.self, for: StoreKey.route))
     }
 
@@ -521,7 +514,6 @@ import XCTest
         let home = makeHome()
         await home.refresh(app)
         XCTAssertEqual(app.teams.map(\.role), [.owner, .member])
-        XCTAssertTrue(home.loaded)
         let paths = await server.requests.map(\.path)
         XCTAssertTrue(paths.contains("/v1/teams/t1"))
         XCTAssertFalse(paths.contains { $0.contains("/matches") }, "the schedule lives on the team's own screens")

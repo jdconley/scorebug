@@ -6,7 +6,6 @@ import ScorebugCore
 @MainActor final class HomeModel: ObservableObject {
     /// Team ID → its YouTube channel (nil value: none set). Teams not read yet have no key.
     @Published private(set) var channels: [String: TeamYouTube?] = [:]
-    @Published private(set) var loaded = false
     @Published private(set) var busy = false
     @Published var error: String?
 
@@ -34,7 +33,6 @@ import ScorebugCore
             }
         }
         channels = teamChannels
-        loaded = true
     }
 
     /// Owners JD has let create teams. Returns the new team's ID.
