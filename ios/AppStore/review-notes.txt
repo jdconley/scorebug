@@ -1,14 +1,14 @@
 Scorebug films a volleyball match on an iPhone, keeps score, and streams the video to the team's YouTube channel with the score drawn on the video.
 
 SIGNING IN
-Tap "Sign in with Google" and use any Google account. No demo account is needed: every account can create a team. Scorebug uses Google sign-in because its core feature streams to the user's own YouTube channel, which needs their Google account; Sign in with Apple cannot grant access to a YouTube channel. Scorebug sees only the name and email, and asks for YouTube access separately, only when a team owner connects a channel.
+No account or sign-in is needed, and no demo account: open the app and tap Create a team (or Join a team with a code). Scorebug makes an account for this iPhone in the background. To keep teams across phones, tap "Already use Scorebug? Sign in" on the first screen, or open Settings, and use Sign in with Apple or Google. YouTube access is asked for separately, only when a team owner connects a channel.
 
 TRYING IT WITHOUT A YOUTUBE CHANNEL
 YouTube only lets channels with live streaming turned on go live, and turning it on can take YouTube up to 24 hours. To see everything else:
-1. Sign in, tap Create team and name it.
+1. Tap Create a team and name it.
 2. On the home screen tap New match, type an opponent name, set "Stream to" to Record only, and tap Open camera.
 3. Turn the phone to landscape and tap once to close the how-it-works animation. Press the red shutter to start filming. Tap the left or right half of the screen to score points; the arrow at the bottom left undoes the last one. At 25 points Scorebug asks before ending the set.
-4. In the ... menu, tap Invite scorer to see the QR code and match code a second phone uses to keep score (on a second device: Join with a code, no account needed).
+4. In the ... menu, tap Invite scorer to see the QR code and match code a second phone uses to keep score (on a second device: Join a team and enter the code, no account needed).
 5. Press the shutter again and choose End match; the recording is saved under Recordings on the home screen.
 
 WITH A YOUTUBE CHANNEL
@@ -18,6 +18,6 @@ APPLE WATCH
 With a match open on the iPhone, the Watch app shows the score; tap a team to add a point, confirm set ends, and end a set or the match from the ... button.
 
 DELETING AN ACCOUNT
-Settings (gear on the home screen) > Delete account deletes the account and its data on our server.
+Settings (gear on the home screen) > Delete account deletes the account and its data on our server and revokes Scorebug's Sign in with Apple access.
 
 Support: https://scorebug.live/support

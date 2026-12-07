@@ -45,12 +45,112 @@ final class AccountClientTests: XCTestCase {
 
     // MARK: Requests
 
-    func testSignInURLCarriesChallengeAndInvite() throws {
+    func testSignInURLCarriesTheChallenge() throws {
         let client = MatchHTTPClient(endpoint: try ScoringEndpoint("https://scorebug.live"), transport: { _ in fatalError() })
         XCTAssertEqual(client.signInURL(challenge: "abc").absoluteString,
                        "https://scorebug.live/v1/auth/google/start?challenge=abc")
-        XCTAssertEqual(client.signInURL(challenge: "abc", invite: "ABCD2345").absoluteString,
-                       "https://scorebug.live/v1/auth/google/start?challenge=abc&invite=ABCD2345")
+    }
+
+    func testTicketExchangeFromADeviceAccountSendsItsSession() async throws {
+        let client = try client(status: 200, body: ##"{"token":"new","person":\##(person),"serverTime":"t"}"##) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer device")
+        }
+        let signedIn = try await client.createSession(ticket: "tkt", verifier: "ver", deviceName: "iPhone", token: "device")
+        XCTAssertEqual(signedIn.token, "new")
+    }
+
+    // MARK: Device accounts and Apple
+
+    func testDeviceChallengeAndAccount() async throws {
+        var seen: [String] = []
+        let client = MatchHTTPClient(endpoint: try ScoringEndpoint("http://localhost:8787"), transport: { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertEqual(request.httpMethod, "POST")
+            seen.append(request.url!.path)
+            if request.url!.path == "/v1/auth/device/challenge" {
+                return (Data(##"{"challenge":"c.1.m"}"##.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
+            XCTAssertEqual(body, ["challenge": "c.1.m", "keyId": "a2V5", "attestation": "AQID", "deviceName": "iPhone"])
+            return (Data(##"{"token":"device-token","person":{"id":"p1","email":null,"name":null,"picture":null},"serverTime":"t"}"##.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!)
+        })
+        let challenge = try await client.deviceChallenge()
+        XCTAssertEqual(challenge, "c.1.m")
+        let account = try await client.createDeviceAccount(challenge: challenge, keyId: "a2V5", attestation: Data([1, 2, 3]), deviceName: "iPhone")
+        XCTAssertEqual(account.token, "device-token")
+        XCTAssertNil(account.person.email)
+        XCTAssertNil(account.person.displayName)
+        XCTAssertEqual(seen, ["/v1/auth/device/challenge", "/v1/auth/device"])
+    }
+
+    func testSignInWithAppleSendsTheTokenNonceCodeAndName() async throws {
+        let client = try client(status: 200, body: ##"{"token":"new","person":\##(person),"serverTime":"t"}"##) { request in
+            XCTAssertEqual(request.url?.path, "/v1/auth/apple")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer device")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
+            XCTAssertEqual(body, ["identityToken": "jwt", "nonce": "raw", "authorizationCode": "code",
+                                  "givenName": "Sam", "familyName": "Lee", "deviceName": "iPhone"])
+        }
+        let credential = AppleCredential(identityToken: "jwt", authorizationCode: "code", givenName: "Sam", familyName: "Lee")
+        let signedIn = try await client.signInWithApple(credential, nonce: "raw", deviceName: "iPhone", token: "device")
+        XCTAssertEqual(signedIn.token, "new")
+    }
+
+    func testSignInWithAppleWithoutASessionLeavesOutAuthorizationAndEmptyFields() async throws {
+        let client = try client(status: 200, body: ##"{"token":"new","person":\##(person),"serverTime":"t"}"##) { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
+            XCTAssertEqual(body, ["identityToken": "jwt", "nonce": "raw", "deviceName": "iPhone"])
+        }
+        let credential = AppleCredential(identityToken: "jwt", authorizationCode: nil, givenName: nil, familyName: nil)
+        _ = try await client.signInWithApple(credential, nonce: "raw", deviceName: "iPhone", token: nil)
+    }
+
+    func testIdentityInUseIsAConflict() async throws {
+        let client = try client(status: 409, body: ##"{"error":"identity_in_use"}"##)
+        let credential = AppleCredential(identityToken: "jwt", authorizationCode: nil, givenName: nil, familyName: nil)
+        do { _ = try await client.signInWithApple(credential, nonce: "raw", deviceName: "", token: "t"); XCTFail("Should throw") }
+        catch let error as MatchClientError { XCTAssertEqual(error, .http(status: 409, code: "identity_in_use")) }
+    }
+
+    func testRenameMe() async throws {
+        var bodies: [String] = []
+        let client = MatchHTTPClient(endpoint: try ScoringEndpoint("http://localhost:8787"), transport: { request in
+            XCTAssertEqual(request.httpMethod, "PATCH")
+            XCTAssertEqual(request.url?.path, "/v1/me")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer s")
+            bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+            return (Data(##"{"person":{"id":"p1","email":null,"name":"Sam","picture":null},"serverTime":"t"}"##.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let person = try await client.renameMe("Sam", token: "s")
+        XCTAssertEqual(person.name, "Sam")
+        _ = try await client.renameMe(nil, token: "s")
+        XCTAssertEqual(bodies, [##"{"name":"Sam"}"##, ##"{"name":null}"##])
+    }
+
+    func testMeDecodesADeviceAccountAndLinkedIdentities() async throws {
+        let device = ##"{"person":{"id":"p1","email":null,"name":null,"picture":null},"identities":[],"teams":[],"serverTime":"t"}"##
+        let me = try await client(status: 200, body: device).me(token: "s")
+        XCTAssertTrue(me.isDeviceOnly)
+        let linked = ##"{"person":\##(person),"identities":[{"provider":"apple","email":"x@privaterelay.appleid.com"},{"provider":"google","email":"jd@example.com"}],"teams":[],"serverTime":"t"}"##
+        let signedIn = try await client(status: 200, body: linked).me(token: "s")
+        XCTAssertFalse(signedIn.isDeviceOnly)
+        XCTAssertEqual(signedIn.identities.map(\.provider), [.apple, .google])
+    }
+
+    func testAMemberWithoutNameOrEmailIsUnnamed() {
+        XCTAssertEqual(TeamMember(personId: "p", name: nil, email: nil, role: .member).displayName, "Unnamed")
+        XCTAssertEqual(TeamMember(personId: "p", name: nil, email: "a@b.c", role: .member).displayName, "a@b.c")
+    }
+
+    func testAppleNonceIsHexSHA256OfTheRawNonce() {
+        XCTAssertEqual(AppleNonce.hash("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let nonce = AppleNonce.make()
+        XCTAssertGreaterThanOrEqual(nonce.raw.count, 32)
+        XCTAssertEqual(nonce.hashed, AppleNonce.hash(nonce.raw))
+        XCTAssertNotEqual(AppleNonce.make().raw, nonce.raw)
     }
 
     func testTicketExchangeSendsVerifierAndDeviceNameWithoutAuthorization() async throws {
@@ -61,14 +161,14 @@ final class AccountClientTests: XCTestCase {
             let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String]
             XCTAssertEqual(body, ["ticket": "tkt", "verifier": "ver", "deviceName": "JD's iPhone"])
         }
-        let signedIn = try await client.createSession(ticket: "tkt", verifier: "ver", deviceName: " JD's iPhone ")
+        let signedIn = try await client.createSession(ticket: "tkt", verifier: "ver", deviceName: " JD's iPhone ", token: nil)
         XCTAssertEqual(signedIn.token, "session-token")
         XCTAssertEqual(signedIn.person.displayName, "JD")
     }
 
     func testInvalidTicketIsUnauthorized() async throws {
         let client = try client(status: 401, body: ##"{"error":"ticket_invalid"}"##)
-        do { _ = try await client.createSession(ticket: "t", verifier: "v", deviceName: ""); XCTFail("Should throw") }
+        do { _ = try await client.createSession(ticket: "t", verifier: "v", deviceName: "", token: nil); XCTFail("Should throw") }
         catch let error as MatchClientError { XCTAssertEqual(error, .unauthorized) }
     }
 
@@ -93,7 +193,7 @@ final class AccountClientTests: XCTestCase {
     }
 
     func testMeDecodesTeamsAndRoles() async throws {
-        let body = ##"{"person":\##(person),"teams":[{"id":"t1","name":"Cascade 14 Black","shortName":"CASCADE","color":"#2563EB","role":"owner"}],"serverTime":"t"}"##
+        let body = ##"{"person":\##(person),"identities":[{"provider":"google","email":"jd@example.com"}],"teams":[{"id":"t1","name":"Cascade 14 Black","shortName":"CASCADE","color":"#2563EB","role":"owner"}],"serverTime":"t"}"##
         let client = try client(status: 200, body: body) { request in
             XCTAssertEqual(request.url?.path, "/v1/me")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")

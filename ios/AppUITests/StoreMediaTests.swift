@@ -25,9 +25,8 @@ final class StoreMediaTests: XCTestCase {
     func testFilmingPhone() throws {
         try identity("chris@example.com", name: "Chris Taylor")
         let app = launch(reset: true, camera: true)
-        signIn(app)
-        XCTAssertTrue(app.buttons["home.createTeam"].waitForExistence(timeout: 20))
-        app.buttons["home.createTeam"].tap()
+        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 20))
+        app.buttons["welcome.createTeam"].tap()
         let name = app.textFields["createTeam.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Wildcats 14 Blue")
@@ -104,9 +103,8 @@ final class StoreMediaTests: XCTestCase {
         try XCTSkipIf(environment["SCOREBUG_STORE_PREVIEW"] != "1", "preview.sh sets SCOREBUG_STORE_PREVIEW=1.")
         try identity("chris@example.com", name: "Chris Taylor")
         let app = launch(reset: true, camera: true)
-        signIn(app)
-        XCTAssertTrue(app.buttons["home.createTeam"].waitForExistence(timeout: 20))
-        app.buttons["home.createTeam"].tap()
+        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 20))
+        app.buttons["welcome.createTeam"].tap()
         let name = app.textFields["createTeam.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Wildcats 14 Blue")
@@ -182,13 +180,15 @@ final class StoreMediaTests: XCTestCase {
         ])
         try identity("fan@example.com", name: "Sam Rivera")
         let app = launch(reset: true, camera: false)
-        signIn(app)
-        let join = app.buttons["home.join"]
+        let join = app.buttons["welcome.join"]
         XCTAssertTrue(join.waitForExistence(timeout: 20))
         join.tap()
         let field = app.textFields["join.code"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText(inviteCode)
+        let name = app.textFields["join.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText("Sam Rivera")
         app.buttons["join.submit"].tap()
         XCTAssertTrue(app.buttons["home.match.score"].firstMatch.waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 1)
@@ -254,12 +254,12 @@ final class StoreMediaTests: XCTestCase {
         app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
         if camera { app.launchEnvironment["SCOREBUG_TEST_FILE_CAPTURE"] = "1" }
         app.launch()
-        XCTAssertTrue(app.buttons["signIn.google"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 15))
         return app
     }
 
-    /// Taps Google sign-in and the system's "wants to use … to sign in" prompt.
-    private func signIn(_ app: XCUIApplication, button: String = "signIn.google") {
+    /// Taps a button that opens Google (YouTube) and the system's "wants to use … to sign in" prompt.
+    private func signIn(_ app: XCUIApplication, button: String) {
         app.buttons[button].tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let proceed = springboard.buttons["Continue"]

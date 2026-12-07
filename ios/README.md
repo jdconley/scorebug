@@ -12,7 +12,7 @@ burned onto the video. It embeds an Apple Watch app for scoring from the wrist. 
 
 Swift packages in `Packages/`:
 
-- `ScorebugCore`: the API client (Google sign-in, teams, invites, matches, YouTube), links and
+- `ScorebugCore`: the API client (accounts and sign-in, teams, invites, matches, YouTube), links and
   codes, the scoring outbox, team names and colors, court sides, set point, the Watch protocol and
   the stream quality ladder.
 - `ScorebugMedia`: camera capture, the segmented local recording, MP4 export and the publishing
@@ -25,11 +25,17 @@ The app talks to the hosted service at `https://scorebug.live`, the Worker in
 `apps/control-plane/src/worker`. The app never says home or away: the New match sheet and the
 scoring screens use Team 1, Team 2 and the team names.
 
-1. **Sign in.** **Sign in with Google** opens Google in a system sign-in sheet. Any Google account
-   can sign in. **Join with a code** scores one match without an account.
+1. **Welcome.** No sign-in wall. The first time, the app makes a device account for this phone: App
+   Attest proves to the Worker it's the real app on a real iPhone, and the session token goes in the
+   Keychain. **Create a team** and **Join a team** work at once; Join takes a team invite code (and
+   asks the name teammates will see) or a six-character code to score one match. **Sign in** (Sign
+   in with Apple, or Google in a system sheet) is for someone who has teams elsewhere or wants to
+   keep these: it links to this phone's account or, when that Apple ID or Google account already
+   has an account, signs in to it and moves this phone's teams there. An account with no team comes
+   back to Welcome.
 2. **Home.** Each of your teams, with its open match (**Film** or **Score**) and **New match**. Below
-   them: **Join with a code**, the last match and **Recordings**. With no team yet, Home shows
-   **Create team**; once you have one, **New team** is at the bottom. The gear opens Settings.
+   them: **Join with a code**, the last match, **Recordings** and **New team**. The gear opens
+   Settings.
 3. **Team.** Tap a team on Home. The owner connects the team's YouTube channel once with **Connect a
    YouTube channel**, and can switch channels, **Reconnect YouTube**, or **Check again** while a new
    channel waits out YouTube's 24 hours before it can stream. Members go live on that channel with no
@@ -66,12 +72,17 @@ scoring screens use Team 1, Team 2 and the team names.
 9. **Recordings.** Each recording with its teams and result, date, length, resolution and size.
    **Play** plays the saved fragments directly, in any orientation; **Save** (to Photos) and
    **Share** make an MP4 first. Recordings stay on the phone.
-10. **Settings.** Name and email, **Camera** (the format, stabilization, grid and the lens the camera
-    opens at), **Sign out**, and **Delete account**, which asks first, deletes
-    the account on the server (`DELETE /v1/me`) and then signs out. Recordings stay on the phone.
+10. **Settings.** The account: the name teammates see (tap to change) and how it's kept. A device
+    account offers Sign in with Apple or Google to keep its teams. A signed-in one lists its Apple
+    and Google sign-ins, can add the other, and has **Sign out**, which starts the phone fresh on a
+    new device account. Then **Camera** (the format, stabilization, grid and the lens the camera
+    opens at) and **Delete account**, which asks first, deletes the account on the server
+    (`DELETE /v1/me`) and starts the phone fresh. Recordings stay on the phone.
 
-Debug builds can use another server: the **Server** button on the sign-in screen, Settings →
-Developer, or the `SCOREBUG_TEST_API_URL` environment variable. Changing the server signs you out.
+Debug builds can use another server: the **Server** button on Welcome, Settings → Developer, or the
+`SCOREBUG_TEST_API_URL` environment variable. Changing the server starts the phone fresh on it. The
+Simulator has no App Attest, so a Debug Simulator build sends a stand-in attestation that only the
+local Worker (`AppUITests/LocalWorker`) accepts.
 
 ### Watch
 
@@ -126,7 +137,9 @@ the phone.
 
 ### Screenshot tour against a local Worker
 
-`AppUITests/ScreenTourTests.swift` signs in with a new account, creates a team, connects
+`AppUITests/AccountScreensTests.swift` walks Welcome, the sign-in sheet, Create a team, joining by
+team code and Settings before and after signing in. `AppUITests/ScreenTourTests.swift` signs in with
+a new account, creates a team, connects
 YouTube, invites a member, joins a second team by code, scores its match and goes live. It saves a
 screenshot of each screen. It runs against `AppUITests/LocalWorker`: the real Worker app with a
 stand-in Google that signs in as whoever `POST /dev/identity` (`{"email": …, "name": …}`) names, and

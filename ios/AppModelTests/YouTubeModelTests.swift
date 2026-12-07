@@ -12,10 +12,8 @@ import XCTest
         let server = server!
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         browser = FakeSignInBrowser(server: server)
-        app = AppModel(store: MemorySecureStore(), preferences: AppPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!),
-                       server: try ScoringEndpoint("https://scorebug.live"), clientFactory: factory(), browser: browser,
-                       deviceName: { "Phone" })
-        await app.signIn()
+        app = makeTestApp(server: server, browser: browser)
+        await app.signInWithGoogle()
     }
 
     private func factory() -> AppModel.ClientFactory {

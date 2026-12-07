@@ -273,8 +273,8 @@ private struct MemberRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(member.displayName + (isYou ? " (you)" : "")).font(.body.weight(.semibold)).lineLimit(1)
-                if member.name?.isEmpty == false {
-                    Text(member.email).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1)
+                if member.name?.isEmpty == false, let email = member.email {
+                    Text(email).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -378,7 +378,7 @@ private struct InviteMemberSheet: View {
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .fieldStyle()
                 .accessibilityIdentifier("invite.email")
-            Text("Only the Google account with this email can use the invite.")
+            Text("Only someone signed in to Scorebug with this email can use the invite.")
                 .font(.footnote).foregroundStyle(Theme.secondary)
             Button { Task { await model.invite(email: email, app: app) } } label: {
                 if model.busy { ProgressView().tint(Theme.ground) } else { Text("Create email invite") }

@@ -3,70 +3,110 @@ import ScorebugCore
 import SwiftUI
 import UIKit
 
-/// First launch: Sign in with Google. A scorer helping out at one match can join with a code instead.
-struct SignInView: View {
+/// The first screen, and the one an account with no team comes back to. No sign-in wall:
+/// create a team or join one straight away, on this phone's device account. Sign in is for
+/// someone who already has teams, or wants to keep them.
+struct WelcomeView: View {
     @ObservedObject var app: AppModel
-    @State private var joining = false
-    @State private var developer = false
+    let camera: CameraModel
+    @StateObject private var home = HomeModel()
+    @State private var sheet: Sheet?
+
+    private enum Sheet: String, Identifiable {
+        case create, join, signIn, settings, developer
+        var id: String { rawValue }
+    }
 
     var body: some View {
-        signIn
-            .sheet(isPresented: $joining) { JoinSheet(app: app) }
-            .sheet(isPresented: $developer) { DeveloperServerSheet(app: app) }
+        content
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .create:
+                    CreateTeamSheet(home: home, app: app) { id in app.teamToOpen = id }
+                        .presentationDetents([.medium, .large])
+                case .join: JoinSheet(app: app)
+                case .signIn: SignInSheet(app: app).presentationDetents([.medium, .large])
+                case .settings: SettingsSheet(app: app, camera: camera)
+                case .developer: DeveloperServerSheet(app: app)
+                }
+            }
+            // A device account for this phone, so Create and Join need no sign-in.
+            .task(id: app.server.canonicalAddress) { await app.ensureAccount() }
             .onAppear { OrientationLock.set(.portrait, rotateTo: .portrait) }
     }
 
-    private var signIn: some View {
+    private var content: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 40)
-            VStack(spacing: 18) {
+            Spacer(minLength: 28)
+            VStack(spacing: 16) {
                 BrandMark()
                 Text("Scorebug").font(Theme.score(52)).kerning(0.8)
                     .accessibilityAddTraits(.isHeader)
-                Text("Film your volleyball match, keep score, and go live on YouTube with the score on the video.")
+                Text("Film your team's volleyball matches, keep score, and go live on YouTube with the score on the video.")
                     .font(.body).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 40)
-            VStack(spacing: 14) {
-                if let error = app.error, !joining {
+            Spacer(minLength: 28)
+            VStack(spacing: 12) {
+                if let error = app.error, sheet == nil {
                     Text(error).font(.callout).foregroundStyle(Theme.warn).multilineTextAlignment(.center)
-                        .accessibilityIdentifier("signIn.error")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("welcome.error")
                 }
-                Button { Task { await app.signIn() } } label: {
-                    if app.busy { ProgressView().tint(Theme.ground) } else {
-                        HStack(spacing: 10) {
-                            GoogleMark()
-                            Text("Sign in with Google")
-                        }
-                    }
-                }
-                .buttonStyle(BigButtonStyle())
-                .disabled(app.busy)
-                .accessibilityIdentifier("signIn.google")
-                Button { app.error = nil; joining = true } label: { Text("Join with a code") }
-                    .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
-                    .accessibilityIdentifier("signIn.join")
-                Text("Scorebug sees only your name and email. Scoring someone's match with a code needs no account.")
+                Button { open(.create) } label: { Label("Create a team", systemImage: "plus") }
+                    .buttonStyle(BigButtonStyle())
+                    .accessibilityIdentifier("welcome.createTeam")
+                Button { open(.join) } label: { Label("Join a team", systemImage: "person.2") }
+                    .buttonStyle(BigButtonStyle(kind: .surface))
+                    .accessibilityIdentifier("welcome.join")
+                Text("No account needed. Scoring one match? Tap Join and enter its code.")
                     .font(.footnote).foregroundStyle(Theme.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 10)
+                account
                 #if DEBUG
-                Button { developer = true } label: {
+                Button { sheet = .developer } label: {
                     Label(app.server.url.host == ScorebugService.linkHost ? "Server: scorebug.live" : "Server: \(app.server.url.absoluteString)",
                           systemImage: "wrench.and.screwdriver")
                         .font(.footnote.weight(.medium))
                 }
                 .foregroundStyle(Theme.secondary).frame(minHeight: 44)
-                .accessibilityIdentifier("signIn.developer")
+                .accessibilityIdentifier("welcome.developer")
                 #endif
             }
         }
-        .padding(.horizontal, 24).padding(.bottom, 24)
+        .padding(.horizontal, 24).padding(.bottom, 16)
         .frame(maxWidth: 520).frame(maxWidth: .infinity)
+    }
+
+    /// Sign in, or (signed in with no team yet) who's signed in.
+    @ViewBuilder private var account: some View {
+        if app.canSignOut, let person = app.account?.person {
+            Button { open(.settings) } label: {
+                HStack(spacing: 6) {
+                    Text("Signed in as \(person.displayName ?? "you")").foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text("Account").fontWeight(.semibold).foregroundStyle(Theme.text)
+                }
+                .font(.subheadline).frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("welcome.account")
+        } else {
+            Button { open(.signIn) } label: {
+                (Text("Already use Scorebug? ").foregroundStyle(Theme.secondary) + Text("Sign in").fontWeight(.semibold).foregroundStyle(Theme.text))
+                    .font(.subheadline).frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("welcome.signIn")
+        }
+    }
+
+    private func open(_ next: Sheet) {
+        app.error = nil; home.error = nil
+        sheet = next
     }
 }
 
-/// The app icon, for the sign-in screen.
+/// The app icon, for Welcome.
 struct BrandMark: View {
     var body: some View {
         Image("BrandIcon").resizable().interpolation(.high)
@@ -77,7 +117,7 @@ struct BrandMark: View {
 }
 
 /// A plain "G" in Google's blue, sized for the sign-in button.
-private struct GoogleMark: View {
+struct GoogleMark: View {
     var body: some View {
         Text("G").font(.system(size: 20, weight: .bold, design: .rounded))
             .foregroundStyle(Color(hex: "#4285F4"))
@@ -103,7 +143,7 @@ struct DeveloperServerSheet: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .fieldStyle()
                     .accessibilityIdentifier("developer.server")
-                Text("Leave empty for scorebug.live. Changing the server signs you out.")
+                Text("Leave empty for scorebug.live. Changing the server starts this phone fresh on it.")
                     .font(.footnote).foregroundStyle(Theme.secondary)
                 HStack(spacing: 10) {
                     ForEach(["http://localhost:8787", "http://127.0.0.1:8787"], id: \.self) { preset in
@@ -158,9 +198,6 @@ struct DeveloperServerSheet: View {
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
-        }
+        MainActor.assumeIsolated { KeyWindow.anchor }
     }
 }

@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { count, harness, pkce, type Harness } from './helpers.js';
 
 let h: Harness;
@@ -43,10 +43,12 @@ it('full sign-in issues a session', async () => {
   });
 });
 
-it('any verified Google account signs in, with no invite', async () => {
+it('any verified Google account signs in; the person is made when the app redeems', async () => {
   const { redirect } = await h.callback('stranger@example.com');
   expect(redirect.searchParams.get('status')).toBe('ok');
   expect(redirect.searchParams.get('ticket')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(await count('people')).toBe(0);
+  await h.signIn('stranger@example.com');
   expect(await count('people')).toBe(1);
 });
 
@@ -151,4 +153,69 @@ it('auth routes are rate limited per client IP', async () => {
   for (let i = 0; i < 25; i++)
     statuses.push((await h.call('/v1/auth/google/start?challenge=x', { headers })).status);
   expect(statuses).toContain(429);
+});
+
+describe('linking Google', () => {
+  type Json = Record<string, any>;
+  const me = async (token: string) =>
+    (await (await h.call('/v1/me', { headers: h.auth(token) })).json()) as Json;
+
+  it('signing in with Google on a device account links Google to it', async () => {
+    const device = await h.device();
+    const signedIn = await h.signIn('sam@example.com', { token: device.token });
+    expect(signedIn.personId).toBe(device.personId);
+    expect((await me(signedIn.token)).identities).toEqual([
+      { provider: 'google', email: 'sam@example.com' },
+    ]);
+    expect((await h.call('/v1/me', { headers: h.auth(device.token) })).status).toBe(401);
+  });
+
+  it("signing in to an existing Google account moves the device's teams to it", async () => {
+    const account = await h.signIn('sam@example.com');
+    const device = await h.device();
+    const team = await h.json('/v1/teams', { name: 'Eagles' }, { headers: h.auth(device.token) });
+    const signedIn = await h.signIn('sam@example.com', { token: device.token });
+    expect(signedIn.personId).toBe(account.personId);
+    expect((await me(account.token)).teams.map((t: Json) => t.id)).toEqual([
+      ((await team.json()) as Json).team.id,
+    ]);
+  });
+
+  it('a signed-in account cannot take a Google account someone else uses', async () => {
+    await h.signIn('sam@example.com');
+    const other = await h.signIn('alex@example.com');
+    const { verifier, challenge } = await pkce();
+    const { redirect } = await h.callback('sam@example.com', { challenge });
+    const response = await h.json(
+      '/v1/auth/session',
+      { ticket: redirect.searchParams.get('ticket'), verifier },
+      { headers: h.auth(other.token) },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'identity_in_use' });
+  });
+});
+
+describe('PATCH /v1/me', () => {
+  const rename = (token: string, body: unknown) =>
+    h.json('/v1/me', body, { method: 'PATCH', headers: h.auth(token) });
+
+  it('sets and clears the name', async () => {
+    const device = await h.device();
+    const named = await rename(device.token, { name: '  Sam Lee ' });
+    expect(named.status).toBe(200);
+    expect(((await named.json()) as { person: { name: string } }).person.name).toBe('Sam Lee');
+    const cleared = await rename(device.token, { name: null });
+    expect(((await cleared.json()) as { person: { name: null } }).person.name).toBeNull();
+  });
+
+  it('refuses an empty or long name', async () => {
+    const device = await h.device();
+    expect((await rename(device.token, { name: '   ' })).status).toBe(400);
+    expect((await rename(device.token, { name: 'x'.repeat(65) })).status).toBe(400);
+  });
+
+  it('needs a session', async () => {
+    expect((await h.json('/v1/me', { name: 'Sam' }, { method: 'PATCH' })).status).toBe(401);
+  });
 });

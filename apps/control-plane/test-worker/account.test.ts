@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
 import fixture from '../../../packages/protocol/fixtures/match-v1.json';
-import { count, harness, invite, ownerWithTeam, type Harness } from './helpers.js';
+import { count, harness, invite, ownerWithTeam, type Harness, signInAndJoin } from './helpers.js';
 
 type Json = Record<string, any>;
 let h: Harness;
@@ -62,9 +62,9 @@ it('needs a session', async () => {
 it('a team with other people keeps going: the longest-standing member becomes owner', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId);
-  const first = await h.signIn('first@example.com', { invite: code });
+  const first = await signInAndJoin(h, 'first@example.com', code);
   h.clock.now += 60_000;
-  const second = await h.signIn('second@example.com', { invite: code });
+  const second = await signInAndJoin(h, 'second@example.com', code);
 
   expect((await deleteAccount(owner.token)).status).toBe(204);
   const detail = await teamDetail(first.token, owner.teamId);
@@ -81,8 +81,8 @@ it('a team with other people keeps going: the longest-standing member becomes ow
 it('another owner keeps the team as it is', async () => {
   const owner = await ownerWithTeam(h);
   const { code } = await invite(h, owner.token, owner.teamId);
-  const member = await h.signIn('member@example.com', { invite: code });
-  const coOwner = await h.signIn('co@example.com', { invite: code });
+  const member = await signInAndJoin(h, 'member@example.com', code);
+  const coOwner = await signInAndJoin(h, 'co@example.com', code);
   await env.DB.prepare("UPDATE memberships SET role='owner' WHERE person_id=?")
     .bind(coOwner.personId)
     .run();

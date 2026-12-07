@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import { adminCallback, adminRoutes } from './admin-page.js';
+import { appleAttestation, type DeviceAttestation } from './app-attest.js';
+import { appleSignIn, type AppleSignIn } from './apple.js';
 import { authRoutes, callbackUrl, meRoutes } from './auth-routes.js';
 import { Directory } from './directory.js';
 import type { AppEnv, Env } from './env.js';
@@ -16,11 +18,16 @@ export type WorkerDeps = {
   google: GoogleOAuth;
   /** Defaults to the real (or test-overridden) adapter for the request's env. */
   youtube?: YouTubeApi;
+  /** App Attest verification; defaults to Apple's root and the app's APPLE_APP_ID. */
+  attestation?: DeviceAttestation;
+  /** Sign in with Apple; defaults to appleid.apple.com. */
+  apple?: AppleSignIn;
   now?: () => number;
 };
 
 export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   const now = deps.now ?? Date.now;
+  const apple = deps.apple ?? appleSignIn(deps.env);
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
     c.set('directory', new Directory(c.env.DB, now));
@@ -41,14 +48,20 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   });
   app.route(
     '/v1/auth',
-    authRoutes(deps.google, adminCallback, youtubeCallback(deps.google, callbackUrl)),
+    authRoutes(
+      deps.google,
+      deps.attestation ?? appleAttestation(deps.env.APPLE_APP_ID),
+      apple,
+      adminCallback,
+      youtubeCallback(deps.google, callbackUrl),
+    ),
   );
   app.route(
     '/v1/youtube',
     youtubeRoutes(deps.google, () => deps.youtube ?? mediaAdapters(deps.env).youtube, callbackUrl),
   );
   app.route('/admin', adminRoutes());
-  app.route('/v1/me', meRoutes(deps.google));
+  app.route('/v1/me', meRoutes(deps.google, apple));
   app.route('/', matchForwardingRoutes());
   app.route('/v1/teams', teamRoutes());
   app.route('/v1/team-invites', teamInviteRoutes());
