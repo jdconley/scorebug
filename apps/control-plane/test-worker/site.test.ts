@@ -107,11 +107,13 @@ describe('privacy policy', () => {
     expect(body).toContain('href="https://myaccount.google.com/permissions"');
     expect(body).toContain('href="https://www.youtube.com/t/terms"');
     expect(body).toContain('Limited Use');
-    expect(body).toMatch(/doesn't record or store the video/);
+    expect(body).toMatch(/deleted automatically after the stream ends/);
+    expect(body).toContain('noindex');
+    expect(body).toMatch(/in memory for a few seconds\s+only and are never stored/);
     expect(body).toContain('<strong>Delete account</strong>');
     expect(body).toMatch(/longest-standing member becomes owner/);
     expect(body).toContain('mailto:jd.conley@gmail.com');
-    expect(body).toContain('Last updated November 18, 2026');
+    expect(body).toContain('Last updated December 7, 2026');
     expect(body).not.toMatch(BETA_WORDS);
   });
 });
