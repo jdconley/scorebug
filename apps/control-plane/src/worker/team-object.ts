@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { normalizeInviteCode } from '@scorebug/protocol';
+import { normalizeInviteCode, type MatchSnapshot, type Teams } from '@scorebug/protocol';
 import { MatchStore } from '../matches-store.js';
 import { RedeemGuard } from '../rate-limit.js';
 import { inviteRedeemRoutes } from '../routes/invites.js';
@@ -70,6 +70,39 @@ export function memberAccess(env: Env, team: () => string | null): MatchAccess {
     },
   };
 }
+
+/** A match as the public team page shows it: never its score (HLS runs behind the score). */
+export type PublicMatch = {
+  id: string;
+  teams: Teams;
+  scheduledAt: string | null;
+  startedAt: string | null;
+  court: string | null;
+  tournament: string | null;
+};
+/** What anyone with the team's link sees: scorebug.live/<slug>. */
+export type PublicTeamState = {
+  live: boolean;
+  /** The YouTube broadcast, only while live. */
+  youtubeVideoId: string | null;
+  /** The view input's HLS manifest and a 720 still of it, only while live. */
+  hlsUrl: string | null;
+  posterUrl: string | null;
+  /** The match on court, only while live. */
+  onAir: PublicMatch | null;
+  /** Not ended and not on air, next first, at most 10. */
+  upcoming: PublicMatch[];
+};
+const UPCOMING_SHOWN = 10;
+
+const publicMatch = (match: MatchSnapshot): PublicMatch => ({
+  id: match.id,
+  teams: match.teams,
+  scheduledAt: match.scheduledAt,
+  startedAt: match.startedAt,
+  court: match.court,
+  tournament: match.tournament,
+});
 
 /** /v1/stream: any member starts it; only an owner ends, extends or changes it. */
 function streamRoutes(stream: TeamStream, access: MatchAccess): Hono {
@@ -181,6 +214,27 @@ export class TeamObject extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     await this.stream.alarm();
+  }
+
+  /** The public team page's view of the stream and schedule. */
+  async publicState(teamId: string): Promise<PublicTeamState> {
+    this.team ??= teamId;
+    const stream = this.stream.view();
+    const live = stream.state === 'live';
+    const playback = live ? this.stream.viewPlayback() : null;
+    const onAir = live && stream.onAirMatchId ? this.store.get(stream.onAirMatchId) : undefined;
+    const upcoming = this.store
+      .schedule(Date.now())
+      .filter((match) => match.status !== 'ended' && match.id !== onAir?.id)
+      .slice(0, UPCOMING_SHOWN);
+    return {
+      live,
+      youtubeVideoId: live ? (stream.youtube?.broadcastId ?? null) : null,
+      hlsUrl: playback?.hlsUrl ?? null,
+      posterUrl: playback?.posterUrl ?? null,
+      onAir: onAir && onAir.status !== 'ended' ? publicMatch(onAir) : null,
+      upcoming: upcoming.map(publicMatch),
+    };
   }
 
   /** Account deletion: a stream broadcasting to one of these YouTube connections drops it. */

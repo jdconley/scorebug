@@ -22,7 +22,7 @@ const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; font-src 'self'; " +
   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const PUBLIC_HEADERS = {
+export const PUBLIC_HEADERS = {
   'Content-Security-Policy': CSP,
   'Cache-Control': 'public, max-age=300',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -37,8 +37,9 @@ const LINK_HEADERS = {
   'X-Robots-Tag': 'noindex',
 };
 
-// The app's colors (ios/Sources/Scorebug/UI/Theme.swift) and its Barlow Condensed display face.
-const STYLE = raw(`
+// The app's colors (ios/Sources/Scorebug/UI/Theme.swift) and its Barlow Condensed display face,
+// shared by every page (the team page too).
+export const TOKENS = `
   @font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap;
     src: url(/fonts/BarlowCondensed-Bold.woff2) format("woff2"); }
   :root { color-scheme: dark; --ground: #0b0d10; --surface: #16191e; --raised: #1b1f25;
@@ -49,6 +50,9 @@ const STYLE = raw(`
   html { -webkit-text-size-adjust: 100%; }
   body { margin: 0; background: var(--ground); color: var(--text);
     font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+`;
+
+const STYLE = raw(`${TOKENS}
   a { color: var(--link); text-underline-offset: 2px; }
   .wrap { max-width: 720px; margin: 0 auto; padding: 0 20px; }
   header.site { border-bottom: 1px solid var(--line); }
@@ -148,10 +152,10 @@ const STYLE = raw(`
   .card .actions { margin: 8px 0 0; grid-template-columns: 1fr; }
 `);
 
-/** A page in the site's look: header, footer, fonts and palette around `body`. */
+/** A site page. `noindex` pages (a link that doesn't work) carry no canonical URL. */
 export function page(
   c: Context,
-  opts: { title: string; description: string; path: string },
+  opts: { title: string; description: string; path: string; noindex?: boolean },
   body: Body,
 ) {
   const canonical = `${c.env.PUBLIC_URL}${opts.path}`;
@@ -163,7 +167,11 @@ export function page(
         <meta name="theme-color" content="#0b0d10" />
         <title>${opts.title}</title>
         <meta name="description" content="${opts.description}" />
-        <link rel="canonical" href="${canonical}" />
+        ${
+          opts.noindex
+            ? html`<meta name="robots" content="noindex, nofollow" />`
+            : html`<link rel="canonical" href="${canonical}" />`
+        }
         <link rel="icon" href="/favicon.ico" sizes="48x48" />
         <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />

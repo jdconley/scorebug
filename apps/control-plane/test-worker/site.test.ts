@@ -203,7 +203,8 @@ it('keeps the existing routes', async () => {
   const me = await get('/v1/me');
   expect(me.status).toBe(401);
   expect((await get('/admin')).status).toBe(302);
-  const missing = await get('/nope');
+  // One segment of 3–40 letters, digits and hyphens is a team slug (team-page.test.ts).
+  const missing = await get('/no/such/page');
   expect(missing.status).toBe(404);
   expect(await missing.json()).toEqual({ error: 'not_found' });
 });
