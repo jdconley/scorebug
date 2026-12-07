@@ -105,13 +105,43 @@ it('serializes takeover against revision and rejects delayed commands from the o
     ).accepted,
   ).toBe(true);
 });
-it('rejects stale new points but permits querying an uncertain applied command', () => {
+it('accepts queued commands up to 14 hours old and rejects older ones', () => {
   const db = store();
   created(db);
-  expect(db.execute(command({ issuedAt: new Date(now - 10_001).toISOString() })).error).toBe(
-    'command_expired',
-  );
+  const old = db.execute(command({ issuedAt: new Date(now - 14 * 3_600_000 - 1).toISOString() }));
+  expect(old.error).toBe('command_expired');
   expect(db.get('game-1')?.revision).toBe(0);
+  const hour = db.execute(
+    command({ commandId: 'p2', issuedAt: new Date(now - 3_600_000).toISOString() }),
+  );
+  expect(hour.accepted).toBe(true);
+  expect(db.get('game-1')?.revision).toBe(1);
+});
+it('returns the stored outcome for a resent command hours later without moving the revision', () => {
+  let clock = now;
+  const db = new MatchStore(
+    openNodeSqlite(':memory:'),
+    'qa-credential-key-not-production',
+    () => clock,
+  );
+  stores.push(db);
+  created(db);
+  const first = db.execute(command());
+  expect(first.accepted).toBe(true);
+  clock += 13 * 3_600_000;
+  const again = db.execute(command());
+  expect(again).toEqual(first);
+  expect(db.get('game-1')?.revision).toBe(1);
+});
+it('returns the stored scoring state including history', () => {
+  const db = store();
+  created(db);
+  expect(db.scoring('nope')).toBeUndefined();
+  db.execute(command());
+  const state = db.scoring('game-1')!;
+  expect(state.revision).toBe(1);
+  expect(state.scoring.score.home).toBe(1);
+  expect(state.scoring.history).toHaveLength(1);
 });
 it('makes retried creation idempotent and refuses a reused ID with other content', () => {
   const db = store();

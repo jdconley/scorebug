@@ -18,6 +18,7 @@ import type {
   MatchStatus,
   ScorebugStyle,
   ScoringState,
+  ScoringStateResponse,
   Teams,
 } from '@scorebug/protocol';
 import {
@@ -66,6 +67,8 @@ export type MatchChange = {
 };
 /** A database written by a newer schema is refused rather than misread. */
 const SCHEMA_VERSION = 6;
+/** Offline scoring queues commands until the network returns; the team stream's 14 h safety cap bounds it. */
+export const QUEUED_COMMAND_MAX_AGE_MS = 14 * 60 * 60 * 1000;
 export const INVITE_TTL_MS = 6 * 60 * 60 * 1000;
 /** The schedule keeps ended matches this long. */
 const ENDED_KEPT_MS = 24 * 60 * 60 * 1000;
@@ -293,6 +296,11 @@ export class MatchStore {
       "SELECT value FROM schema_meta WHERE key='default_rules'",
     );
     return row ? (JSON.parse(row.value) as MatchRules) : null;
+  }
+  /** Full scoring state, with undo history, so an offline scorer can keep undoing locally. */
+  scoring(id: string): ScoringStateResponse | undefined {
+    const match = this.find(id);
+    return match ? { revision: match.revision, scoring: match.scoring } : undefined;
   }
   create(input: CreateMatch): MatchSnapshot {
     return this.transaction(() => {
@@ -590,7 +598,7 @@ export class MatchStore {
       if (!canScore) error = 'scoring_access_required';
       else if (match.scoring.status === 'ended') error = 'match_ended';
       else if (!Number.isFinite(age) || age < -5000) error = 'clock_skew';
-      else if (age > 10_000) error = 'command_expired';
+      else if (age > QUEUED_COMMAND_MAX_AGE_MS) error = 'command_expired';
       else if (command.expectedRevision !== match.revision) error = 'revision_conflict';
       else if (
         command.scorerEpoch !== match.scorer.epoch ||

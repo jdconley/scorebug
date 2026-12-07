@@ -177,6 +177,21 @@ final class MatchClientTests: XCTestCase {
         catch let error as MatchClientError { XCTAssertEqual(error, .invalidResponse) }
     }
 
+    func testScoringStateReadsRevisionAndHistoryWithTheScopedToken() async throws {
+        let body = ##"{"revision":3,"scoring":{"score":{"home":2,"away":0,"set":1,"homeSets":0,"awaySets":0},"completedSets":[],"history":[{"score":{"home":0,"away":0,"set":1,"homeSets":0,"awaySets":0},"completedSets":[]},{"score":{"home":1,"away":0,"set":1,"homeSets":0,"awaySets":0},"completedSets":[]}],"status":"active","endReason":null}}"##
+        let reader = try client(status: 200, body: body) { request in
+            XCTAssertEqual(request.url?.path, "/control/v1/matches/match-1/scoring")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer scoped-secret")
+        }
+        let state = try await reader.scoringState(credential: credential)
+        XCTAssertEqual(state.revision, 3)
+        XCTAssertEqual(state.scoring.score.home, 2)
+        XCTAssertEqual(state.scoring.history.count, 2)
+        XCTAssertEqual(state.scoring.history.last?.score.home, 1)
+        XCTAssertTrue(state.scoring.canUndo)
+    }
+
     private func client(status: Int, body: String, inspect: @escaping (URLRequest) throws -> Void = { _ in }) throws -> MatchHTTPClient {
         MatchHTTPClient(endpoint: try ScoringEndpoint("https://example.com/control/"), transport: { request in
             try inspect(request)

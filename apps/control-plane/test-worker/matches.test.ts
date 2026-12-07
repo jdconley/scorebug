@@ -49,6 +49,14 @@ it('member creates and scores a match', async () => {
   });
   const read = await h.call('/v1/matches/game-1', { headers: h.auth(body.credential.token) });
   expect(await read.json()).toMatchObject({ snapshot: { revision: 1 } });
+  const scoring = await h.call('/v1/matches/game-1/scoring', {
+    headers: h.auth(body.credential.token),
+  });
+  expect(scoring.status).toBe(200);
+  expect(await scoring.json()).toMatchObject({
+    revision: 1,
+    scoring: { score: { home: 1 }, history: [{}] },
+  });
 });
 
 it('retrying a create with the same id is idempotent', async () => {

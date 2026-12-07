@@ -22,6 +22,8 @@ export type ScoringState = ScoringFrame & {
   history: ScoringFrame[];
   endReason: string | null;
 };
+/** The stored scoring state with undo history, for a scorer rebuilding its offline view. */
+export type ScoringStateResponse = { revision: number; scoring: ScoringState };
 export type ScoringOperation =
   | { type: 'award_point'; side: Side }
   | { type: 'undo' }

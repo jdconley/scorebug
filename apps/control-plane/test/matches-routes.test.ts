@@ -1,4 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
+import type { MatchRules } from '@scorebug/protocol';
+import { applyScoringOperation } from '../src/scoring.js';
 import { createTestApp, MEMBER_TOKEN, phoneAuth } from './helpers.js';
 const apps: ReturnType<typeof createTestApp>[] = [];
 afterEach(() => {
@@ -278,4 +280,40 @@ it('refuses unknown create fields', async () => {
   const { app, token } = setup();
   for (const extra of [{ destinationId: null }, { recordOnly: true }])
     expect((await post(app, '/v1/matches', { ...input, ...extra }, token)).status).toBe(400);
+});
+it('serves scoring state with history that undo restores, to scorers only', async () => {
+  const { app, token } = setup();
+  const result = await (await post(app, '/v1/matches', input, token)).json();
+  const cmd = {
+    commandId: 'point-1',
+    gameId: input.id,
+    deviceId: input.deviceId,
+    expectedRevision: 0,
+    scorerEpoch: 1,
+    issuedAt: new Date().toISOString(),
+    operation: { type: 'award_point', side: 'home' },
+  };
+  await post(app, '/v1/matches/native-game/commands', cmd, result.credential.token);
+  const read = await app.request('/v1/matches/native-game/scoring', {
+    headers: phoneAuth(result.credential.token),
+  });
+  expect(read.status).toBe(200);
+  const body = await read.json();
+  expect(body.revision).toBe(1);
+  expect(body.scoring.score.home).toBe(1);
+  const undone = applyScoringOperation(body.scoring, input.rules as MatchRules, { type: 'undo' });
+  expect(undone.score).toEqual(body.scoring.history.at(-1).score);
+  expect(undone.score.home).toBe(0);
+  const capture = await (
+    await post(app, '/v1/matches/native-game/join', { deviceId: 'camera', role: 'capture' }, token)
+  ).json();
+  const denied = await app.request('/v1/matches/native-game/scoring', {
+    headers: phoneAuth(capture.credential.token),
+  });
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toEqual({ error: 'forbidden' });
+  const bad = await app.request('/v1/matches/native-game/scoring', {
+    headers: phoneAuth('bogus'),
+  });
+  expect(bad.status).toBe(401);
 });

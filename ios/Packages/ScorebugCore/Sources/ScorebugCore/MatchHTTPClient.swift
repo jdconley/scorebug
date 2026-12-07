@@ -10,7 +10,7 @@ public enum MatchClientError: Error, Equatable, Sendable {
 
 /// The Scorebug API client. Credentials are only sent
 /// in Authorization headers; HTTP errors retain the server's code, never its body.
-public struct MatchHTTPClient: MatchScoringClient {
+public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
     public typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     private struct Failure: Decodable { let error: String }
@@ -66,6 +66,11 @@ public struct MatchHTTPClient: MatchScoringClient {
 
     public func snapshot(credential: MatchCredential) async throws -> MatchSnapshotResponse {
         try await send(path: [credential.gameId], token: credential.token)
+    }
+
+    /// The stored scoring state with undo history, so the scorer can undo while offline.
+    public func scoringState(credential: MatchCredential) async throws -> ScoringStateResponse {
+        try await send(path: [credential.gameId, "scoring"], token: credential.token)
     }
 
     /// A 409 with a valid command outcome is a domain rejection, not a transport failure.
