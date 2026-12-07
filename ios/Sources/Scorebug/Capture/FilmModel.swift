@@ -21,7 +21,22 @@ struct CurrentCapture: Sendable {
     /// The camera session started or stopped; never fired at a rollover.
     var onCaptureChanged: ((CurrentCapture?) -> Void)?
     @Published private(set) var state: State = .idle
-    @Published private(set) var message: String?
+    /// What the recording last had to say, and whether it's news or a problem.
+    struct Message: Equatable {
+        enum Kind: Equatable {
+            /// On its way: "Saving to Photos…".
+            case progress
+            /// "Saved to Photos: Eagles vs Hawks".
+            case saved
+            /// Needs attention: a video that didn't close, didn't save or didn't start.
+            case problem
+        }
+        let text: String
+        let kind: Kind
+        static func problem(_ text: String) -> Message { Message(text: text, kind: .problem) }
+    }
+    @Published private(set) var notice: Message?
+    var message: String? { notice?.text }
     @Published private(set) var recordings: [RecordingEntry] = []
     /// Recordings being moved into Photos right now.
     @Published private(set) var savingIDs: Set<String> = []
@@ -115,7 +130,7 @@ struct CurrentCapture: Sendable {
     func start() async {
         guard canStart else { return }
         state = .starting
-        message = nil
+        notice = nil
         elapsedSeconds = 0
         queueItems = 0
         queueBytes = 0
@@ -190,26 +205,26 @@ struct CurrentCapture: Sendable {
         // The next file's folder is made only now, and removed if the switch doesn't happen.
         let next: RecordingDraft
         do { next = try await library.begin(profile: profile, sinkFactory: sinkFactory) }
-        catch { message = Self.rolloverFailed; return }
+        catch { notice = .problem(Self.rolloverFailed); return }
         do { _ = try await rolling.roll(to: next.sink) }
         catch RollingArchiveError.previousFileFailed {
             // The switch happened: the next file is recording. The old one keeps what it got and
             // is left in Recordings to recover.
             adopt(next, closing: old, title: title)
             try? await library.finish(id: old.id, failure: "This video didn't close properly. Recover what was recorded.")
-            message = "\(title) didn't close properly. Recover it in Recordings."
+            notice = .problem("\(title) didn't close properly. Recover it in Recordings.")
             return
         } catch {
             // No switch (the next file didn't start, or the camera stopped first): the old file
             // is still recording.
             next.sink.cancel()
             await library.discard(id: next.id)
-            if state == .recording { message = Self.rolloverFailed }
+            if state == .recording { notice = .problem(Self.rolloverFailed) }
             return
         }
         adopt(next, closing: old, title: title)
         do { try await library.finish(id: old.id, failure: nil) }
-        catch { message = "\(title) wasn't saved: \(error.localizedDescription)"; return }
+        catch { notice = .problem("\(title) wasn't saved: \(error.localizedDescription)"); return }
         savingIDs.insert(old.id)
         Task { await self.moveToPhotos(id: old.id, title: title) }
     }
@@ -282,7 +297,7 @@ struct CurrentCapture: Sendable {
             pendingTitle = nil
             startup = nil
             state = failure == nil ? .idle : .failed
-            message = failure ?? "Saving to Photos…"
+            notice = failure.map(Message.problem) ?? Message(text: "Saving to Photos…", kind: .progress)
             // Into Photos on its own, so the stop (and the screen waiting on it) never waits for it.
             if failure == nil, let finishedID {
                 savingIDs.insert(finishedID)
@@ -303,7 +318,7 @@ struct CurrentCapture: Sendable {
         repeat {
             rescan = false
             do { recordings = try await library.list(excludingID: draft?.id) }
-            catch { message = "Recordings could not be read: \(error.localizedDescription)" }
+            catch { notice = .problem("Recordings could not be read: \(error.localizedDescription)") }
         } while rescan
         isScanning = false
         await readFreeSpace()
@@ -326,11 +341,11 @@ struct CurrentCapture: Sendable {
     private func moveToPhotos(id: String, title: String?) async {
         do {
             _ = try await library.saveToPhotos(id: id, title: title)
-            message = "Saved to Photos: \(title ?? "Scorebug")"
+            notice = Message(text: "Saved to Photos: \(title ?? "Scorebug")", kind: .saved)
         } catch PhotoImportError.accessDenied {
-            message = "Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save."
+            notice = .problem("Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save.")
         } catch {
-            message = "Not saved to Photos: \(error.localizedDescription) The video is still in Scorebug."
+            notice = .problem("Not saved to Photos: \(error.localizedDescription) The video is still in Scorebug.")
         }
         savingIDs.remove(id)
         await refreshRecordings()
@@ -339,7 +354,7 @@ struct CurrentCapture: Sendable {
     /// Ready to play at once; nil (with a message) when the recording can't be read.
     func playback(id: String) async -> ArchivePlayback? {
         do { return try await library.playback(id: id) }
-        catch { message = "Couldn't play that video: \(error.localizedDescription)"; return nil }
+        catch { notice = .problem("Couldn't play that video: \(error.localizedDescription)"); return nil }
     }
 
     func thumbnail(id: String) async -> URL? { await library.thumbnail(id: id) }

@@ -73,8 +73,10 @@ scoring screens use Team 1, Team 2 and the team names.
    hold to lock, drag up or down for exposure; once a match is going, tap the left or right half
    of the picture to give the team on that side a point, and the arrow undoes. When the match on
    air changes, the recording rolls over to a new file and a toast says "Saved to Photos: Eagles
-   vs Hawks". When another phone takes the camera, the status reads "Streaming moved to <phone>"
-   with **Take over**, and this phone's video is saved. **•••** has **Swap sides**, **End set**,
+   vs Hawks" (a problem, like a video that didn't save, stays up until dismissed). When another
+   phone takes the camera, the status reads "Streaming moved to <phone>" with **Take over**; this
+   phone keeps recording (REC, still rolling over at each match end) until its shutter stops it.
+   **•••** has **Swap sides**, **End set**,
    **End match**, **Invite scorer** (a QR code, a six-character code and a share link), **Share
    watch link** and **How it works**, the animation shown the first time.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
@@ -173,8 +175,8 @@ for the scorer: between matches with the next one, the match picker, a match on 
 good, poor and without a camera, the menu and End set, Start match while another match is going
 ("End it"), End match and the final, the empty day, and a guest scoring one match with its code.
 `testCameraTour` films in landscape: before filming, live between matches with the next one, a
-match on air, the rollover toast after End match, and "Streaming moved to Bench iPhone" after a
-second claim through the API. It needs the clip and the SRT listener `ios/AppStore/capture.sh`
+match on air, the rollover toast after End match, and "Streaming moved to Bench iPhone" (still
+recording) after a second claim through the API, then the shutter saving that video. It needs the clip and the SRT listener `ios/AppStore/capture.sh`
 sets up: stage `input.mov` in the app's `Library/Application Support/Scorebug/QA/`, run
 `srt-live-transmit "srt://:9000?mode=listener" file://con > /dev/null` and start the Worker with
 `--var "DEV_PUBLISH_URL:srt://127.0.0.1:9000?streamid=tour"`.

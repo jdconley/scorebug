@@ -10,10 +10,7 @@ struct ScorerScreen: View {
     @ObservedObject var watch: PhoneWatchLink
     @StateObject private var day: MatchDayModel
     @State private var confirmLeave = false
-    @State private var confirmEndSet = false
-    @State private var confirmEndMatch = false
-    /// The match still going when Start match was tapped: end it first, or keep both.
-    @State private var going: MatchSnapshot?
+    @State private var question: MatchQuestion?
 
     init(app: AppModel, source: MatchDayModel.Source, watch: PhoneWatchLink) {
         self.app = app
@@ -42,24 +39,7 @@ struct ScorerScreen: View {
         } message: {
             Text(isGuest ? "You can join again with the same code." : "The team's matches carry on.")
         }
-        .confirmationDialog(going.map { "End \($0.title) first?" } ?? "", isPresented: Binding(
-            get: { going != nil }, set: { if !$0 { going = nil } }), titleVisibility: .visible, presenting: going) { other in
-            Button("End it", role: .destructive) { Task { await day.startMatch(ending: other.id) } }
-                .accessibilityIdentifier("scorer.endOther")
-            Button("Keep both") { Task { await day.startMatch() } }
-                .accessibilityIdentifier("scorer.keepBoth")
-        }
-        .confirmationDialog("End set \(day.board?.snapshot?.score.set ?? 1) now?", isPresented: $confirmEndSet, titleVisibility: .visible) {
-            Button("End set") { day.board?.endSetNow() }.accessibilityIdentifier("scorer.endSet.confirm")
-        } message: {
-            Text(endSetMessage(day.board))
-        }
-        .confirmationDialog("End the match?", isPresented: $confirmEndMatch, titleVisibility: .visible) {
-            Button("End match", role: .destructive) { Task { await day.board?.endMatch() } }
-                .accessibilityIdentifier("scorer.endMatch.confirm")
-        } message: {
-            Text(day.board.map { "It ends at sets \($0.sets(.team1))–\($0.sets(.team2))." } ?? "")
-        }
+        .matchQuestions(day, $question, id: "scorer")
         .task {
             OrientationLock.set(.portrait, rotateTo: .portrait)
             day.feedback = { Haptics.play($0) }
@@ -104,18 +84,14 @@ struct ScorerScreen: View {
         if board != nil || url != nil {
             Menu {
                 if let board {
-                    Button { confirmEndSet = true } label: { Label("End set", systemImage: "flag.checkered") }
-                        .disabled(!board.canScore || board.points(.team1) == board.points(.team2))
+                    Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
+                        .disabled(!board.canEndSet)
                         .accessibilityIdentifier("scorer.endSet")
-                    Button(role: .destructive) { confirmEndMatch = true } label: { Label("End match", systemImage: "stop.circle") }
+                    Button(role: .destructive) { question = .endMatch } label: { Label("End match", systemImage: "stop.circle") }
                         .accessibilityIdentifier("scorer.endMatch")
                 }
                 if let url {
-                    ShareLink(item: url, subject: Text("Watch \(day.teamName ?? "our match") live"),
-                              message: Text("Watch \(day.teamName ?? "our volleyball match") live on YouTube: \(url.absoluteString)")) {
-                        Label("Share watch link", systemImage: "square.and.arrow.up")
-                    }
-                    .accessibilityIdentifier("scorer.watchLink")
+                    WatchLinkMenuItem(url: url, teamName: day.teamName).accessibilityIdentifier("scorer.watchLink")
                 }
             } label: {
                 circleFace("ellipsis")
@@ -125,14 +101,6 @@ struct ScorerScreen: View {
         } else {
             Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
         }
-    }
-
-    /// "CASCADE wins it 14–11."
-    private func endSetMessage(_ board: ScoreboardModel?) -> String {
-        guard let board else { return "" }
-        let home = board.points(.team1), away = board.points(.team2)
-        let leader: TeamSlot = home >= away ? .team1 : .team2
-        return "\(board.info(leader)?.shortName ?? "The leader") wins it \(max(home, away))–\(min(home, away))."
     }
 
     private func circle(_ symbol: String, action: @escaping () -> Void) -> some View {
@@ -171,7 +139,7 @@ extension ScorerScreen {
             VStack(alignment: .leading, spacing: 12) {
                 NextMatchCard(match: match, isNext: day.stream.map(match.isNext) ?? true, stillGoing: day.stillGoing,
                               streaming: day.stream?.state == .live || day.stream?.state == .starting, busy: day.busy) {
-                    if let other = day.stillGoing { going = other } else { Task { await day.startMatch() } }
+                    MatchQuestion.start(day, asking: $question)
                 }
                 if !isGuest, !others.isEmpty {
                     SectionLabel("Other matches").padding(.top, 10)
@@ -214,11 +182,12 @@ private struct MatchPicker: View {
                     }
                 }
             } label: {
-                face(chevron: true)
+                // Between matches the Next card below is the match; the picker steps back.
+                if match.status == .upcoming { quietFace } else { face(chevron: true) }
             }
             .disabled(day.matches.allSatisfy { $0.status == .ended })
-            .accessibilityLabel(match.title)
-            .accessibilityValue(Self.subtitle(match, stream: day.stream))
+            .accessibilityLabel(match.status == .upcoming ? "Choose match" : match.title)
+            .accessibilityValue(match.status == .upcoming ? match.title : Self.subtitle(match, stream: day.stream))
             .accessibilityHint("Picks the match to score")
             .accessibilityIdentifier("scorer.picker")
         }
@@ -245,6 +214,17 @@ private struct MatchPicker: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// "Choose match ▾", small.
+    private var quietFace: some View {
+        HStack(spacing: 5) {
+            Text("Choose match").font(.subheadline.weight(.semibold))
+            Image(systemName: "chevron.down").font(.caption.weight(.bold))
+        }
+        .foregroundStyle(Theme.secondary)
+        .frame(minHeight: 32)
         .contentShape(Rectangle())
     }
 
@@ -313,7 +293,7 @@ private struct NextMatchCard: View {
                     team(.team2)
                 }
                 if let place = MatchRow.detail(match) {
-                    Label(place, systemImage: "mappin.and.ellipse")
+                    Label(place, systemImage: "sportscourt")
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted).lineLimit(2)
                 }
             }

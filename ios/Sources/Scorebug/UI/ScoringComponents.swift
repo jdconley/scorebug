@@ -249,3 +249,101 @@ struct PressableStyle: ButtonStyle {
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
+
+// MARK: Running the day
+
+/// What a scoring screen asks before it acts: End set, End match, or ending a match still going
+/// before starting the next. The Camera and the Scorer ask the same way.
+enum MatchQuestion: Equatable {
+    case endSet, endMatch
+    /// Start match while `MatchSnapshot` is still going: end it first, or keep both.
+    case endFirst(MatchSnapshot)
+
+    static func == (a: MatchQuestion, b: MatchQuestion) -> Bool {
+        switch (a, b) {
+        case (.endSet, .endSet), (.endMatch, .endMatch): true
+        case let (.endFirst(x), .endFirst(y)): x.id == y.id
+        default: false
+        }
+    }
+
+    /// Start match: at once, or first asking about the match still going.
+    @MainActor static func start(_ day: MatchDayModel, asking question: Binding<MatchQuestion?>) {
+        if let other = day.stillGoing { question.wrappedValue = .endFirst(other) } else { Task { await day.startMatch() } }
+    }
+}
+
+extension ScoreboardModel {
+    /// A set can be ended early by the side ahead, while this phone scores.
+    var canEndSet: Bool { canScore && points(.team1) != points(.team2) }
+
+    /// "CASCADE wins it 14–11."
+    var endSetMessage: String {
+        let home = points(.team1), away = points(.team2)
+        let leader: TeamSlot = home >= away ? .team1 : .team2
+        return "\(info(leader)?.shortName ?? "The leader") wins it \(max(home, away))–\(min(home, away))."
+    }
+}
+
+/// The confirmations for `MatchQuestion`. `id` prefixes the buttons' identifiers ("live",
+/// "scorer"): `<id>.endOther`, `<id>.keepBoth`, `<id>.endSet.confirm`, `<id>.endMatch.confirm`.
+private struct MatchQuestions: ViewModifier {
+    @ObservedObject var day: MatchDayModel
+    @Binding var question: MatchQuestion?
+    let id: String
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(going.map { "End \($0.title) first?" } ?? "", isPresented: asking { if case .endFirst = $0 { true } else { false } },
+                                titleVisibility: .visible, presenting: going) { other in
+                Button("End it", role: .destructive) { Task { await day.startMatch(ending: other.id) } }
+                    .accessibilityIdentifier("\(id).endOther")
+                Button("Keep both") { Task { await day.startMatch() } }
+                    .accessibilityIdentifier("\(id).keepBoth")
+            }
+            .confirmationDialog("End set \(day.board?.snapshot?.score.set ?? 1) now?", isPresented: asking { $0 == .endSet },
+                                titleVisibility: .visible) {
+                Button("End set") { day.board?.endSetNow() }.accessibilityIdentifier("\(id).endSet.confirm")
+            } message: {
+                Text(day.board?.endSetMessage ?? "")
+            }
+            .confirmationDialog("End the match?", isPresented: asking { $0 == .endMatch }, titleVisibility: .visible) {
+                Button("End match", role: .destructive) { Task { await day.board?.endMatch() } }
+                    .accessibilityIdentifier("\(id).endMatch.confirm")
+            } message: {
+                Text(day.board.map { "It ends at sets \($0.sets(.team1))–\($0.sets(.team2))." } ?? "")
+            }
+    }
+
+    private var going: MatchSnapshot? { if case .endFirst(let match) = question { match } else { nil } }
+
+    private func asking(_ matches: @escaping (MatchQuestion) -> Bool) -> Binding<Bool> {
+        Binding(get: { question.map(matches) ?? false }, set: { if !$0 { question = nil } })
+    }
+}
+
+extension View {
+    /// Asks `question` when it's set: see `MatchQuestion`.
+    func matchQuestions(_ day: MatchDayModel, _ question: Binding<MatchQuestion?>, id: String) -> some View {
+        modifier(MatchQuestions(day: day, question: question, id: id))
+    }
+}
+
+/// The words sent with the team stream's YouTube link, wherever it's shared.
+enum WatchLinkText {
+    static func subject(_ team: String?) -> Text { Text("Watch \(team ?? "our match") live") }
+    static func message(_ team: String?, _ url: URL) -> Text {
+        Text("Watch \(team ?? "our volleyball match") live on YouTube: \(url.absoluteString)")
+    }
+}
+
+/// Share watch link in a scoring screen's menu, for the families watching.
+struct WatchLinkMenuItem: View {
+    let url: URL
+    let teamName: String?
+    var body: some View {
+        ShareLink(item: url, subject: WatchLinkText.subject(teamName), message: WatchLinkText.message(teamName, url)) {
+            Label("Share watch link", systemImage: "square.and.arrow.up")
+        }
+    }
+}

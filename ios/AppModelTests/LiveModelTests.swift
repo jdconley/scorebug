@@ -40,6 +40,7 @@ import XCTest
         let streaming = CameraStreamModel(storage: CameraClaimMemoryStorage(), clientFactory: factory)
         film.onCaptureChanged = { [weak streaming] in streaming?.captureChanged($0) }
         let live = LiveModel(access: access, day: day, film: film, camera: camera, streaming: streaming)
+        live.toastDuration = .milliseconds(300)
         return (live, backend, importer)
     }
 
@@ -97,21 +98,48 @@ import XCTest
         XCTAssertFalse(live.isMoved, "Take over brings it back")
     }
 
-    func testAnotherPhoneTakingTheCameraSavesThisPhonesVideo() async throws {
+    func testAnotherPhoneTakingTheCameraLeavesThisPhoneRecording() async throws {
         let (live, _, importer) = await makeModel()
         await live.claimCamera(deviceName: "Bench iPhone", resume: false)
         await live.camera.open()
         await live.startRecording()
-        XCTAssertTrue(live.isRecording)
-        await server.setStream("t1") { $0.camera?.epoch += 1; $0.camera?.deviceName = "Coach iPad" }
-        await live.streaming.poll()
+        try await takeCamera(from: live)
+        XCTAssertTrue(live.isRecording, "it keeps its local recording until you stop it")
+        XCTAssertEqual(live.light, .rec, "recording only: viewers see the other phone")
+        XCTAssertNil(live.streamNote, "the moved notice says it")
+        XCTAssertTrue(live.canPressShutter)
+        let imported = await importer.imports.count
+        XCTAssertEqual(imported, 0)
+
+        // The shutter still stops it, saved under the match on air.
+        await live.stopRecording()
         await eventually { await importer.imports.count == 1 }
-        XCTAssertFalse(live.isRecording, "the video stops with the camera role")
         let name = await importer.imports.first?.fileName
         XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
-        XCTAssertFalse(live.canPressShutter, "Take over first")
+
+        // And starts another, record-only.
         await live.startRecording()
-        XCTAssertFalse(live.isRecording)
+        XCTAssertTrue(live.isRecording)
+        XCTAssertEqual(live.light, .rec)
+        XCTAssertNil(live.streaming.quality, "not publishing")
+        await live.film.stop()
+    }
+
+    func testAMovedPhoneStillRollsOverWhenTheMatchOnAirEnds() async throws {
+        let (live, _, importer) = await makeModel()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        try await takeCamera(from: live)
+        // The heartbeat still tells a moved phone what's on air: its files follow the matches.
+        await server.end("m1")
+        await live.streaming.poll()
+        try await feedUntilImported(importer)
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, String(describing: name))
+        XCTAssertTrue(live.isRecording, "filming carries on into the next file")
+        XCTAssertTrue(live.isMoved)
+        await live.film.stop()
     }
 
     func testARolloverShowsWhereTheVideoWentForAMoment() async throws {
@@ -121,7 +149,50 @@ import XCTest
         await live.startRecording()
         await server.end("m1")
         await live.streaming.poll()
-        // The next file starts on the next frame.
+        try await feedUntilImported(importer)
+        await eventually { live.toast?.text == "Saved to Photos: Eagles vs Hawks" }
+        XCTAssertTrue(live.toast?.saved == true)
+        XCTAssertNil(live.banner)
+        XCTAssertTrue(live.isRecording, "filming carries on into the next file")
+        await eventually { live.toast == nil }
+        await live.film.stop()
+    }
+
+    func testARecordingProblemStaysUntilDismissed() async throws {
+        let (live, _, importer) = await makeModel()
+        await importer.refuse()
+        await live.claimCamera(deviceName: "Bench iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        await live.stopRecording()
+        let problem = "Not saved to Photos. Allow Scorebug to add photos in Settings, then tap Save."
+        await eventually { live.recordingProblem == problem }
+        XCTAssertEqual(live.banner, problem)
+        XCTAssertNotEqual(live.toast?.text, problem, "a problem isn't a passing toast")
+        try await Task.sleep(for: live.toastDuration * 3)
+        XCTAssertNil(live.toast, "the news has gone")
+        XCTAssertEqual(live.banner, problem, "the problem hasn't")
+        live.dismissProblem()
+        XCTAssertNil(live.banner)
+
+        // A new recording starting moves on from an old problem too.
+        await live.startRecording()
+        await live.stopRecording()
+        await eventually { live.recordingProblem == problem }
+        await live.startRecording()
+        XCTAssertNil(live.recordingProblem)
+        await live.film.stop()
+    }
+
+    /// Another phone takes the camera; this one hears it on its next heartbeat.
+    private func takeCamera(from live: LiveModel) async throws {
+        await server.setStream("t1") { $0.camera?.epoch += 1; $0.camera?.deviceName = "Coach iPad" }
+        await live.streaming.poll()
+        XCTAssertEqual(live.movedTo, "Coach iPad")
+    }
+
+    /// Frames for the camera until a closed file reaches Photos (the next file starts on a frame).
+    private func feedUntilImported(_ importer: FakeImporter) async throws {
         var frame: Int64 = 1
         let deadline = ContinuousClock.now + .seconds(5)
         while await importer.imports.isEmpty, ContinuousClock.now < deadline {
@@ -130,11 +201,6 @@ import XCTest
             try await Task.sleep(for: .milliseconds(5))
         }
         await eventually { await importer.imports.count == 1 }
-        await eventually { live.toast?.text == "Saved to Photos: Eagles vs Hawks" }
-        XCTAssertTrue(live.toast?.saved == true)
-        XCTAssertTrue(live.isRecording, "filming carries on into the next file")
-        await eventually(timeout: .seconds(6)) { live.toast == nil }
-        await live.film.stop()
     }
 
     func testTheLightIsLiveOnlyWhenViewersSeeThisCamera() async throws {

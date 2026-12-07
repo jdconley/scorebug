@@ -8,7 +8,7 @@ import UIKit
 /// menu. Right: the lenses and the shutter, which starts and stops the camera session. Bottom:
 /// Undo and the match on air with its score, or between matches the next one with Start match.
 /// When another phone takes the camera, "Streaming moved to <phone>" and Take over replace the
-/// status. Tapping the left or right half of the picture gives that side's team a point, so one
+/// stream's status; this phone keeps recording (REC) until the shutter stops it. Tapping the left or right half of the picture gives that side's team a point, so one
 /// phone (or its Watch) can film and score.
 struct CameraScreen: View {
     @ObservedObject var app: AppModel
@@ -18,10 +18,7 @@ struct CameraScreen: View {
     @StateObject private var preview = PreviewHandle()
     @State private var confirmStop = false
     @State private var confirmLeave = false
-    @State private var confirmEndSet = false
-    @State private var confirmEndMatch = false
-    /// The match still going when Start match was tapped: end it first, or keep both.
-    @State private var going: MatchSnapshot?
+    @State private var question: MatchQuestion?
     @State private var inviting = false
     @State private var choosingFormat = false
     @State private var tutorial = false
@@ -40,8 +37,7 @@ struct CameraScreen: View {
 
     private var board: ScoreboardModel? { live.board }
     private var camera: CameraModel { live.camera }
-    /// Recording, or saving what was just recorded.
-    private var filming: Bool { live.isRecording || live.film.state == .stopping }
+    private var filming: Bool { live.isFilming }
 
     var body: some View {
         ZStack {
@@ -61,7 +57,7 @@ struct CameraScreen: View {
                 }
             }
             modal
-            toastLayer
+            if hasModal { toastOverCard }
         }
         .simultaneousGesture(MagnifyGesture()
             .onChanged { pinch in
@@ -80,7 +76,7 @@ struct CameraScreen: View {
             Button("Stop recording") { Task { await live.stopRecording() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(day.stream?.state == .live ? "The video goes to Photos. Viewers see the break screen until you start again."
+            Text(live.light == .live ? "The video goes to Photos. Viewers see the break screen until you start again."
                 : "The video goes to Photos.")
         }
         .confirmationDialog("Leave the camera?", isPresented: $confirmLeave, titleVisibility: .visible) {
@@ -89,24 +85,7 @@ struct CameraScreen: View {
         } message: {
             Text("This phone stops being the team's camera.")
         }
-        .confirmationDialog(going.map { "End \($0.title) first?" } ?? "", isPresented: Binding(
-            get: { going != nil }, set: { if !$0 { going = nil } }), titleVisibility: .visible, presenting: going) { other in
-            Button("End it", role: .destructive) { Task { await day.startMatch(ending: other.id) } }
-                .accessibilityIdentifier("live.endOther")
-            Button("Keep both") { Task { await day.startMatch() } }
-                .accessibilityIdentifier("live.keepBoth")
-        }
-        .confirmationDialog("End set \(board?.snapshot?.score.set ?? 1) now?", isPresented: $confirmEndSet, titleVisibility: .visible) {
-            Button("End set") { board?.endSetNow() }.accessibilityIdentifier("live.endSet.confirm")
-        } message: {
-            Text(endSetMessage(board))
-        }
-        .confirmationDialog("End the match?", isPresented: $confirmEndMatch, titleVisibility: .visible) {
-            Button("End match", role: .destructive) { Task { await board?.endMatch() } }
-                .accessibilityIdentifier("live.endMatch.confirm")
-        } message: {
-            Text(board.map { "It ends at sets \($0.sets(.team1))–\($0.sets(.team2))." } ?? "")
-        }
+        .matchQuestions(day, $question, id: "live")
         .sheet(isPresented: $inviting) {
             if let gameId = board?.session.credential.gameId { InviteSheet(gameId: gameId, access: live.access) }
         }
@@ -174,7 +153,7 @@ struct CameraScreen: View {
                 Spacer(minLength: 0)
                 bottomBar
             }
-            HStack(spacing: 14) {
+            HStack(spacing: Self.lensSpacing) {
                 ZoomControl(camera: camera)
                 ShutterButton(recording: live.isRecording, busy: live.film.state == .starting || live.film.state == .stopping, action: pressShutter)
                     .disabled(!live.canPressShutter)
@@ -195,14 +174,7 @@ struct CameraScreen: View {
                 }
             }
             .frame(width: Self.sideWidth, alignment: .leading)
-            Group {
-                if let phone = live.movedTo {
-                    MovedNotice(phone: phone) { Task { await live.claimCamera(deviceName: UIDevice.current.name, resume: false) } }
-                } else {
-                    StatusBar(live: live).fixedSize()
-                }
-            }
-            .frame(maxWidth: .infinity)
+            status.frame(maxWidth: .infinity)
             HStack(spacing: 8) {
                 formatChip
                 menu
@@ -212,16 +184,41 @@ struct CameraScreen: View {
         }
     }
 
+    /// The light, the time and the stream. Once another phone has the camera: "Streaming moved
+    /// to <phone>" with Take over, beside (or under) REC while this phone still records.
+    @ViewBuilder private var status: some View {
+        if let phone = live.movedTo {
+            let notice = MovedNotice(phone: phone) { Task { await live.claimCamera(deviceName: UIDevice.current.name, resume: false) } }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { recordingStatus; notice }
+                VStack(spacing: 8) { recordingStatus; notice }
+            }
+        } else {
+            StatusBar(live: live).fixedSize()
+        }
+    }
+
+    @ViewBuilder private var recordingStatus: some View {
+        if live.isFilming { StatusBar(live: live).fixedSize() }
+    }
+
     /// The settings chip and the menu.
     private static let sideWidth: CGFloat = 164
 
-    /// A problem that needs attention, under the status.
+    /// A problem that needs attention, then a recording's news for a moment, under the status.
     private var notices: some View {
         VStack(spacing: 8) {
             if let message = live.banner ?? board?.problem ?? day.problem { banner(message) }
+            if !hasModal { toast }
         }
-        .padding(.horizontal, 150)
+        .animation(.snappy(duration: 0.25), value: live.toast)
+        // Centered under the status, clear of the lenses and the shutter on the right.
+        .padding(.horizontal, Self.lensColumn + 12)
     }
+
+    private static let lensSpacing: CGFloat = 14
+    /// The lenses and the shutter, side by side on the right.
+    private static let lensColumn = ZoomControl.width + lensSpacing + ShutterFace.size
 
     /// A card over the picture: set point, switching sides, the final.
     private var hasModal: Bool {
@@ -229,23 +226,21 @@ struct CameraScreen: View {
         return board.isEnded || board.flow.prompt != nil || board.flow.asksToSwap
     }
 
-    /// A recording's news, for a moment: under the status, or below a card when one is up (a
-    /// match that ends rolls the recording over while its final shows). Banners sit above it.
-    private var toastLayer: some View {
-        VStack(spacing: 8) {
-            if !hasModal, let message = live.banner ?? board?.problem ?? day.problem {
-                banner(message).hidden()
-            }
-            if let toast = live.toast {
-                ToastView(toast: toast).id(toast.id)
-                    .transition(.move(edge: hasModal ? .bottom : .top).combined(with: .opacity))
-            }
+    @ViewBuilder private var toast: some View {
+        if let toast = live.toast {
+            ToastView(toast: toast).id(toast.id)
+                .transition(.move(edge: hasModal ? .bottom : .top).combined(with: .opacity))
+                .allowsHitTesting(false)
         }
-        .animation(.snappy(duration: 0.25), value: live.toast)
-        .padding(.horizontal, hasModal ? 60 : 150)
-        .padding(.top, 66).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hasModal ? .bottom : .top)
-        .allowsHitTesting(false)
+    }
+
+    /// While a card is up (a match that ends rolls the recording over as its final shows), the
+    /// news sits under it.
+    private var toastOverCard: some View {
+        toast
+            .animation(.snappy(duration: 0.25), value: live.toast)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     /// Undo on the left; the match in the middle.
@@ -278,7 +273,7 @@ struct CameraScreen: View {
             }
         } else if let next = day.selected, next.status == .upcoming {
             NextMatch(match: next, streaming: day.stream?.state == .live || day.stream?.state == .starting, busy: day.busy) {
-                if let other = day.stillGoing { going = other } else { Task { await day.startMatch() } }
+                MatchQuestion.start(day, asking: $question)
             }
         }
     }
@@ -302,21 +297,16 @@ struct CameraScreen: View {
             if let board, board.isActive {
                 Button { board.swapSides() } label: { Label("Swap sides", systemImage: "arrow.left.arrow.right") }
                     .accessibilityIdentifier("live.swap")
-                Button { confirmEndSet = true } label: { Label("End set", systemImage: "flag.checkered") }
-                    .disabled(!board.canScore || board.points(.team1) == board.points(.team2))
+                Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
+                    .disabled(!board.canEndSet)
                     .accessibilityIdentifier("live.endSet")
-                Button(role: .destructive) { confirmEndMatch = true } label: { Label("End match", systemImage: "stop.circle") }
+                Button(role: .destructive) { question = .endMatch } label: { Label("End match", systemImage: "stop.circle") }
                     .accessibilityIdentifier("live.endMatch")
                 Button { inviting = true } label: { Label("Invite scorer", systemImage: "person.badge.plus") }
                     .accessibilityIdentifier("live.invite")
             }
             if let url = day.stream?.youtube?.url {
-                // The team stream's one YouTube link: share it with the families watching.
-                ShareLink(item: url, subject: Text("Watch \(day.teamName ?? "our match") live"),
-                          message: Text("Watch \(day.teamName ?? "our volleyball team") live on YouTube: \(url.absoluteString)")) {
-                    Label("Share watch link", systemImage: "square.and.arrow.up")
-                }
-                .accessibilityIdentifier("live.watchLink")
+                WatchLinkMenuItem(url: url, teamName: day.teamName).accessibilityIdentifier("live.watchLink")
             }
             if camera.focusLocked {
                 Button { camera.resetFocus() } label: { Label("Unlock focus", systemImage: "lock.open") }
@@ -336,6 +326,14 @@ struct CameraScreen: View {
                 Link("Open Settings", destination: settings).font(.footnote.weight(.semibold))
             } else if camera.state == .failed {
                 Button("Try again") { Task { await camera.open() } }.font(.footnote.weight(.semibold))
+            } else if message == live.recordingProblem {
+                Button { live.dismissProblem() } label: {
+                    Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(Theme.secondary)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+                .accessibilityIdentifier("live.banner.dismiss")
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -379,243 +377,6 @@ struct CameraScreen: View {
         let live = live
         Task { await live.leave() }
         app.finish()
-    }
-
-    /// "CASCADE wins it 14–11."
-    private func endSetMessage(_ board: ScoreboardModel?) -> String {
-        guard let board else { return "" }
-        let home = board.points(.team1), away = board.points(.team2)
-        let leader: TeamSlot = home >= away ? .team1 : .team2
-        return "\(board.info(leader)?.shortName ?? "The leader") wins it \(max(home, away))–\(min(home, away))."
-    }
-}
-
-// MARK: Status
-
-/// LIVE, REC or OFF, the time filmed, then the stream: its health while live ("● Good ·
-/// 1080p"), else a word on it ("Stream off", "Reconnecting…").
-private struct StatusBar: View {
-    @ObservedObject var live: LiveModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            light
-            if live.light != .off {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(Self.elapsed(live.film.elapsedSeconds))
-                        .font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.text)
-                }
-                .accessibilityLabel("Filmed \(Self.elapsed(live.film.elapsedSeconds))")
-            }
-            if let detail {
-                Rectangle().fill(Theme.text.opacity(0.25)).frame(width: 1, height: 18).accessibilityHidden(true)
-                detail
-            }
-        }
-        .lineLimit(1)
-        .padding(.leading, 6).padding(.trailing, 14).frame(height: 40)
-        .background(Theme.scrim, in: Capsule())
-        .frame(minHeight: 44)
-    }
-
-    /// A Text, so tests find it as one: "live.livePill" while live, else "live.status".
-    private var light: some View {
-        let text: Text = switch live.light {
-        case .live: Text("LIVE")
-        case .rec: Text(Image(systemName: "circle.fill")).font(.system(size: 9)).foregroundStyle(Theme.live) + Text(" REC")
-        case .off: Text("OFF")
-        }
-        return text
-            .font(.footnote.weight(.heavy)).kerning(1)
-            .foregroundStyle(live.light == .off ? Theme.secondary : .white)
-            .padding(.horizontal, 10).frame(height: 28)
-            .background(live.light == .live ? Theme.live : live.light == .rec ? Theme.ground.opacity(0.6) : Theme.raised,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .accessibilityLabel(live.light == .live ? "Live" : live.light == .rec ? "Recording" : "Not recording")
-            .accessibilityIdentifier(live.light == .live ? "live.livePill" : "live.status")
-    }
-
-    private var detail: AnyView? {
-        if live.light == .live {
-            if let health = live.day.stream?.health { return AnyView(HealthLabel(health: health)) }
-            return AnyView(note("No signal", warning: true))
-        }
-        guard let note = live.streamNote else { return nil }
-        return AnyView(self.note(note.text, warning: note.warning))
-    }
-
-    private func note(_ text: String, warning: Bool) -> some View {
-        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(warning ? Theme.warn : Theme.muted)
-            .accessibilityIdentifier("live.stream")
-    }
-
-    static func elapsed(_ seconds: Double) -> String {
-        Duration.seconds(seconds).formatted(seconds >= 3600 ? .time(pattern: .hourMinuteSecond) : .time(pattern: .minuteSecond))
-    }
-}
-
-/// Another phone is the team's camera now; Take over makes it this one again.
-private struct MovedNotice: View {
-    let phone: String
-    let takeOver: () -> Void
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            notice(oneLine: true)
-            notice(oneLine: false)
-        }
-    }
-
-    private func notice(oneLine: Bool) -> some View {
-        HStack(spacing: 12) {
-            if oneLine {
-                Image(systemName: "video.slash.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.warn)
-                    .accessibilityHidden(true)
-            }
-            Group {
-                if oneLine {
-                    Text("Streaming moved to \(phone)").font(.subheadline.weight(.semibold))
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Streaming moved to").font(.caption.weight(.medium)).foregroundStyle(Theme.muted)
-                        Text(phone).font(.subheadline.weight(.semibold)).truncationMode(.middle)
-                    }
-                }
-            }
-            .foregroundStyle(Theme.text)
-            .lineLimit(1)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Streaming moved to \(phone)")
-            .accessibilityIdentifier("live.moved")
-            Button(action: takeOver) {
-                Text("Take over").font(.subheadline.weight(.bold)).foregroundStyle(Theme.ground)
-                    .padding(.horizontal, 14).frame(height: 32)
-                    .background(Theme.text, in: Capsule())
-                    .frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle())
-            .fixedSize()
-            .accessibilityHint("Makes this phone the team's camera again")
-            .accessibilityIdentifier("live.takeOverCamera")
-        }
-        .padding(.leading, oneLine ? 14 : 16).padding(.trailing, 4).frame(height: 40)
-        .background(Theme.scrim, in: Capsule())
-        .frame(minHeight: 44)
-        .fixedSize(horizontal: oneLine, vertical: false)
-    }
-}
-
-/// A moment of news: "Saved to Photos: Eagles vs Hawks".
-private struct ToastView: View {
-    let toast: LiveModel.Toast
-    var body: some View {
-        Label {
-            Text(toast.text).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(2)
-        } icon: {
-            Image(systemName: toast.saved ? "checkmark.circle.fill" : "info.circle.fill")
-                .foregroundStyle(toast.saved ? Theme.ok : Theme.muted)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(Theme.surface.opacity(0.94), in: Capsule())
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("live.toast")
-    }
-}
-
-// MARK: The match
-
-/// The selected match with its score, ordered by court side: "ON AIR  CASCADE 18  SET 2 · 1–0
-/// 15 SUMMIT". PLAYING when it's going but not the one on air.
-private struct MatchScore: View {
-    @ObservedObject var board: ScoreboardModel
-    let onAir: Bool
-
-    var body: some View {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        HStack(spacing: 14) {
-            Tag(text: onAir ? "ON AIR" : "PLAYING", foreground: onAir ? .white : Theme.text,
-                background: onAir ? Theme.live : Theme.raised)
-            TeamChip(team: board.info(left), size: 24)
-            Text("\(board.points(left))").font(Theme.score(38)).monospacedDigit()
-            VStack(spacing: 0) {
-                Text("SET \(board.snapshot?.score.set ?? 1)").font(Theme.score(14, weight: .semibold)).kerning(1)
-                Text("\(board.sets(left))–\(board.sets(right))").font(Theme.score(16, weight: .semibold)).monospacedDigit()
-            }
-            .foregroundStyle(Theme.secondary)
-            Text("\(board.points(right))").font(Theme.score(38)).monospacedDigit()
-            TeamChip(team: board.info(right), size: 24, trailingBar: true)
-        }
-        .foregroundStyle(Theme.text)
-        .lineLimit(1)
-        .padding(.leading, 12).padding(.trailing, 16).frame(height: 56)
-        .background(Theme.scrim, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            if onAir { RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.live.opacity(0.6), lineWidth: 1.5) }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
-        .accessibilityIdentifier("live.score")
-    }
-
-    private var spoken: String {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        return "\(onAir ? "On air" : "Playing"). \(board.info(left)?.name ?? "") \(board.points(left)), "
-            + "\(board.info(right)?.name ?? "") \(board.points(right)), set \(board.snapshot?.score.set ?? 1)"
-    }
-}
-
-/// Between matches: the next one, when and where, with Start match.
-private struct NextMatch: View {
-    let match: MatchSnapshot
-    let streaming: Bool
-    let busy: Bool
-    let start: () -> Void
-
-    var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Tag(text: "NEXT", foreground: Theme.ground, background: Theme.text)
-                    Text(when).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
-                }
-                HStack(spacing: 8) {
-                    bar(.team1)
-                    Text("\(match.teams.home.shortName) vs \(match.teams.away.shortName)")
-                        .font(Theme.score(24)).foregroundStyle(Theme.text)
-                    bar(.team2)
-                }
-            }
-            .lineLimit(1)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(["Next: \(match.title)", when].joined(separator: " · "))
-            .accessibilityIdentifier("live.next")
-            Button(action: start) {
-                Group {
-                    if busy { ProgressView().tint(Theme.ground) } else { Label("Start match", systemImage: "play.fill") }
-                }
-                .font(.subheadline.weight(.bold)).foregroundStyle(Theme.ground)
-                .padding(.horizontal, 16).frame(height: 40)
-                .background(Theme.text, in: Capsule())
-                .contentShape(Capsule())
-            }
-            .buttonStyle(PressableStyle())
-            .disabled(busy)
-            .accessibilityHint(streaming ? "Puts this match on air" : "Starts scoring this match")
-            .accessibilityIdentifier("live.startMatch")
-        }
-        .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
-        .background(Theme.scrim, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    /// "3:30 PM · Court 3", or "Any time".
-    private var when: String {
-        let time = match.scheduledAt.map { [MatchRow.day($0), MatchRow.time($0)].compactMap { $0 }.joined(separator: " ") }
-        return [time ?? "Any time", match.court].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private func bar(_ slot: TeamSlot) -> some View {
-        RoundedRectangle(cornerRadius: 2).fill(Theme.teamColor(match.teams[slot].color)).frame(width: 5, height: 20)
     }
 }
 

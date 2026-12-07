@@ -722,16 +722,25 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["live.livePill"].exists, "filming and the stream carry on")
         try until(next, "the next match follows")
 
-        // Another phone takes the camera: this one says so, saves its video, and can take it back.
+        // Another phone takes the camera: this one says so and keeps recording, REC only.
         _ = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
                      body: ["deviceId": "bench-phone-\(stamp)", "deviceName": "Bench iPhone"])
         let moved = app.descendants(matching: .any)["live.moved"]
         try until(moved, "streaming moved to the bench phone")
         XCTAssertEqual(moved.label, "Streaming moved to Bench iPhone")
-        let ready = NSPredicate(format: "value == 'Ready'")
-        wait(for: [XCTNSPredicateExpectation(predicate: ready, object: shutter)], timeout: 15)
+        let recording = app.staticTexts.matching(NSPredicate(format: "identifier == 'live.status' AND label == 'Recording'")).firstMatch
+        XCTAssertTrue(recording.waitForExistence(timeout: 5), "still recording here")
+        XCTAssertFalse(app.staticTexts["live.livePill"].exists)
         Thread.sleep(forTimeInterval: 1.5)
         shot(app, "camera-moved")
+
+        // The shutter stops it: the video (no match on air since the last one) goes to Photos.
+        shutter.tap()
+        app.buttons["Stop recording"].firstMatch.tap()
+        let warmup = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'live.toast' AND label CONTAINS 'Saved to Photos: Cascade 14 Black warmup'")).firstMatch
+        XCTAssertTrue(warmup.waitForExistence(timeout: 20), "saved when stopped")
+        XCTAssertTrue(moved.exists, "still another phone's camera")
         app.buttons["live.takeOverCamera"].tap()
         try until(app.staticTexts["live.status"], "Take over brings the camera back")
         XCTAssertFalse(moved.exists)

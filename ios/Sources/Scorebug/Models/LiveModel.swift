@@ -10,14 +10,15 @@ import ScorebugCore
     /// The status light: LIVE (viewers see this camera), REC (recording only) or OFF.
     enum Light: Equatable { case live, rec, off }
 
-    /// A few seconds of feedback over the picture: "Saved to Photos: Eagles vs Hawks".
+    /// A few seconds of news over the picture: "Saved to Photos: Eagles vs Hawks".
     struct Toast: Equatable {
         let id = UUID()
         let text: String
-        var saved: Bool { text.hasPrefix("Saved to Photos") }
+        let saved: Bool
     }
 
-    nonisolated static let toastDuration: Duration = .seconds(4)
+    /// How long a toast shows.
+    var toastDuration: Duration = .seconds(4)
 
     let day: MatchDayModel
     let film: FilmModel
@@ -28,6 +29,9 @@ import ScorebugCore
     /// Filmed at least once here, so taps score rather than focus.
     @Published private(set) var hasFilmed = false
     @Published private(set) var toast: Toast?
+    /// A recording problem ("Couldn't start a new video. Still recording."). It stays until the
+    /// recording starts or stops, or it's dismissed.
+    @Published private(set) var recordingProblem: String?
 
     private var bag: Set<AnyCancellable> = []
     private var boardChanges: AnyCancellable?
@@ -47,22 +51,25 @@ import ScorebugCore
         day.$board.sink { [weak self] board in
             self?.boardChanges = board?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         }.store(in: &bag)
-        // A match leaving the air closes its file; the camera and the stream keep going.
+        // A match leaving the air closes its file; the camera and the stream keep going. This
+        // goes on after another phone takes the camera: only the streaming moves, and this phone
+        // keeps recording until its shutter stops it.
         streaming.onAirChanged = { [weak self] from, _ in
             guard let self, let from else { return }
             let title = self.streaming.closingTitle(for: from)
             Task { await self.film.rollover(closing: title) }
         }
-        // Another phone took the camera: this one's video is saved, named as the shutter would.
-        streaming.$status.removeDuplicates().sink { [weak self] status in
-            guard case .moved = status, let self, self.film.canStop else { return }
-            Task { await self.stopRecording() }
+        // News shows for a moment ("Saved to Photos: …"); a problem stays up as a banner.
+        film.$notice.dropFirst().sink { [weak self] notice in
+            guard let self, let notice else { return }
+            switch notice.kind {
+            case .problem: self.recordingProblem = notice.text
+            case .progress, .saved: self.show(Toast(text: notice.text, saved: notice.kind == .saved))
+            }
         }.store(in: &bag)
-        // Every new recording message shows for a moment ("Saved to Photos: …"). A failed
-        // recording's message stays up as a banner instead.
-        film.$message.dropFirst().sink { [weak self] message in
-            guard let self, let message, self.film.state != .failed else { return }
-            self.show(message)
+        // The recording starting or stopping moves on from an old problem.
+        film.$state.removeDuplicates().dropFirst().sink { [weak self] state in
+            if state == .starting || state == .stopping { self?.recordingProblem = nil }
         }.store(in: &bag)
     }
 
@@ -77,7 +84,7 @@ import ScorebugCore
 
     /// The shutter: starts recording. The stream follows the camera session on its own.
     func startRecording() async {
-        guard film.canStart, !isMoved else { return }
+        guard film.canStart else { return }
         await camera.settle()
         guard film.canStart, camera.state == .ready else { return }
         film.select(camera.settings.profile)
@@ -98,18 +105,23 @@ import ScorebugCore
         streaming.release()
     }
 
-    private func show(_ text: String) {
-        toast = Toast(text: text)
+    func dismissProblem() { recordingProblem = nil }
+
+    private func show(_ toast: Toast) {
+        self.toast = toast
         toastTimer?.cancel()
-        toastTimer = Task { [weak self] in
-            try? await Task.sleep(for: Self.toastDuration)
+        toastTimer = Task { [weak self, toastDuration] in
+            try? await Task.sleep(for: toastDuration)
             guard !Task.isCancelled else { return }
             self?.toast = nil
         }
     }
 
     var isRecording: Bool { film.state == .recording || film.state == .starting }
-    var canPressShutter: Bool { isRecording || (film.canStart && camera.state == .ready && !isMoved) }
+    /// Recording, or saving what was just recorded.
+    var isFilming: Bool { isRecording || film.state == .stopping }
+    /// Moved or not: a phone that isn't the camera records only.
+    var canPressShutter: Bool { isRecording || (film.canStart && camera.state == .ready) }
     /// A match in progress scores on tap; before that, a tap focuses.
     var tapsScore: Bool {
         guard let board, board.snapshot?.status == .active else { return false }
@@ -118,22 +130,25 @@ import ScorebugCore
         return score.set > 1 || score.points(.team1) + score.points(.team2) > 0
     }
 
-    /// LIVE while the team stream is live and this phone is sending it; REC while it only records.
+    /// LIVE while the team stream is live and this phone is sending it; REC while it only records
+    /// (or saves), including after another phone took the camera.
     var light: Light {
-        guard isRecording || film.state == .stopping else { return .off }
+        guard isFilming else { return .off }
         return streaming.status == .live && day.stream?.state == .live ? .live : .rec
     }
 
     /// The team stream in a few words beside REC or OFF ("Stream off", "Reconnecting…"); nil
-    /// while LIVE, when the stream's health shows instead. `warning` when viewers miss this camera.
+    /// while LIVE (the stream's health shows instead), while saving, and once another phone has
+    /// the camera (the moved notice says so). `warning` when viewers miss this camera.
     var streamNote: (text: String, warning: Bool)? {
-        guard let stream = day.stream else { return nil }
+        guard let stream = day.stream, !isMoved else { return nil }
         switch stream.state {
         case .off, .unknown: return ("Stream off", false)
         case .starting: return ("Stream starting…", false)
         case .ending: return ("Stream ending…", false)
         case .live:
-            guard isRecording else { return ("Stream live", true) }
+            guard isFilming else { return ("Stream live", true) }
+            guard isRecording else { return nil }
             switch streaming.status {
             case .live: return nil
             case .reconnecting: return ("Reconnecting…", true)
@@ -149,7 +164,7 @@ import ScorebugCore
         case .failed: return "The camera didn't start."
         default: break
         }
-        if film.state == .failed { return film.message }
+        if let recordingProblem { return recordingProblem }
         if isMoved { return nil }
         return streaming.message
     }

@@ -392,8 +392,7 @@ private struct ShareWatchLink: View {
     let team: String
     var id = "schedule.share"
     var body: some View {
-        ShareLink(item: url, subject: Text("Watch \(team) live"),
-                  message: Text("Watch \(team) live on YouTube: \(url.absoluteString)")) {
+        ShareLink(item: url, subject: WatchLinkText.subject(team), message: WatchLinkText.message(team, url)) {
             Label("Share", systemImage: "square.and.arrow.up")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 .padding(.horizontal, 12).frame(minHeight: 32)
