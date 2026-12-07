@@ -12,12 +12,13 @@ import type {
   MatchCommand,
   MatchInvite,
   MatchCredential,
+  MatchOperation,
   MatchRules,
   MatchSnapshot,
+  MatchStatus,
   ScorebugStyle,
   ScoringState,
   Teams,
-  WorkerOutputAssignment,
 } from '@scorebug/protocol';
 import {
   DEFAULT_SCOREBUG_STYLE,
@@ -26,7 +27,6 @@ import {
   normalizeInviteCode,
 } from '@scorebug/protocol';
 import { canonical } from './canonical-json.js';
-import { MediaStore } from './media-store.js';
 import type { SqlDb } from './sql.js';
 import {
   applyScoringOperation,
@@ -41,11 +41,34 @@ export type CreateMatch = {
   teams: Teams;
   rules: MatchRules;
   scorebugStyle?: ScorebugStyle | undefined;
-  recordOnly?: boolean | undefined;
+  /** Start it now (the creator scores it) rather than add it to the schedule as upcoming. */
+  start: boolean;
+  scheduledAt?: string | null | undefined;
+  tournament?: string | null | undefined;
+  court?: string | null | undefined;
+};
+/** What may change while a match is upcoming. */
+export type MatchEdit = {
+  teams?: Teams | undefined;
+  rules?: MatchRules | undefined;
+  scheduledAt?: string | null | undefined;
+  tournament?: string | null | undefined;
+  court?: string | null | undefined;
+};
+/** An accepted operation (or a create that starts its match), seen inside its transaction. */
+export type MatchChange = {
+  match: MatchSnapshot;
+  operation: MatchOperation;
+  /** The operation made an upcoming match active. */
+  started: boolean;
+  /** The operation ended the match. */
+  ended: boolean;
 };
 /** A database written by a newer schema is refused rather than misread. */
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 export const INVITE_TTL_MS = 6 * 60 * 60 * 1000;
+/** The schedule keeps ended matches this long. */
+const ENDED_KEPT_MS = 24 * 60 * 60 * 1000;
 /** Match rows are JSON documents; the snapshot derives scoring state from `scoring`. */
 type StoredMatch = Omit<
   MatchSnapshot,
@@ -63,9 +86,8 @@ type InviteRow = {
   revoked_at: number | null;
 };
 export type MatchStoreOptions = {
-  /** The worker's output for a match: its YouTube ingest once the match has a broadcast.
-   * Without one (null, or no option) the match has no worker assignment. */
-  output?: (gameId: string) => WorkerOutputAssignment | null;
+  /** Called inside the command's transaction, so whatever it writes commits with it. */
+  onApplied?: (change: MatchChange) => void;
 };
 export class MatchStoreError extends Error {
   constructor(readonly code: string) {
@@ -76,7 +98,12 @@ const digest = (token: string) => createHash('sha256').update(token).digest('hex
 const matchesDigest = (stored: string, token: string) =>
   /^[a-f0-9]{64}$/.test(stored) &&
   timingSafeEqual(Buffer.from(stored, 'hex'), Buffer.from(digest(token), 'hex'));
+function statusOf(match: StoredMatch): MatchStatus {
+  if (match.scoring.status === 'ended') return 'ended';
+  return match.startedAt === null ? 'upcoming' : 'active';
+}
 function snapshot(match: StoredMatch): MatchSnapshot {
+  const status = statusOf(match);
   return {
     id: match.id,
     createdAt: match.createdAt,
@@ -85,27 +112,36 @@ function snapshot(match: StoredMatch): MatchSnapshot {
     rules: match.rules,
     score: match.scoring.score,
     completedSets: match.scoring.completedSets,
-    status: match.scoring.status,
+    status,
     endReason: match.scoring.endReason,
-    canUndo: match.scoring.status === 'active' && match.scoring.history.length > 0,
+    canUndo: status === 'active' && match.scoring.history.length > 0,
     scorer: match.scorer,
-    broadcast: match.broadcast,
     scorebugStyle: match.scorebugStyle,
     pendingSetEnd: pendingSetEnd(match.scoring, match.rules),
-    output: { recordOnly: match.output.recordOnly },
+    scheduledAt: match.scheduledAt,
+    order: match.order,
+    tournament: match.tournament,
+    court: match.court,
+    startedAt: match.startedAt,
+    endedAt: match.endedAt,
   };
+}
+/** Next-match order: by time (untimed last), then schedule order, then creation. */
+function nextFirst(a: MatchSnapshot, b: MatchSnapshot): number {
+  const time = (match: MatchSnapshot) =>
+    match.scheduledAt === null ? Infinity : Date.parse(match.scheduledAt);
+  return time(a) - time(b) || a.order - b.order || a.createdAt.localeCompare(b.createdAt);
 }
 
 /** Synchronous transactions serialize all commands, including competing processes. */
 export class MatchStore {
-  readonly media: MediaStore;
   /** Keys code hashes, so a copied database does not reveal short codes. */
   private readonly codeKey: Buffer;
   constructor(
     private readonly db: SqlDb,
     private readonly credentialKey: string,
     private readonly now: () => number = Date.now,
-    options: MatchStoreOptions = {},
+    private readonly options: MatchStoreOptions = {},
   ) {
     try {
       if (credentialKey.length < 16) throw new MatchStoreError('credential_key_too_short');
@@ -114,19 +150,15 @@ export class MatchStore {
       const version = db.get<{ value: string }>(
         "SELECT value FROM schema_meta WHERE key='version'",
       );
-      if (Number(version?.value ?? 0) > SCHEMA_VERSION)
-        throw new MatchStoreError('unsupported_database_version');
+      const stored = Number(version?.value ?? 0);
+      if (stored > SCHEMA_VERSION) throw new MatchStoreError('unsupported_database_version');
       this.transaction(() => {
         this.db.exec(`
           CREATE TABLE IF NOT EXISTS matches(id TEXT PRIMARY KEY, status TEXT NOT NULL, data TEXT NOT NULL);
-          CREATE UNIQUE INDEX IF NOT EXISTS one_active_match ON matches(status) WHERE status='active';
           CREATE TABLE IF NOT EXISTS credentials(game_id TEXT NOT NULL REFERENCES matches(id), device_id TEXT NOT NULL,
             role TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, PRIMARY KEY(game_id, device_id, role));
           CREATE TABLE IF NOT EXISTS commands(game_id TEXT NOT NULL REFERENCES matches(id), device_id TEXT NOT NULL,
             command_id TEXT NOT NULL, request TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(game_id, device_id, command_id));
-        `);
-        MediaStore.migrate(this.db);
-        this.db.exec(`
           CREATE TABLE IF NOT EXISTS server_keys(name TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS match_invites(id TEXT PRIMARY KEY, game_id TEXT NOT NULL REFERENCES matches(id),
             code_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -134,10 +166,8 @@ export class MatchStore {
           CREATE TABLE IF NOT EXISTS invite_redemptions(game_id TEXT NOT NULL REFERENCES matches(id), device_id TEXT NOT NULL,
             invite_id TEXT NOT NULL REFERENCES match_invites(id), redeemed_at INTEGER NOT NULL, PRIMARY KEY(game_id,device_id));
         `);
-        this.db.run(
-          "INSERT INTO schema_meta(key,value) VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-          String(SCHEMA_VERSION),
-        );
+        if (stored < 6) this.migrateToSchedule();
+        this.setMeta('version', String(SCHEMA_VERSION));
         this.db.run(
           "INSERT OR IGNORE INTO server_keys(name,value) VALUES('hmac',?)",
           randomBytes(32).toString('base64url'),
@@ -145,19 +175,6 @@ export class MatchStore {
       });
       const key = db.get<{ value: string }>("SELECT value FROM server_keys WHERE name='hmac'")!;
       this.codeKey = Buffer.from(key.value, 'base64url');
-      this.media = new MediaStore(this.db, {
-        transaction: (body) => this.transaction(body),
-        match: (id) => this.get(id),
-        active: () => this.active(),
-        updateBroadcast: (id, broadcast) => {
-          const match = this.load(id);
-          match.broadcast = { desired: broadcast.desired, generation: broadcast.generation };
-          match.revision++;
-          this.save(match);
-        },
-        output: (id) => options.output?.(id) ?? null,
-        now: this.now,
-      });
     } catch (error) {
       db.close();
       throw error;
@@ -165,6 +182,52 @@ export class MatchStore {
   }
   close(): void {
     this.db.close();
+  }
+  /**
+   * Version 6: matches form a schedule (upcoming, active, ended) and several may be active.
+   * Per-match media (broadcasts, recordings, capture credentials) is gone. Existing matches
+   * were started when created and keep their creation order.
+   */
+  private migrateToSchedule(): void {
+    this.db.exec(`
+      DROP INDEX IF EXISTS one_active_match;
+      DROP TABLE IF EXISTS recordings;
+      DROP TABLE IF EXISTS media_broadcasts;
+      DROP TABLE IF EXISTS media_commands;
+    `);
+    this.db.run("DELETE FROM credentials WHERE role<>'score'");
+    const rows = this.db.all<{ id: string; data: string }>(
+      'SELECT id,data FROM matches ORDER BY rowid',
+    );
+    rows.forEach((row, index) => {
+      const { broadcast, output, ...old } = JSON.parse(row.data) as StoredMatch & {
+        broadcast?: unknown;
+        output?: unknown;
+      };
+      // An ended match ended with its last accepted command.
+      const last = this.db.get<{ at: string }>(
+        `SELECT json_extract(request,'$.issuedAt') AS at FROM commands
+          WHERE game_id=? AND json_extract(outcome,'$.accepted') ORDER BY rowid DESC LIMIT 1`,
+        row.id,
+      );
+      const endedAt = last ? new Date(last.at).toISOString() : old.createdAt;
+      this.save({
+        ...old,
+        scheduledAt: null,
+        order: index + 1,
+        tournament: null,
+        court: null,
+        startedAt: old.createdAt,
+        endedAt: old.scoring.status === 'ended' ? endedAt : null,
+      });
+    });
+  }
+  private setMeta(key: string, value: string): void {
+    this.db.run(
+      'INSERT INTO schema_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+      key,
+      value,
+    );
   }
   private transaction<T>(body: () => T): T {
     return this.db.transaction(body);
@@ -174,97 +237,170 @@ export class MatchStore {
       .update(canonical([purpose, code]))
       .digest('hex');
   }
+  private find(id: string): StoredMatch | undefined {
+    const row = this.db.get<{ data: string }>('SELECT data FROM matches WHERE id=?', id);
+    return row ? (JSON.parse(row.data) as StoredMatch) : undefined;
+  }
   private load(id: string): StoredMatch {
-    const row = this.db.get('SELECT data FROM matches WHERE id=?', id) as
-      { data: string } | undefined;
-    if (!row) throw new MatchStoreError('match_not_found');
-    return JSON.parse(row.data) as StoredMatch;
+    const match = this.find(id);
+    if (!match) throw new MatchStoreError('match_not_found');
+    return match;
   }
   private save(match: StoredMatch): void {
     this.db.run(
       'UPDATE matches SET status=?,data=? WHERE id=?',
-      match.scoring.status,
+      statusOf(match),
       JSON.stringify(match),
       match.id,
     );
   }
-  get(id: string): MatchSnapshot | undefined {
-    try {
-      return snapshot(this.load(id));
-    } catch (error) {
-      if (error instanceof MatchStoreError && error.code === 'match_not_found') return undefined;
-      throw error;
-    }
+  private snapshots(where: string, ...params: string[]): MatchSnapshot[] {
+    return this.db
+      .all<{ data: string }>(`SELECT data FROM matches WHERE ${where}`, ...params)
+      .map((row) => snapshot(JSON.parse(row.data) as StoredMatch));
   }
-  active(): MatchSnapshot | undefined {
-    const row = this.db.get("SELECT data FROM matches WHERE status='active'") as
-      { data: string } | undefined;
-    return row ? snapshot(JSON.parse(row.data) as StoredMatch) : undefined;
+  /** The highest schedule position, leaving out the given matches. */
+  private lastOrder(excluding: string[] = []): number {
+    const row = this.db.get<{ last: number | null }>(
+      `SELECT MAX(json_extract(data,'$.order')) AS last FROM matches
+        WHERE id NOT IN (${excluding.map(() => '?').join(',')})`,
+      ...excluding,
+    );
+    return row?.last ?? 0;
+  }
+  get(id: string): MatchSnapshot | undefined {
+    const match = this.find(id);
+    return match ? snapshot(match) : undefined;
+  }
+  /** Every match not ended, next first, then those ended in the last day, newest first. */
+  schedule(now: number): MatchSnapshot[] {
+    const ended = this.snapshots(
+      "status='ended' AND json_extract(data,'$.endedAt')>=?",
+      new Date(now - ENDED_KEPT_MS).toISOString(),
+    ).sort((a, b) => b.endedAt!.localeCompare(a.endedAt!));
+    return [...this.snapshots("status<>'ended'").sort(nextFirst), ...ended];
+  }
+  /** The match to play next: the first one not ended, other than `excluding` (the on-air one). */
+  nextMatch(excluding: string | null): MatchSnapshot | undefined {
+    return this.snapshots("status<>'ended'")
+      .filter((match) => match.id !== excluding)
+      .sort(nextFirst)[0];
+  }
+  /** The rules of the most recently created match: the format a new match starts from. */
+  defaultRules(): MatchRules | null {
+    const row = this.db.get<{ value: string }>(
+      "SELECT value FROM schema_meta WHERE key='default_rules'",
+    );
+    return row ? (JSON.parse(row.value) as MatchRules) : null;
   }
   create(input: CreateMatch): MatchSnapshot {
     return this.transaction(() => {
-      if (this.get(input.id)) {
-        const match = this.load(input.id);
-        if (match.creationRequest !== canonical(input))
+      const existing = this.find(input.id);
+      if (existing) {
+        if (existing.creationRequest !== canonical(input))
           throw new MatchStoreError('match_id_reused');
-        return snapshot(match);
+        return snapshot(existing);
       }
-      if (this.active()) throw new MatchStoreError('match_in_flight');
+      const createdAt = new Date(this.now()).toISOString();
       const match: StoredMatch = {
         id: input.id,
-        createdAt: new Date(this.now()).toISOString(),
+        createdAt,
         teams: input.teams,
         rules: input.rules,
         revision: 0,
         scoring: initialScoringState(),
         scorer: { deviceId: input.deviceId, epoch: 1 },
-        broadcast: { desired: 'stopped', generation: 0 },
         scorebugStyle: input.scorebugStyle ?? DEFAULT_SCOREBUG_STYLE,
-        output: { recordOnly: input.recordOnly === true },
+        scheduledAt: input.scheduledAt ?? null,
+        order: this.lastOrder() + 1,
+        tournament: input.tournament ?? null,
+        court: input.court ?? null,
+        startedAt: input.start ? createdAt : null,
+        endedAt: null,
         creationRequest: canonical(input),
       };
       this.db.run(
         'INSERT INTO matches(id,status,data) VALUES(?,?,?)',
-        input.id,
-        'active',
+        match.id,
+        statusOf(match),
         JSON.stringify(match),
       );
+      this.setMeta('default_rules', JSON.stringify(input.rules));
+      const created = snapshot(match);
+      if (input.start)
+        this.options.onApplied?.({
+          match: created,
+          operation: { type: 'start_match' },
+          started: true,
+          ended: false,
+        });
+      return created;
+    });
+  }
+  /** Teams, rules and schedule details change only while the match is upcoming. */
+  update(id: string, change: MatchEdit): MatchSnapshot {
+    return this.transaction(() => {
+      const match = this.load(id);
+      if (statusOf(match) !== 'upcoming') throw new MatchStoreError('match_started');
+      if (change.teams !== undefined) match.teams = change.teams;
+      if (change.rules !== undefined) match.rules = change.rules;
+      if (change.scheduledAt !== undefined) match.scheduledAt = change.scheduledAt;
+      if (change.tournament !== undefined) match.tournament = change.tournament;
+      if (change.court !== undefined) match.court = change.court;
+      match.revision++;
+      this.save(match);
       return snapshot(match);
     });
   }
-  issueCredential(
-    gameId: string,
-    deviceId: string,
-    role: MatchCredential['role'],
-  ): MatchCredential {
-    return this.transaction(() => {
-      this.load(gameId);
-      return this.issueCredentialWithinTransaction(gameId, deviceId, role);
+  /** Deletes an upcoming match with its credentials, invites and command receipts. */
+  remove(id: string): void {
+    this.transaction(() => {
+      if (statusOf(this.load(id)) !== 'upcoming') throw new MatchStoreError('match_started');
+      this.db.run('DELETE FROM invite_redemptions WHERE game_id=?', id);
+      this.db.run('DELETE FROM match_invites WHERE game_id=?', id);
+      this.db.run('DELETE FROM credentials WHERE game_id=?', id);
+      this.db.run('DELETE FROM commands WHERE game_id=?', id);
+      this.db.run('DELETE FROM matches WHERE id=?', id);
     });
   }
-  private credential(
-    gameId: string,
-    deviceId: string,
-    role: MatchCredential['role'],
-  ): MatchCredential {
-    // Deterministic per match, device and role, so a retried create or join gets the same token.
-    const token = createHmac('sha256', this.credentialKey)
-      .update(canonical(['scorebug-scoped-credential-v1', gameId, deviceId, role]))
-      .digest('base64url');
-    return { gameId, deviceId, role, token };
+  /** Puts these upcoming matches in this sequence, after every other match. */
+  reorder(ids: string[]): void {
+    this.transaction(() => {
+      const matches = ids.map((id) => this.find(id));
+      if (
+        new Set(ids).size !== ids.length ||
+        matches.some((match) => !match || statusOf(match) !== 'upcoming')
+      )
+        throw new MatchStoreError('invalid_order');
+      const after = this.lastOrder(ids);
+      matches.forEach((match, index) => {
+        match!.order = after + 1 + index;
+        match!.revision++;
+        this.save(match!);
+      });
+    });
   }
-  private issueCredentialWithinTransaction(
-    gameId: string,
-    deviceId: string,
-    role: MatchCredential['role'],
-  ): MatchCredential {
-    const credential = this.credential(gameId, deviceId, role);
+  /** A scoring credential, the only kind there is. */
+  issueCredential(gameId: string, deviceId: string): MatchCredential {
+    return this.transaction(() => {
+      this.load(gameId);
+      return this.issueCredentialWithinTransaction(gameId, deviceId);
+    });
+  }
+  private credential(gameId: string, deviceId: string): MatchCredential {
+    // Deterministic per match and device, so a retried create or join gets the same token.
+    const token = createHmac('sha256', this.credentialKey)
+      .update(canonical(['scorebug-scoped-credential-v1', gameId, deviceId, 'score']))
+      .digest('base64url');
+    return { gameId, deviceId, role: 'score', token };
+  }
+  private issueCredentialWithinTransaction(gameId: string, deviceId: string): MatchCredential {
+    const credential = this.credential(gameId, deviceId);
     this.db.run(
-      `INSERT INTO credentials(game_id,device_id,role,token_hash) VALUES(?,?,?,?)
+      `INSERT INTO credentials(game_id,device_id,role,token_hash) VALUES(?,?,'score',?)
         ON CONFLICT(game_id,device_id,role) DO UPDATE SET token_hash=excluded.token_hash`,
       gameId,
       deviceId,
-      role,
       digest(credential.token),
     );
     return credential;
@@ -387,11 +523,7 @@ export class MatchStore {
         )
       )
         throw new MatchStoreError('device_id_taken');
-      const credential = this.issueCredentialWithinTransaction(
-        row.game_id,
-        input.deviceId,
-        'score',
-      );
+      const credential = this.issueCredentialWithinTransaction(row.game_id, input.deviceId);
       this.db.run(
         `INSERT INTO invite_redemptions(game_id,device_id,invite_id,redeemed_at) VALUES(?,?,?,?)
           ON CONFLICT(game_id,device_id) DO UPDATE SET invite_id=excluded.invite_id`,
@@ -404,12 +536,12 @@ export class MatchStore {
     });
   }
   authenticate(gameId: string, token: string): Omit<MatchCredential, 'token'> | undefined {
-    const row = this.db.get(
-      'SELECT device_id,role FROM credentials WHERE game_id=? AND token_hash=?',
+    const row = this.db.get<{ device_id: string }>(
+      "SELECT device_id FROM credentials WHERE game_id=? AND role='score' AND token_hash=?",
       gameId,
       digest(token),
-    ) as { device_id: string; role: MatchCredential['role'] } | undefined;
-    return row ? { gameId, deviceId: row.device_id, role: row.role } : undefined;
+    );
+    return row ? { gameId, deviceId: row.device_id, role: 'score' } : undefined;
   }
   receipt(gameId: string, deviceId: string, commandId: string): CommandOutcome | undefined {
     const row = this.db.get(
@@ -439,7 +571,15 @@ export class MatchStore {
               error: 'command_id_reused',
               snapshot: snapshot(match),
             };
+      const operation = command.operation;
+      const status = statusOf(match);
+      // Taking the seat: a take-over, or starting an upcoming match from any scoring device.
+      const seat =
+        operation.type === 'take_over' ||
+        (operation.type === 'start_match' && status === 'upcoming');
       let error: string | null = null;
+      let started = false;
+      let ended = false;
       const canScore = this.db.get(
         "SELECT 1 FROM credentials WHERE game_id=? AND device_id=? AND role='score'",
         command.gameId,
@@ -452,24 +592,27 @@ export class MatchStore {
       else if (age > 10_000) error = 'command_expired';
       else if (command.expectedRevision !== match.revision) error = 'revision_conflict';
       else if (
-        command.operation.type !== 'take_over' &&
-        (command.deviceId !== match.scorer.deviceId || command.scorerEpoch !== match.scorer.epoch)
+        command.scorerEpoch !== match.scorer.epoch ||
+        (!seat && command.deviceId !== match.scorer.deviceId)
       )
-        error = 'scorer_changed';
-      else if (command.operation.type === 'take_over' && command.scorerEpoch !== match.scorer.epoch)
         error = 'scorer_changed';
       else {
         try {
-          if (command.operation.type === 'take_over')
-            match.scorer = { deviceId: command.deviceId, epoch: match.scorer.epoch + 1 };
-          else if (command.operation.type === 'set_scorebug_style')
+          if (seat) match.scorer = { deviceId: command.deviceId, epoch: match.scorer.epoch + 1 };
+          if (operation.type === 'set_scorebug_style')
             // Presentation only: outside scoring history, so undo never reverts it.
-            match.scorebugStyle = command.operation.style;
-          else match.scoring = applyScoringOperation(match.scoring, match.rules, command.operation);
-          if (match.scoring.status === 'ended') {
-            match.broadcast = { desired: 'stopped', generation: match.broadcast.generation + 1 };
-            this.media.stopForMatchEndWithinTransaction(match.id, match.broadcast.generation);
-          }
+            match.scorebugStyle = operation.style;
+          else if (operation.type !== 'take_over' && operation.type !== 'start_match')
+            match.scoring = applyScoringOperation(match.scoring, match.rules, operation);
+          // Starting it, or scoring its first point, makes an upcoming match active.
+          const at = new Date(this.now()).toISOString();
+          started =
+            status === 'upcoming' &&
+            operation.type !== 'take_over' &&
+            operation.type !== 'set_scorebug_style';
+          if (started) match.startedAt = at;
+          ended = match.scoring.status === 'ended';
+          if (ended) match.endedAt = at;
           match.revision++;
           this.save(match);
         } catch (cause) {
@@ -491,6 +634,8 @@ export class MatchStore {
         request,
         JSON.stringify(outcome),
       );
+      if (outcome.accepted)
+        this.options.onApplied?.({ match: outcome.snapshot, operation, started, ended });
       return outcome;
     });
   }

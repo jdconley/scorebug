@@ -55,6 +55,7 @@ async function createMatch(f: Fixture, token: string, extra: Record<string, unkn
     deviceId: 'owner-phone',
     teams: { home: team('Spikers', 'SPK'), away: team('Diggers', 'DIG') },
     rules,
+    start: true,
     ...extra,
   });
 }
@@ -64,18 +65,12 @@ async function createMatch(f: Fixture, token: string, extra: Record<string, unkn
 async function inviteFixture() {
   const f = setup();
   const created = await createMatch(f, f.owner());
-  const capture = (
-    await f.call('POST', '/v1/matches/game-1/join', f.owner(), {
-      deviceId: 'owner-phone-camera',
-      role: 'capture',
-    })
-  ).json.credential;
-  return { f, ownerScore: created.json.credential, capture };
+  return { f, ownerScore: created.json.credential };
 }
 
 it('mints short typeable multi-use invites that redeem for scorer credentials', async () => {
-  const { f, capture } = await inviteFixture();
-  const minted = await f.call('POST', '/v1/matches/game-1/invites', capture.token);
+  const { f } = await inviteFixture();
+  const minted = await f.call('POST', '/v1/matches/game-1/invites', f.owner());
   expect(minted.status).toBe(201);
   expect(minted.json.code).toMatch(/^[2-9A-HJKMNP-TV-Z]{3}-[2-9A-HJKMNP-TV-Z]{3}$/);
   expect(minted.json.link).toBe(`https://scorebug.test/join/${minted.json.code.replace('-', '')}`);
@@ -98,7 +93,7 @@ it('mints short typeable multi-use invites that redeem for scorer credentials', 
     deviceId: 'mom',
   });
   expect(again.json.credential.token).toBe(a.json.credential.token);
-  const list = await f.call('GET', '/v1/matches/game-1/invites', capture.token);
+  const list = await f.call('GET', '/v1/matches/game-1/invites', f.owner());
   expect(list.json.invites).toHaveLength(1);
   expect(list.json.invites[0].redemptions).toBe(2);
   expect(list.text).not.toContain(minted.json.code.replace('-', ''));
@@ -129,24 +124,12 @@ it('gives invite scorers scoring and takeover only', async () => {
   expect((await createMatch(f, scorer.token, { id: 'game-2' })).status).toBe(401);
   expect((await f.call('POST', '/v1/matches/game-1/invites', scorer.token)).status).toBe(403);
   expect(
-    (
-      await f.call('POST', '/v1/matches/game-1/media/commands', scorer.token, {
-        commandId: 'stop',
-        gameId: 'game-1',
-        expectedGeneration: 0,
-        issuedAt: new Date(f.clock.now).toISOString(),
-        operation: { type: 'stop' },
-      })
-    ).status,
+    (await f.call('POST', '/v1/matches/game-1/join', scorer.token, { deviceId: 'mom' })).status,
   ).toBe(401);
   expect(
-    (
-      await f.call('POST', '/v1/matches/game-1/join', scorer.token, {
-        deviceId: 'mom',
-        role: 'capture',
-      })
-    ).status,
+    (await f.call('PATCH', '/v1/matches/game-1', scorer.token, { court: 'Court 1' })).status,
   ).toBe(401);
+  expect((await f.call('GET', '/v1/matches/schedule', scorer.token)).status).toBe(401);
 });
 
 it('expires, revokes and ends invites, and revocation removes their scorers', async () => {
@@ -210,7 +193,7 @@ it('refuses invite device IDs that alias existing match credentials', async () =
   expect(alias.json.error).toBe('device_id_taken');
 });
 
-it('requires a member or the match capture device to manage invites', async () => {
+it('requires a member to manage invites', async () => {
   const { f, ownerScore } = await inviteFixture();
   expect((await f.call('POST', '/v1/matches/game-1/invites', undefined)).status).toBe(401);
   expect((await f.call('POST', '/v1/matches/game-1/invites', 'nope')).status).toBe(401);
@@ -245,6 +228,7 @@ it('revokes a join code whose routing hook fails, so no unroutable code lingers'
       away: { name: 'Two', shortName: 'TWO', color: '#445566' },
     },
     rules: { ...rules, bestOf: 3 as const },
+    start: true,
   });
   const access: MatchAccess = {
     bootstrap: async (_c, next) => next(),
@@ -278,6 +262,7 @@ it('defaults team short names from the name and limits them to 8 characters', as
       deviceId: 'p',
       teams: { home, away: team('Diggers') },
       rules,
+      start: true,
     });
   expect((await make(team('Spikers', 'SPIKERS99'))).status).toBe(400);
   expect((await make(team('Spikers', '   '))).status).toBe(400);
@@ -291,6 +276,7 @@ it('defaults team short names from the name and limits them to 8 characters', as
     deviceId: 'p',
     teams: { home: team('  Bay   Area Juniors '), away: team('A') },
     rules,
+    start: true,
   });
   expect(defaulted.json.snapshot.teams.home.shortName).toBe('Bay Area');
 });

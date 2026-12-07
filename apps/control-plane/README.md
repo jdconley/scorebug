@@ -8,10 +8,9 @@ the public pages and the `/admin` page. Storage is D1 (`migrations/`). Each team
 from `apps/home-daemon/Dockerfile`, which pulls the match from Cloudflare Stream and
 pushes it to YouTube.
 
-The team object serves the match routes in `src/routes/` (matches, scoring commands,
-media, match join codes and the container's worker API) over its own SQLite storage.
-They use `src/matches-store.ts`, `src/scoring.ts`, `src/media-store.ts` and
-`src/worker-observations.ts`. `src/worker/hosted-media.ts` creates the match's Stream
+The team object serves the match routes in `src/routes/` (the schedule, matches, scoring
+commands and match join codes) over its own SQLite storage. They use
+`src/matches-store.ts` and `src/scoring.ts`. `src/worker/hosted-media.ts` creates the match's Stream
 input and YouTube broadcast and starts and stops the container. See
 [docs/architecture.md](../../docs/architecture.md) for how the pieces fit and
 [docs/api.md](../../docs/api.md) for the HTTP API.
