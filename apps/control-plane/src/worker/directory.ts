@@ -172,6 +172,58 @@ export class Directory {
     return results.map((row) => row.refresh_token_enc);
   }
 
+  /** Replaces the stored refresh token of an identity (a newer Apple sign-in). */
+  async setRefreshToken(identity: VerifiedIdentity, refreshTokenEnc: string): Promise<void> {
+    await this.db
+      .prepare('UPDATE identities SET refresh_token_enc=? WHERE provider=? AND subject=?')
+      .bind(refreshTokenEnc, identity.provider, identity.subject)
+      .run();
+  }
+
+  /**
+   * Folds a device person into `intoId`, in one transaction: memberships move (a team both are
+   * on keeps the higher role), YouTube connections move (a channel `intoId` already connected
+   * keeps theirs, and teams streaming to the duplicate switch to it), invites they created are
+   * credited to `intoId`, and the device person, its grants and sessions are deleted.
+   */
+  async mergeInto(fromId: string, intoId: string): Promise<void> {
+    const db = this.db;
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO memberships(team_id,person_id,role,created_at)
+          SELECT team_id, ?2, role, created_at FROM memberships WHERE person_id=?1 AND true
+          ON CONFLICT(team_id,person_id) DO UPDATE SET
+            role=CASE WHEN excluded.role='owner' THEN 'owner' ELSE memberships.role END`,
+        )
+        .bind(fromId, intoId),
+      db.prepare('DELETE FROM memberships WHERE person_id=?').bind(fromId),
+      db
+        .prepare(
+          `UPDATE teams SET youtube_connection_id=(SELECT mine.id FROM youtube_connections mine
+            JOIN youtube_connections dup ON dup.channel_id=mine.channel_id
+            WHERE dup.id=teams.youtube_connection_id AND mine.person_id=?2)
+          WHERE youtube_connection_id IN (SELECT dup.id FROM youtube_connections dup
+            JOIN youtube_connections mine ON mine.channel_id=dup.channel_id
+            WHERE dup.person_id=?1 AND mine.person_id=?2)`,
+        )
+        .bind(fromId, intoId),
+      db
+        .prepare(
+          `DELETE FROM youtube_connections WHERE person_id=?1 AND channel_id IN
+          (SELECT channel_id FROM youtube_connections WHERE person_id=?2)`,
+        )
+        .bind(fromId, intoId),
+      db
+        .prepare('UPDATE youtube_connections SET person_id=? WHERE person_id=?')
+        .bind(intoId, fromId),
+      db.prepare('DELETE FROM youtube_grants WHERE person_id=?').bind(fromId),
+      db.prepare('UPDATE team_invites SET created_by=? WHERE created_by=?').bind(intoId, fromId),
+      db.prepare('DELETE FROM sessions WHERE person_id=?').bind(fromId),
+      db.prepare('DELETE FROM people WHERE id=?').bind(fromId),
+    ]);
+  }
+
   /** False when this App Attest key already minted an account (a replayed attestation). */
   async claimAttestKey(keyId: string): Promise<boolean> {
     const result = await this.db
