@@ -36,7 +36,7 @@
     // 720p30 is the fallback if 1080p30 ever runs out of CPU.
     "VIDEO_PROFILE": "1080p30",
     // The Sign in with Apple Services ID for scorebug.live's web sign-in. Empty hides Apple there.
-    "APPLE_WEB_SERVICES_ID": "",
+    "APPLE_WEB_SERVICES_ID": "live.scorebug.web",
   },
   "d1_databases": [
     {
