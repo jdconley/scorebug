@@ -213,6 +213,52 @@ actor RecordingLibrary {
             .map { inspect($0) }.sorted { $0.createdAt > $1.createdAt }
     }
 
+    /// Deletes a finished, interrupted, or saved recording. For one already in Photos, deletes the
+    /// Photos asset first so cancelling or denying that prompt leaves the row intact.
+    func delete(id: String) async throws {
+        guard active[id] == nil, saving[id] == nil else { throw RecordingLibraryError.activeRecording }
+        let directory = try recordingURL(id)
+        let assetID = (try? readStatus(directory))?.photosAssetID ?? imported[id]?.assetID
+        if let assetID {
+            try await importer.deleteAsset(localIdentifier: assetID)
+        }
+        guard active[id] == nil, saving[id] == nil else { throw RecordingLibraryError.activeRecording }
+        removeRecordingFiles(id: id, directory: directory)
+    }
+
+    /// Removes local stubs whose videos were deleted in Apple Photos. Does nothing if Scorebug
+    /// doesn't already have Photos read access (never prompts). Returns the removed recording IDs.
+    func pruneMissingPhotos(excludingID: String? = nil) async -> [String] {
+        guard let entries = try? list(excludingID: excludingID) else { return [] }
+        let saved = entries.compactMap { entry -> (id: String, assetID: String)? in
+            guard entry.status == .inPhotos, let assetID = entry.photosAssetID,
+                  active[entry.id] == nil, saving[entry.id] == nil
+            else { return nil }
+            return (entry.id, assetID)
+        }
+        guard !saved.isEmpty else { return [] }
+        guard let present = await importer.existingAssetIDs(in: saved.map(\.assetID)) else { return [] }
+        var pruned: [String] = []
+        for item in saved where !present.contains(item.assetID) {
+            guard active[item.id] == nil, saving[item.id] == nil, let directory = try? recordingURL(item.id) else { continue }
+            removeRecordingFiles(id: item.id, directory: directory)
+            pruned.append(item.id)
+        }
+        return pruned
+    }
+
+    private func removeRecordingFiles(id: String, directory: URL) {
+        imported[id] = nil
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let thumbnail = rootDirectory.appendingPathComponent("Thumbnails", isDirectory: true)
+            .appendingPathComponent("\(id).jpg")
+        if FileManager.default.fileExists(atPath: thumbnail.path) {
+            try? FileManager.default.removeItem(at: thumbnail)
+        }
+    }
+
     /// Once per launch: a split cut short leaves a `.split-*` tail that never became a recording (its
     /// media is still whole in the match file) or `.drop-*` bundles in a match file.
     private func sweepSplitLeftovers() {

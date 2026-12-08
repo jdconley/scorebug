@@ -112,7 +112,9 @@ scoring screens use Team 1, Team 2 and the team names.
    resolution, and one state: **In Photos**, **Saving to Photos…**, **Not saved** (with **Save to
    Photos**) or **Interrupted** (with **Recover**). Every recording moves into Photos when it stops,
    named like `2026-12-06 0855 Eagles vs Hawks.mp4`; only a small row stays in the app. Tapping a
-   row plays it (from Photos once it's there), in any orientation.
+   row plays it (from Photos once it's there), in any orientation. Each row can also be deleted
+   in-app (removing local files after confirmation, or requesting PhotoKit deletion for saved videos),
+   and rows whose videos were removed in Apple Photos are pruned automatically when the list loads.
 10. **Settings.** The account: the name teammates see (tap to change) and how it's kept. A device
     account offers Sign in with Apple or Google to keep its teams. A signed-in one lists its Apple
     and Google sign-ins, can add the other, and has **Sign out**, which starts the phone fresh on a
