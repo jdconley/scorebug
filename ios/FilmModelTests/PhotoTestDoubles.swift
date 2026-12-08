@@ -5,12 +5,19 @@ import XCTest
 actor FakeImporter: PhotoLibraryImporting {
     struct Import: Sendable { let fileName: String; let bytes: Data }
     private(set) var imports: [Import] = []
+    private(set) var existingAssets: Set<String> = []
+    private(set) var deletedAssets: [String] = []
     private var refusing = false
+    private var readAllowed = true
+    private var deleteError: Error?
     private var delay: Duration = .zero
 
     func refuse() { refusing = true }
     func allow() { refusing = false }
     func slow(_ delay: Duration) { self.delay = delay }
+    func setReadAllowed(_ allowed: Bool) { readAllowed = allowed }
+    func setDeleteError(_ error: Error?) { deleteError = error }
+    func removeExternally(_ id: String) { existingAssets.remove(id) }
 
     func authorize() async throws {
         if refusing { throw PhotoImportError.accessDenied }
@@ -22,7 +29,20 @@ actor FakeImporter: PhotoLibraryImporting {
         let bytes = try Data(contentsOf: url)
         try FileManager.default.removeItem(at: url)
         imports.append(Import(fileName: fileName, bytes: bytes))
-        return "asset-\(imports.count)"
+        let id = "asset-\(imports.count)"
+        existingAssets.insert(id)
+        return id
+    }
+
+    func existingAssetIDs(in identifiers: [String]) async -> Set<String>? {
+        guard readAllowed else { return nil }
+        return existingAssets.intersection(identifiers)
+    }
+
+    func deleteAsset(localIdentifier: String) async throws {
+        if let deleteError { throw deleteError }
+        existingAssets.remove(localIdentifier)
+        deletedAssets.append(localIdentifier)
     }
 }
 

@@ -60,6 +60,11 @@ struct ScorebugApp: App {
         // Each video goes to Photos named for the match it filmed (or "<Team> warmup").
         film.recordingTitle = { [preferences] in preferences.recordingTitles[$0] }
         film.onRecordingTitled = { [preferences] id, title in preferences.recordingTitles[id] = title }
+        film.onRecordingsRemoved = { [preferences] ids in
+            var titles = preferences.recordingTitles
+            for id in ids { titles.removeValue(forKey: id) }
+            preferences.recordingTitles = titles
+        }
         _camera = StateObject(wrappedValue: CameraModel(backend: backend, preferences: preferences))
         var server = try! ScoringEndpoint(ScorebugService.url.absoluteString)
         #if DEBUG

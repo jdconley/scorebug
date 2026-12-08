@@ -16,6 +16,7 @@ struct RecordingsView: View {
     @State private var sharing: URL?
     @State private var note: String?
     @State private var opening: String?
+    @State private var confirmDelete: RecordingEntry?
 
     var body: some View {
         ScrollView {
@@ -35,6 +36,7 @@ struct RecordingsView: View {
                         RecordingCard(entry: entry, matchTitle: titles[entry.id],
                                       state: RecordingRowState(entry: entry, saving: film.savingIDs.contains(entry.id)),
                                       opening: opening == entry.id,
+                                      deleting: film.deletingIDs.contains(entry.id),
                                       canSave: film.canStart,
                                       loadThumbnail: { await film.thumbnail(id: $0) }) { action in
                             Task { await run(action, entry) }
@@ -51,12 +53,31 @@ struct RecordingsView: View {
         .toolbarBackground(Theme.ground, for: .navigationBar)
         .task {
             titles = preferences.recordingTitles
-            await film.refreshRecordings()
+            await film.refreshRecordings(pruneMissingPhotos: true)
+            titles = preferences.recordingTitles
         }
-        .refreshable { await film.refreshRecordings() }
+        .refreshable {
+            await film.refreshRecordings(pruneMissingPhotos: true)
+            titles = preferences.recordingTitles
+        }
         .fullScreenCover(item: $playing) { RecordingPlayer(playback: $0) }
         .sheet(item: Binding(get: { sharing.map(IdentifiedURL.init) }, set: { sharing = $0?.url })) { item in
             ActivitySheet(items: [item.url]).ignoresSafeArea()
+        }
+        .confirmationDialog(
+            "Delete this recording?",
+            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: confirmDelete
+        ) { entry in
+            Button("Delete recording", role: .destructive) {
+                confirmDelete = nil
+                Task { await performDelete(entry) }
+            }
+            .accessibilityIdentifier("recordings.delete.confirm")
+            Button("Cancel", role: .cancel) { confirmDelete = nil }
+        } message: { _ in
+            Text("It hasn't been saved to Photos yet and will be permanently deleted.")
         }
     }
 
@@ -101,7 +122,11 @@ struct RecordingsView: View {
             defer { opening = nil }
             if let id = entry.photosAssetID {
                 do { playing = Playback(id: entry.id, asset: try await PhotosPlayback.asset(localIdentifier: id), source: nil) }
-                catch { note = "Couldn't play that video: \(error.localizedDescription)" }
+                catch PhotosPlayback.Failure.missing {
+                    await film.refreshRecordings(pruneMissingPhotos: true)
+                    titles = preferences.recordingTitles
+                    note = PhotosPlayback.Failure.missing.errorDescription
+                } catch { note = "Couldn't play that video: \(error.localizedDescription)" }
             } else if let playback = await film.playback(id: entry.id) {
                 playing = Playback(id: entry.id, asset: playback.asset, source: playback)
             } else { note = film.message }
@@ -113,11 +138,27 @@ struct RecordingsView: View {
                     let asset = try await PhotosPlayback.asset(localIdentifier: id)
                     guard let url = (asset as? AVURLAsset)?.url else { throw PhotosPlayback.Failure.missing }
                     sharing = url
+                } catch PhotosPlayback.Failure.missing {
+                    await film.refreshRecordings(pruneMissingPhotos: true)
+                    titles = preferences.recordingTitles
+                    note = PhotosPlayback.Failure.missing.errorDescription
                 } catch { note = "Couldn't share that video: \(error.localizedDescription)" }
             } else if let url = await film.shareableFile(id: entry.id) {
                 sharing = url
             } else { note = "Save this video to Photos, then share it from here or from Photos." }
+        case .delete:
+            if entry.photosAssetID != nil {
+                // PhotoKit presents its own native confirmation sheet before deleting from Photos.
+                await performDelete(entry)
+            } else {
+                confirmDelete = entry
+            }
         }
+    }
+
+    private func performDelete(_ entry: RecordingEntry) async {
+        await film.delete(id: entry.id)
+        titles = preferences.recordingTitles
     }
 }
 
@@ -136,13 +177,14 @@ private struct IdentifiedURL: Identifiable {
 /// One recording: a picture and what it was, then where its video is, with the one action that
 /// state needs. Tapping the picture or the title plays it.
 private struct RecordingCard: View {
-    enum Action { case play, save, share }
+    enum Action { case play, save, share, delete }
 
     let entry: RecordingEntry
     /// "Eagles vs Hawks", "Eagles warmup"; nil when the recording has no name.
     let matchTitle: String?
     let state: RecordingRowState
     let opening: Bool
+    let deleting: Bool
     let canSave: Bool
     let loadThumbnail: (String) async -> URL?
     let perform: (Action) -> Void
@@ -153,7 +195,7 @@ private struct RecordingCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Button { perform(.play) } label: { summary }
                 .buttonStyle(.plain)
-                .disabled(state == .unavailable)
+                .disabled(state == .unavailable || deleting)
                 .accessibilityLabel("Play \(title)")
                 .accessibilityIdentifier("recordings.play")
             Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 12)
@@ -162,6 +204,16 @@ private struct RecordingCard: View {
         .padding(14)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .opacity(state == .unavailable ? 0.7 : 1)
+        .contextMenu {
+            if state != .saving && !deleting {
+                if state != .unavailable {
+                    Button { perform(.share) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+                if canSave {
+                    Button(role: .destructive) { perform(.delete) } label: { Label("Delete", systemImage: "trash") }
+                }
+            }
+        }
         .task(id: entry.id) {
             if let url = await loadThumbnail(entry.id), let image = UIImage(contentsOfFile: url.path) {
                 thumbnail = await image.byPreparingForDisplay() ?? image
@@ -210,36 +262,47 @@ private struct RecordingCard: View {
 
     @ViewBuilder private var footer: some View {
         HStack(spacing: 10) {
-            switch state {
-            case .inPhotos:
-                status("In Photos", icon: "checkmark.circle.fill", color: Theme.ok)
-                Spacer(minLength: 0)
-                share
-            case .saving:
+            if deleting {
                 HStack(spacing: 8) {
                     ProgressView().tint(Theme.secondary).controlSize(.small)
-                    Text("Saving to Photos…").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
+                    Text("Deleting…").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
-            case .notSaved:
-                status("Not saved", icon: "exclamationmark.circle.fill", color: Theme.warn)
-                Spacer(minLength: 0)
-                save("Save to Photos")
-                share
-            case .interrupted:
-                status("Interrupted", icon: "exclamationmark.triangle.fill", color: Theme.warn)
-                Spacer(minLength: 0)
-                save("Recover")
-                share
-            case .unavailable:
-                VStack(alignment: .leading, spacing: 2) {
-                    status("Can't be read", icon: "xmark.octagon.fill", color: Theme.secondary)
-                    if let reason = entry.reason {
-                        Text(reason).font(.caption).foregroundStyle(Theme.secondary).lineLimit(3)
+            } else {
+                switch state {
+                case .inPhotos:
+                    status("In Photos", icon: "checkmark.circle.fill", color: Theme.ok)
+                    Spacer(minLength: 0)
+                    deleteButton
+                    share
+                case .saving:
+                    HStack(spacing: 8) {
+                        ProgressView().tint(Theme.secondary).controlSize(.small)
+                        Text("Saving to Photos…").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.muted)
                     }
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
+                case .notSaved:
+                    status("Not saved", icon: "exclamationmark.circle.fill", color: Theme.warn)
+                    Spacer(minLength: 0)
+                    save("Save to Photos")
+                    moreMenu
+                case .interrupted:
+                    status("Interrupted", icon: "exclamationmark.triangle.fill", color: Theme.warn)
+                    Spacer(minLength: 0)
+                    save("Recover")
+                    moreMenu
+                case .unavailable:
+                    VStack(alignment: .leading, spacing: 2) {
+                        status("Can't be read", icon: "xmark.octagon.fill", color: Theme.secondary)
+                        if let reason = entry.reason {
+                            Text(reason).font(.caption).foregroundStyle(Theme.secondary).lineLimit(3)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    deleteButton
                 }
-                Spacer(minLength: 0)
             }
         }
         .frame(minHeight: 44)
@@ -277,6 +340,34 @@ private struct RecordingCard: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Share")
         .accessibilityIdentifier("recordings.share")
+    }
+
+    private var deleteButton: some View {
+        Button { perform(.delete) } label: {
+            Image(systemName: "trash").font(.body.weight(.semibold)).foregroundStyle(Theme.secondary)
+                .frame(width: 44, height: 44)
+                .background(Theme.line, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSave)
+        .opacity(canSave ? 1 : 0.45)
+        .accessibilityLabel("Delete")
+        .accessibilityIdentifier("recordings.delete")
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button { perform(.share) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+            if canSave {
+                Button(role: .destructive) { perform(.delete) } label: { Label("Delete", systemImage: "trash") }
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+                .frame(width: 44, height: 44)
+                .background(Theme.line, in: Circle())
+        }
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("recordings.more")
     }
 
     private var title: String { matchTitle.map(Self.unbroken) ?? "Recording" }

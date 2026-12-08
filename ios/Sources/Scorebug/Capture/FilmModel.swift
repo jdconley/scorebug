@@ -44,10 +44,14 @@ struct CurrentCapture: Sendable {
     @Published private(set) var recordings: [RecordingEntry] = []
     /// Recordings being moved into Photos right now.
     @Published private(set) var savingIDs: Set<String> = []
+    /// Recordings being deleted right now.
+    @Published private(set) var deletingIDs: Set<String> = []
     /// "Eagles vs Hawks" for a recording's id, when it filmed a match. Names the file in Photos.
     var recordingTitle: ((String) -> String?)?
     /// A closed recording got its name (id, title), to keep for `recordingTitle`.
     var onRecordingTitled: ((String, String) -> Void)?
+    /// Recordings deleted by the user or pruned because they were removed from Photos.
+    var onRecordingsRemoved: (([String]) -> Void)?
     @Published private(set) var elapsedSeconds: Double = 0
     @Published private(set) var freeBytes: Int64?
     @Published private(set) var queueItems = 0
@@ -55,6 +59,7 @@ struct CurrentCapture: Sendable {
     @Published private(set) var writtenSamples = 0
     @Published private(set) var isScanning = false
     private var rescan = false
+    private var rescanPrune = false
     var canStart: Bool { state == .idle || state == .failed }
     var canStop: Bool { state == .starting || state == .recording }
     private let library: RecordingLibrary
@@ -356,19 +361,49 @@ struct CurrentCapture: Sendable {
         await pending.value
     }
 
-    func refreshRecordings() async {
+    func refreshRecordings(pruneMissingPhotos: Bool = false) async {
         // Cached rows while the camera runs: the list can't change until it stops.
         guard state == .idle || state == .failed else { return }
         // One scan at a time; a request during it (a recording just finished) scans once more.
-        guard !isScanning else { rescan = true; return }
+        guard !isScanning else {
+            rescan = true
+            rescanPrune = rescanPrune || pruneMissingPhotos
+            return
+        }
         isScanning = true
+        var shouldPrune = pruneMissingPhotos
         repeat {
             rescan = false
+            rescanPrune = false
+            if shouldPrune {
+                let pruned = await library.pruneMissingPhotos(excludingID: draft?.id)
+                if !pruned.isEmpty { onRecordingsRemoved?(pruned) }
+            }
             do { recordings = try await library.list(excludingID: draft?.id) }
             catch { notice = .problem("Recordings could not be read: \(error.localizedDescription)") }
+            shouldPrune = rescanPrune
         } while rescan
         isScanning = false
         await readFreeSpace()
+    }
+
+    /// Deletes a recording from Scorebug (and from Photos when it was already saved there).
+    func delete(id: String) async {
+        guard canStart, !savingIDs.contains(id), !deletingIDs.contains(id) else { return }
+        deletingIDs.insert(id)
+        defer { deletingIDs.remove(id) }
+        do {
+            try await library.delete(id: id)
+            notice = nil
+            onRecordingsRemoved?([id])
+            await refreshRecordings()
+        } catch PhotoDeleteError.cancelled {
+            // User cancelled the Photos confirmation sheet; leave the row and stay quiet.
+        } catch let error as PhotoDeleteError {
+            notice = .problem(error.localizedDescription)
+        } catch {
+            notice = .problem("Couldn't delete that video: \(error.localizedDescription)")
+        }
     }
 
     /// Publishes only a change worth redrawing for; this runs twice a second.

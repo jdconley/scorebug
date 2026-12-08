@@ -386,6 +386,138 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertEqual(RecordingRowState(entry: .fixture(status: .unavailable), saving: false), .unavailable)
         XCTAssertEqual(RecordingRowState(entry: .fixture(status: .unavailable), saving: true), .unavailable)
     }
+
+    func testDeleteRemovesUnsavedRecordingAndThumbnail() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: draft.id, failure: nil)
+        let thumbs = root.appendingPathComponent("Thumbnails", isDirectory: true)
+        try FileManager.default.createDirectory(at: thumbs, withIntermediateDirectories: true)
+        let thumb = thumbs.appendingPathComponent("\(draft.id).jpg")
+        try Data("jpg".utf8).write(to: thumb)
+
+        try await library.delete(id: draft.id)
+
+        let rows = try await library.list()
+        XCTAssertTrue(rows.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumb.path))
+        let deleted = await importer.deletedAssets
+        XCTAssertTrue(deleted.isEmpty)
+    }
+
+    func testDeleteRemovesUnavailableRecording() async throws {
+        let root = testRecordingRoot()
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
+        let id = UUID().uuidString
+        let broken = root.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
+        try Data("not-json".utf8).write(to: broken.appendingPathComponent("recording-status.json"))
+
+        let before = try await library.list()
+        XCTAssertEqual(before.map(\.status), [.unavailable])
+
+        try await library.delete(id: id)
+
+        let after = try await library.list()
+        XCTAssertTrue(after.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: broken.path))
+    }
+
+    func testDeleteRemovesInPhotosRecordingFromPhotosAndDisk() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: draft.id, failure: nil)
+        let assetID = try await library.saveToPhotos(id: draft.id, title: "Eagles vs Hawks")
+
+        try await library.delete(id: draft.id)
+
+        let deleted = await importer.deletedAssets
+        XCTAssertEqual(deleted, [assetID])
+        let after = try await library.list()
+        XCTAssertTrue(after.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.directory.path))
+    }
+
+    func testDeleteKeepsStubWhenPhotosDeleteIsCancelled() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: draft.id, failure: nil)
+        _ = try await library.saveToPhotos(id: draft.id, title: "Eagles vs Hawks")
+        await importer.setDeleteError(PhotoDeleteError.cancelled)
+
+        do {
+            try await library.delete(id: draft.id)
+            XCTFail("Expected PhotoDeleteError.cancelled")
+        } catch PhotoDeleteError.cancelled {
+        }
+
+        let rows = try await library.list()
+        XCTAssertEqual(rows.map(\.id), [draft.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.directory.path))
+    }
+
+    func testDeleteRefusesActiveRecording() async throws {
+        let root = testRecordingRoot()
+        let library = RecordingLibrary(rootDirectory: root, importer: FakeImporter())
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+
+        do {
+            try await library.delete(id: draft.id)
+            XCTFail("Expected activeRecording error")
+        } catch RecordingLibraryError.activeRecording {
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.directory.path))
+    }
+
+    func testPruneMissingPhotosRemovesDeletedAssetsAndKeepsRemainingAndUnsaved() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+
+        let kept = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: kept.id, failure: nil)
+        _ = try await library.saveToPhotos(id: kept.id, title: "Kept")
+
+        let gone = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: gone.id, failure: nil)
+        let goneAsset = try await library.saveToPhotos(id: gone.id, title: "Gone")
+
+        let unsaved = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: unsaved.id, failure: nil)
+
+        await importer.removeExternally(goneAsset)
+
+        let pruned = await library.pruneMissingPhotos()
+        XCTAssertEqual(pruned, [gone.id])
+
+        let remaining = Set(try await library.list().map(\.id))
+        XCTAssertEqual(remaining, [kept.id, unsaved.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.directory.path))
+    }
+
+    func testPruneMissingPhotosDoesNothingWithoutReadPermission() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+
+        let saved = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: saved.id, failure: nil)
+        let asset = try await library.saveToPhotos(id: saved.id, title: "Saved")
+        await importer.removeExternally(asset)
+        await importer.setReadAllowed(false)
+
+        let pruned = await library.pruneMissingPhotos()
+        XCTAssertTrue(pruned.isEmpty)
+        let after = try await library.list()
+        XCTAssertEqual(after.map(\.id), [saved.id])
+    }
 }
 
 extension RecordingEntry {

@@ -526,6 +526,66 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         XCTAssertEqual(source.stopCount, 1)
         XCTAssertTrue(model.canStart)
     }
+
+    func testRefreshWithPruneMissingPhotosRemovesDeletedVideosAndNotifiesRemovedIDs() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+        let kept = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: kept.id, failure: nil)
+        _ = try await library.saveToPhotos(id: kept.id, title: "Kept")
+        let gone = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: gone.id, failure: nil)
+        let goneAsset = try await library.saveToPhotos(id: gone.id, title: "Gone")
+        await importer.removeExternally(goneAsset)
+
+        let model = FilmModel(library: library, sourceFactory: { FixtureCameraSource() })
+        var removed: [String] = []
+        model.onRecordingsRemoved = { removed.append(contentsOf: $0) }
+
+        await model.refreshRecordings(pruneMissingPhotos: true)
+
+        XCTAssertEqual(model.recordings.map(\.id), [kept.id])
+        XCTAssertEqual(removed, [gone.id])
+    }
+
+    func testDeleteRemovesRecordingRefreshesListAndNotifiesRemovedID() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: draft.id, failure: nil)
+
+        let model = FilmModel(library: library, sourceFactory: { FixtureCameraSource() })
+        var removed: [String] = []
+        model.onRecordingsRemoved = { removed.append(contentsOf: $0) }
+        await model.refreshRecordings()
+        XCTAssertEqual(model.recordings.map(\.id), [draft.id])
+
+        await model.delete(id: draft.id)
+
+        XCTAssertTrue(model.recordings.isEmpty)
+        XCTAssertEqual(removed, [draft.id])
+        XCTAssertNil(model.notice)
+    }
+
+    func testDeleteCancelledInPhotosLeavesRecordingWithoutErrorBanner() async throws {
+        let root = testRecordingRoot()
+        let importer = FakeImporter()
+        let library = RecordingLibrary(rootDirectory: root, importer: importer)
+        let draft = try await library.begin(profile: ArchiveProfile(), sinkFactory: testArchiveSink)
+        try await library.finish(id: draft.id, failure: nil)
+        _ = try await library.saveToPhotos(id: draft.id, title: "Eagles vs Hawks")
+        await importer.setDeleteError(PhotoDeleteError.cancelled)
+
+        let model = FilmModel(library: library, sourceFactory: { FixtureCameraSource() })
+        await model.refreshRecordings()
+
+        await model.delete(id: draft.id)
+
+        XCTAssertEqual(model.recordings.map(\.id), [draft.id])
+        XCTAssertNil(model.notice)
+    }
 }
 
 final class FilmTestSource: CaptureSource, @unchecked Sendable {
