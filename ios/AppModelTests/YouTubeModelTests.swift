@@ -82,6 +82,44 @@ import XCTest
         XCTAssertNil(team.channel)
     }
 
+    func testOwnerDisconnectsChannelAndUnbindsTeams() async {
+        await server.addTeam("t2", name: "Cascade 15 Black", member: "p-jd", role: .owner)
+        await server.addChannel("c1", title: "Wildcats Volleyball", by: "jd@example.com", team: "t1")
+        await server.addChannel("c1", title: "Wildcats Volleyball", by: "jd@example.com", team: "t2")
+        let team1 = makeTeam("t1")
+        let team2 = makeTeam("t2")
+        await team1.load(app)
+        await app.refreshYouTubeConnections()
+        XCTAssertEqual(app.youtubeConnections.map(\.id), ["c1"])
+
+        let ok = await team1.disconnectChannel("c1", app: app)
+        XCTAssertTrue(ok)
+        XCTAssertNil(team1.channel)
+        XCTAssertTrue(team1.connections.isEmpty)
+        XCTAssertTrue(app.youtubeConnections.isEmpty)
+
+        await team2.load(app)
+        XCTAssertNil(team2.channel, "other teams using the disconnected channel are unbound too")
+        let deletes = await server.requests.filter { $0.path == "/v1/youtube/connections/c1" && $0.method == "DELETE" }
+        XCTAssertEqual(deletes.count, 1)
+    }
+
+    func testSettingsRefreshesAndDisconnectsYouTubeConnection() async {
+        await server.addChannel("c1", title: "Wildcats Volleyball", by: "jd@example.com", team: "t1")
+        await server.addChannel("c2", title: "Club Stream", by: "jd@example.com")
+        await app.refreshYouTubeConnections()
+        XCTAssertEqual(app.youtubeConnections.map(\.id), ["c1", "c2"])
+
+        let ok = await app.disconnectYouTubeConnection("c1")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(app.youtubeConnections.map(\.id), ["c2"])
+
+        // Disconnecting an already-gone connection succeeds cleanly instead of getting stuck.
+        let alreadyGone = await app.disconnectYouTubeConnection("c1")
+        XCTAssertTrue(alreadyGone)
+        XCTAssertNil(app.error)
+    }
+
     func testAMemberSeesTheChannelButCannotChangeIt() async {
         await server.addTeam("t2", name: "Summit 14 Red", member: "p-coach", role: .owner)
         await server.addTeam("t2", name: "Summit 14 Red", member: "p-jd", role: .member)

@@ -38,6 +38,7 @@ import ScorebugCore
 
     @Published private(set) var account: Account?
     @Published private(set) var me: Me?
+    @Published private(set) var youtubeConnections: [YouTubeConnection] = []
     @Published private(set) var route: Route = .welcome
     /// The route came back from storage at launch (not opened by a tap), so the camera resumes
     /// its claim rather than taking the camera back.
@@ -297,7 +298,7 @@ import ScorebugCore
 
     private func forgetAccount() {
         try? store.setValue(Account?.none, for: StoreKey.account)
-        account = nil; me = nil
+        account = nil; me = nil; youtubeConnections = []
         preferences.hasTeams = false
         settleRoute()
     }
@@ -338,7 +339,10 @@ import ScorebugCore
             }
             switch YouTubeCallback(url: callback) {
             case .ok(let ticket)?:
-                return try await client.claimYouTubeConnection(ticket: ticket, token: account.token)
+                let connection = try await client.claimYouTubeConnection(ticket: ticket, token: account.token)
+                youtubeConnections.removeAll { $0.id == connection.id }
+                youtubeConnections.append(connection)
+                return connection
             case .cancelled?:
                 return nil
             case .scopeDenied?:
@@ -356,6 +360,40 @@ import ScorebugCore
             self.error = FriendlyError.message(error)
         }
         return nil
+    }
+
+    /// Loads this person's connected YouTube channels for Settings.
+    func refreshYouTubeConnections() async {
+        guard let account else { youtubeConnections = []; return }
+        if let connections = try? await client.youtubeConnections(token: account.token) {
+            youtubeConnections = connections
+        }
+    }
+
+    /// Disconnects a YouTube channel from Scorebug: stops any live broadcast on it, revokes the
+    /// Google OAuth token on the server, and deletes the stored connection.
+    @discardableResult func disconnectYouTubeConnection(_ id: String) async -> Bool {
+        guard let account else { return false }
+        error = nil
+        do {
+            try await client.deleteYouTubeConnection(id, token: account.token)
+            youtubeConnections.removeAll { $0.id == id }
+            return true
+        } catch MatchClientError.http(404, "connection_not_found") {
+            youtubeConnections.removeAll { $0.id == id }
+            return true
+        } catch MatchClientError.unauthorized {
+            await refreshMe()
+            return false
+        } catch {
+            self.error = FriendlyError.message(error)
+            return false
+        }
+    }
+
+    /// Keeps Settings' cached YouTube list aligned when TeamModel disconnects a channel.
+    func removeCachedYouTubeConnection(_ id: String) {
+        youtubeConnections.removeAll { $0.id == id }
     }
 
     // MARK: Debug server

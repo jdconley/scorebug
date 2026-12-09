@@ -50,7 +50,9 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $joining) { JoinSheet(app: app) }
-        .sheet(isPresented: $settings) { SettingsView(app: app, camera: camera) }
+        .sheet(isPresented: $settings, onDismiss: { Task { await home.refresh(app) } }) {
+            SettingsView(app: app, camera: camera)
+        }
         .sheet(isPresented: $creatingTeam) {
             CreateTeamSheet(home: home, app: app) { id in show(id); path.append(Destination.team(id)) }
                 .presentationDetents([.medium])
