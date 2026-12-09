@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var draftName = ""
     @State private var developer = false
     @State private var adding: IdentityProvider?
+    @State private var disconnectYouTube: YouTubeConnection?
+    @State private var disconnectingYouTubeID: String?
 
     var body: some View {
         NavigationStack {
@@ -28,6 +30,7 @@ struct SettingsView: View {
                         }
                     }
                     if app.canSignOut { signInWith } else { keepTeams }
+                    if !app.youtubeConnections.isEmpty { youtubeChannels }
                     teamTools
                     if app.canSignOut { signOut }
                     deleteAccount
@@ -43,6 +46,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { app.error = nil }
+            .task { await app.refreshYouTubeConnections() }
             .alert("Your name", isPresented: $renaming) {
                 TextField("Name", text: $draftName).textInputAutocapitalization(.words)
                 Button("Save") { Task { await app.rename(draftName) } }
@@ -61,6 +65,24 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(Self.deleteMessage)
+            }
+            .alert("Disconnect \(disconnectYouTube?.channelTitle ?? "YouTube channel")?", isPresented: Binding(
+                get: { disconnectYouTube != nil },
+                set: { if !$0 { disconnectYouTube = nil } }
+            )) {
+                Button("Disconnect", role: .destructive) {
+                    guard let connection = disconnectYouTube else { return }
+                    disconnectYouTube = nil
+                    Task {
+                        disconnectingYouTubeID = connection.id
+                        _ = await app.disconnectYouTubeConnection(connection.id)
+                        disconnectingYouTubeID = nil
+                    }
+                }
+                .accessibilityIdentifier("settings.youtube.disconnect.confirm")
+                Button("Cancel", role: .cancel) { disconnectYouTube = nil }
+            } message: {
+                Text(Self.disconnectYouTubeMessage)
             }
             .sheet(isPresented: $developer) { DeveloperServerSheet(app: app) }
         }
@@ -136,6 +158,58 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings.add.\(provider.rawValue)")
         }
     }
+
+    private var youtubeChannels: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("YouTube")
+            VStack(spacing: 0) {
+                ForEach(Array(app.youtubeConnections.enumerated()), id: \.element.id) { index, connection in
+                    if index > 0 { Divider().overlay(Theme.line).padding(.leading, 64) }
+                    HStack(spacing: 12) {
+                        ChannelThumbnail(url: connection.channelThumbnail, size: 36)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(connection.channelTitle).font(.body.weight(.semibold)).lineLimit(1)
+                            Text(Self.youtubeStatus(connection.status))
+                                .font(.footnote)
+                                .foregroundStyle(connection.status == .ready ? Theme.secondary : Theme.warn)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        if disconnectingYouTubeID == connection.id {
+                            ProgressView()
+                                .frame(minWidth: 44, minHeight: 44)
+                        } else {
+                            Button(role: .destructive) { disconnectYouTube = connection } label: {
+                                Text("Disconnect").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.live)
+                                    .fixedSize()
+                                    .padding(.horizontal, 10).frame(minHeight: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(app.busy || disconnectingYouTubeID != nil)
+                            .accessibilityIdentifier("settings.youtube.disconnect.\(connection.id)")
+                        }
+                    }
+                    .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 64)
+                }
+            }
+            .card()
+            footnote("Disconnecting stops any live broadcast on that channel, revokes Scorebug's YouTube access, and deletes its stored connection right away.")
+        }
+    }
+
+    private static func youtubeStatus(_ status: YouTubeStatus) -> String {
+        switch status {
+        case .ready: "Connected"
+        case .liveDisabled: "Waiting for YouTube live"
+        case .needsReconnect: "Needs reconnecting"
+        }
+    }
+
+    static let disconnectYouTubeMessage = """
+        Scorebug stops any live broadcast on this channel, revokes its access to YouTube, and \
+        deletes the stored connection. Teams using this channel won't go live until you connect a \
+        channel again.
+        """
 
     private var teamTools: some View {
         VStack(alignment: .leading, spacing: 10) {

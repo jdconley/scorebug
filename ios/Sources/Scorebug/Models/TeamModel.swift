@@ -69,6 +69,19 @@ import ScorebugCore
         }) { await load(app) }
     }
 
+    /// Disconnects a YouTube channel from Scorebug (revokes YouTube access and removes the stored
+    /// connection). Any team streaming to it has no channel afterwards.
+    @discardableResult func disconnectChannel(_ id: String, app: AppModel) async -> Bool {
+        let disconnected = await run(app) { client, token in
+            try await client.deleteYouTubeConnection(id, token: token)
+            if self.detail?.youtube?.connectionId == id { self.detail?.youtube = nil }
+            self.connections.removeAll { $0.id == id }
+            app.removeCachedYouTubeConnection(id)
+        }
+        if disconnected { await load(app) }
+        return disconnected
+    }
+
     /// Whether this person can reconnect or re-check the team's channel: it's their connection.
     func ownsChannel(_ app: AppModel) -> Bool { channel?.connectedBy == app.account?.person.id }
 

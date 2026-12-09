@@ -202,11 +202,26 @@ private enum LinkSheet: Identifiable {
 private struct ChannelSection: View {
     @ObservedObject var app: AppModel
     @ObservedObject var model: TeamModel
+    @State private var disconnectTarget: (id: String, title: String)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("YouTube channel")
             if let channel = model.channel { current(channel) } else { none }
+        }
+        .alert("Disconnect \(disconnectTarget?.title ?? "YouTube channel")?", isPresented: Binding(
+            get: { disconnectTarget != nil },
+            set: { if !$0 { disconnectTarget = nil } }
+        )) {
+            Button("Disconnect", role: .destructive) {
+                guard let target = disconnectTarget else { return }
+                disconnectTarget = nil
+                Task { await model.disconnectChannel(target.id, app: app) }
+            }
+            .accessibilityIdentifier("team.channel.disconnect.confirm")
+            Button("Cancel", role: .cancel) { disconnectTarget = nil }
+        } message: {
+            Text(Self.disconnectMessage)
         }
     }
 
@@ -279,7 +294,17 @@ private struct ChannelSection: View {
             Button { Task { await model.connectChannel(app: app) } } label: { Label("Connect another channel", systemImage: "plus") }
             if current != nil {
                 Divider()
-                Button(role: .destructive) { Task { await model.choose(nil, app: app) } } label: { Text("Don't go live (record only)") }
+                Button { Task { await model.choose(nil, app: app) } } label: {
+                    Label("Don't go live (record only)", systemImage: "video.slash")
+                }
+                if let channel = model.channel, model.ownsChannel(app) {
+                    Button(role: .destructive) {
+                        disconnectTarget = (channel.connectionId, channel.channelTitle)
+                    } label: {
+                        Label("Disconnect from Scorebug", systemImage: "xmark.circle")
+                    }
+                    .accessibilityIdentifier("team.channel.disconnect")
+                }
             }
         } label: {
             HStack {
@@ -305,6 +330,8 @@ private struct ChannelSection: View {
                 : "YouTube needs reconnecting. Ask the person who connected it, or pick another channel."
         }
     }
+
+    private static let disconnectMessage = SettingsView.disconnectYouTubeMessage
 }
 
 struct ChannelThumbnail: View {

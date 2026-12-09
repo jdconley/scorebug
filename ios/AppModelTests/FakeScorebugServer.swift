@@ -391,6 +391,14 @@ actor FakeScorebugServer {
             if entry.connection.status == .liveDisabled { entry.connection.status = .ready }
             connections[p[2]] = entry
             return (200, ["connection": encode(entry.connection), "serverTime": now()])
+        case ("DELETE", let p) where p.count == 3 && p[0] == "youtube" && p[1] == "connections":
+            guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
+            guard let entry = connections[p[2]], entry.personId == person.id else { return (404, ["error": "connection_not_found"]) }
+            connections.removeValue(forKey: p[2])
+            for (teamId, connectionId) in teamChannels where connectionId == p[2] {
+                teamChannels[teamId] = nil
+            }
+            return (204, [:])
         case ("PUT", let p) where p.count == 3 && p[0] == "teams" && p[2] == "youtube":
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             guard let role = teams[p[1]]?.roles[person.id] else { return (404, ["error": "team_not_found"]) }
