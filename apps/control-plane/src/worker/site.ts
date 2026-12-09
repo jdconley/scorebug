@@ -143,6 +143,12 @@ const STYLE = raw(`${TOKENS}
   .button.apple { background: #fff; color: #000; }
   .card .button.google, .card .button.secondary { border: 1px solid var(--line); }
   .button.google { background: var(--raised); color: var(--text); }
+  .button.danger { background: var(--live); color: #fff; }
+  .summary { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
+  .summary li { margin: 0; padding: 12px 14px; background: var(--raised);
+    border: 1px solid var(--line); border-radius: 14px; font-size: 15px; line-height: 1.4;
+    color: var(--muted); }
+  .summary strong { color: var(--text); }
   .hint { margin: 4px 0 0; font-size: 14px; line-height: 1.4; color: var(--secondary);
     text-align: center; }
   .cancel { justify-self: center; margin-top: 2px; padding: 12px 20px; border: 0; border-radius: 12px;
@@ -454,13 +460,15 @@ const support = (c: Context<AppEnv>) =>
 
       <h2>How do I delete my account and data?</h2>
       <p>
-        In the app, open Settings and tap <strong>Delete account</strong>. Your account, your
-        YouTube connections and teams only you are on are deleted right away; teams with other
-        people keep going without you. Recordings on your iPhone stay there. Can't use the app?
-        Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> from the address you sign in
-        with, and we delete your account and stored YouTube data within 7 calendar days. You can
-        also remove Scorebug's access to your Google account and YouTube channel at any time at
-        <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>. The
+        In the app, open Settings and tap <strong>Delete account</strong>, or delete it directly on
+        the web at <a href="/account/delete">scorebug.live/account/delete</a> using Apple or Google.
+        Your account, your YouTube connections and teams only you are on are deleted right away;
+        teams with other people keep going without you. Recordings on your iPhone stay there. You
+        can also remove Scorebug's access to your Google account and YouTube channel at any time at
+        <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>, and Scorebug
+        automatically deletes stored YouTube data for revoked grants within 24 hours. Need help
+        deleting a device-only account? Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
+        and we complete manual requests within 7 calendar days. The
         <a href="/privacy">privacy policy</a> has the details.
       </p>
 

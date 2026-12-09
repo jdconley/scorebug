@@ -1,5 +1,7 @@
 import { env as workerEnv } from 'cloudflare:test';
 import { beforeEach, expect, it } from 'vitest';
+import { mediaAdapters } from '../src/worker/media-adapters.js';
+import { sweep } from '../src/worker/sweep.js';
 import { realYouTube } from '../src/worker/youtube.js';
 import { resetFakes, type Fakes } from './fake-media.js';
 import {
@@ -182,4 +184,81 @@ it('owners pick one of their own connections as the team channel; members see it
   expect((await put(owner.token, theirs.connection.id)).status).toBe(404);
   const cleared = await put(owner.token, null);
   expect((await body(cleared)).youtube).toBeNull();
+});
+
+it('deleting a connection revokes its Google refresh token and unbinds the team', async () => {
+  const owner = await liveReadyTeam(h);
+  const removed = await h.call(`/v1/youtube/connections/${owner.connectionId}`, {
+    method: 'DELETE',
+    headers: h.auth(owner.token),
+  });
+  expect(removed.status).toBe(204);
+  expect(h.google.revoked).toHaveLength(1);
+  expect(
+    await workerEnv.DB.prepare('SELECT COUNT(*) AS n FROM youtube_connections').first<{
+      n: number;
+    }>(),
+  ).toEqual({ n: 0 });
+  const view = await body(
+    await h.call(`/v1/teams/${owner.teamId}`, { headers: h.auth(owner.token) }),
+  );
+  expect(view.youtube).toBeNull();
+});
+
+it('deleting a connection still succeeds when Google revoke fails', async () => {
+  const owner = await liveReadyTeam(h);
+  h.google.revokeFails = true;
+  const removed = await h.call(`/v1/youtube/connections/${owner.connectionId}`, {
+    method: 'DELETE',
+    headers: h.auth(owner.token),
+  });
+  expect(removed.status).toBe(204);
+  expect(
+    await workerEnv.DB.prepare('SELECT COUNT(*) AS n FROM youtube_connections').first<{
+      n: number;
+    }>(),
+  ).toEqual({ n: 0 });
+});
+
+it('daily sweep deletes externally revoked YouTube connections and expired grants while keeping active ones', async () => {
+  const revokedOwner = await ownerWithTeam(h, 'revoked@example.com');
+  const revokedClaim = await connectYouTube(h, revokedOwner.token, {
+    refreshToken: 'refresh-revoked',
+  });
+  const revokedId = (await body(revokedClaim.claimed)).connection.id as string;
+  await h.call(`/v1/teams/${revokedOwner.teamId}/youtube`, {
+    method: 'PUT',
+    headers: { ...h.auth(revokedOwner.token), 'content-type': 'application/json' },
+    body: JSON.stringify({ connectionId: revokedId }),
+  });
+
+  const activeOwner = await ownerWithTeam(h, 'active@example.com');
+  const activeClaim = await connectYouTube(h, activeOwner.token, {
+    refreshToken: 'refresh-active',
+  });
+  const activeId = (await body(activeClaim.claimed)).connection.id as string;
+
+  // Create an unclaimed grant that expires before the sweep runs.
+  const started = await body(
+    await h.json('/v1/youtube/connect', {}, { headers: h.auth(activeOwner.token) }),
+  );
+  const state = new URL(started.url).searchParams.get('state')!;
+  const code = h.google.youtubeGrant({ refreshToken: 'refresh-unclaimed' });
+  await h.call(`/v1/auth/google/callback?${new URLSearchParams({ code, state })}`);
+
+  // User revokes Scorebug at myaccount.google.com/permissions.
+  fakes.youtube.revoked.add('refresh-revoked');
+
+  const result = await sweep(workerEnv, mediaAdapters(workerEnv), h.clock.now + 15 * 60 * 1000);
+  expect(result.revokedConnections).toBe(1);
+  expect(result.expiredGrants).toBe(1);
+
+  const remaining = await workerEnv.DB.prepare('SELECT id FROM youtube_connections').all<{
+    id: string;
+  }>();
+  expect(remaining.results.map((r) => r.id)).toEqual([activeId]);
+  const teamView = await body(
+    await h.call(`/v1/teams/${revokedOwner.teamId}`, { headers: h.auth(revokedOwner.token) }),
+  );
+  expect(teamView.youtube).toBeNull();
 });

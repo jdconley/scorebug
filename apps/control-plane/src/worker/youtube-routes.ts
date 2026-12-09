@@ -171,11 +171,23 @@ export function youtubeRoutes(
   });
 
   app.delete('/connections/:id', async (c) => {
-    const removed = await channels(c, c.var.directory.now).remove(
-      c.var.person.id,
-      c.req.param('id'),
-    );
-    return removed ? c.body(null, 204) : c.json({ error: 'connection_not_found' }, 404);
+    const store = channels(c, c.var.directory.now);
+    const id = c.req.param('id');
+    const row = await store.connection(id);
+    if (!row || row.person_id !== c.var.person.id)
+      return c.json({ error: 'connection_not_found' }, 404);
+    for (const teamId of await store.teamsOnConnection(row.id))
+      await c.env.TEAM.getByName(teamId).releaseConnections(teamId, [row.id]);
+    const refreshToken = await store.refreshToken(row);
+    if (refreshToken) {
+      try {
+        await google.revoke(refreshToken);
+      } catch (error) {
+        console.warn('google_revoke_failed', String(error));
+      }
+    }
+    await store.remove(c.var.person.id, row.id);
+    return c.body(null, 204);
   });
   return app;
 }

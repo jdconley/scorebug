@@ -93,24 +93,27 @@ export const privacyBody = (contact: string) => html`
   <h2>Removing access and deleting your data</h2>
   <ul>
     <li>
+      Delete your Scorebug account right away in the app (Settings, then
+      <strong>Delete account</strong>) or on the web at
+      <a href="/account/delete">scorebug.live/account/delete</a> by signing in with Apple or Google.
+      We delete your account immediately, sign you out on every device, revoke and delete your
+      YouTube connections and Sign in with Apple's access, disconnect any AI agents, and stop any
+      match streaming to your channel. Teams only you are on are deleted with their matches; on
+      teams with other people you're removed, and if you were the only owner, the longest-standing
+      member becomes owner. Recordings on your iPhone stay there until you delete them.
+    </li>
+    <li>
       Remove Scorebug's access to your Google account and YouTube channel at any time at
       <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>. Scorebug then can't
-      reach your channel, and any stored YouTube authorized data is deleted as soon as possible and
-      within 7 calendar days. Stop using Sign in with Apple for Scorebug in your iPhone's Settings,
-      under your name, then Sign in with Apple.
+      reach your channel, and our daily cleanup detects revoked grants and deletes all stored
+      YouTube authorized data automatically within 24 hours (and always within 7 calendar days).
+      Stop using Sign in with Apple for Scorebug in your iPhone's Settings, under your name, then
+      Sign in with Apple.
     </li>
     <li>
-      Delete your Scorebug account in the app: Settings, then <strong>Delete account</strong>. It
-      happens right away. We delete your account, sign you out on every device, revoke and delete
-      your YouTube connections and Sign in with Apple's access, and stop any match streaming to your
-      channel. Teams only you are on are deleted with their matches; on teams with other people
-      you're removed, and if you were the only owner, the longest-standing member becomes owner.
-      Recordings on your iPhone stay there until you delete them.
-    </li>
-    <li>
-      Can't use the app? Email <a href="mailto:${contact}">${contact}</a> from the address you sign
-      in with. We delete your account and all stored YouTube authorized data the same way as soon as
-      possible and within 7 calendar days, and confirm by email.
+      Need help deleting a device-only account without the iPhone? Email
+      <a href="mailto:${contact}">${contact}</a>, and we complete any manual deletion request as
+      soon as possible and within 7 calendar days, and confirm by email.
     </li>
   </ul>
 

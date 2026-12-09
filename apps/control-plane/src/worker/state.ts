@@ -11,6 +11,18 @@ export type OAuthState =
       exp: number;
     }
   | {
+      /** Web self-service account deletion via Google (account-delete.ts). */
+      challenge: string;
+      purpose: 'delete';
+      exp: number;
+    }
+  | {
+      /** Web self-service account deletion via Apple (account-delete.ts). */
+      challenge: string;
+      purpose: 'delete_apple';
+      exp: number;
+    }
+  | {
       /** A YouTube channel connection started by this signed-in person. The grant it
        * returns is claimed only by that person's own session (see youtube-routes.ts). */
       purpose: 'youtube';
@@ -39,18 +51,39 @@ export function signState(secret: string, s: OAuthState): string {
   return `${payload}.${mac(secret, payload)}`;
 }
 
-export function verifyState(secret: string, raw: string, now: number): OAuthState | null {
+function parseSignedState(secret: string, raw: string): Record<string, unknown> | null {
   const [payload, signature, extra] = raw.split('.');
   if (!payload || !signature || extra !== undefined) return null;
   const expected = Buffer.from(mac(secret, payload));
   const given = Buffer.from(signature);
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  let value: unknown;
   try {
-    value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }
+}
+
+/** Purpose of a state our server signed, even after expiry, so a callback can route an expired
+ * sign-in back to the right error page. Null for tampered or third-party states. */
+export function signedStatePurpose(secret: string, raw: string): OAuthState['purpose'] | null {
+  const purpose = parseSignedState(secret, raw)?.purpose;
+  if (
+    purpose === 'app' ||
+    purpose === 'admin' ||
+    purpose === 'delete' ||
+    purpose === 'delete_apple' ||
+    purpose === 'youtube' ||
+    purpose === 'agent'
+  )
+    return purpose;
+  return null;
+}
+
+export function verifyState(secret: string, raw: string, now: number): OAuthState | null {
+  const value = parseSignedState(secret, raw);
+  if (!value) return null;
   const s = value as Partial<OAuthState & { challenge: string; person: string; upstream: string }>;
   if (s.purpose === 'agent')
     return typeof s.upstream === 'string' &&
@@ -69,7 +102,10 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
   if (
     typeof s.challenge !== 'string' ||
     !CHALLENGE_PATTERN.test(s.challenge) ||
-    (s.purpose !== 'app' && s.purpose !== 'admin') ||
+    (s.purpose !== 'app' &&
+      s.purpose !== 'admin' &&
+      s.purpose !== 'delete' &&
+      s.purpose !== 'delete_apple') ||
     typeof s.exp !== 'number' ||
     s.exp <= now
   )
