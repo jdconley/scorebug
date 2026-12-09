@@ -2,7 +2,7 @@
 // handling changes (what's stored, who processes it, how long it's kept), update these too.
 import { html } from 'hono/html';
 
-export const LEGAL_UPDATED = 'December 7, 2026';
+export const LEGAL_UPDATED = 'December 9, 2026';
 
 const GOOGLE_PRIVACY = 'https://policies.google.com/privacy';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';
@@ -95,7 +95,8 @@ export const privacyBody = (contact: string) => html`
     <li>
       Remove Scorebug's access to your Google account and YouTube channel at any time at
       <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>. Scorebug then can't
-      reach your channel. Stop using Sign in with Apple for Scorebug in your iPhone's Settings,
+      reach your channel, and any stored YouTube authorized data is deleted as soon as possible and
+      within 7 calendar days. Stop using Sign in with Apple for Scorebug in your iPhone's Settings,
       under your name, then Sign in with Apple.
     </li>
     <li>
@@ -108,7 +109,8 @@ export const privacyBody = (contact: string) => html`
     </li>
     <li>
       Can't use the app? Email <a href="mailto:${contact}">${contact}</a> from the address you sign
-      in with. We delete your account the same way within 30 days, and confirm by email.
+      in with. We delete your account and all stored YouTube authorized data the same way as soon as
+      possible and within 7 calendar days, and confirm by email.
     </li>
   </ul>
 

@@ -458,8 +458,8 @@ const support = (c: Context<AppEnv>) =>
         YouTube connections and teams only you are on are deleted right away; teams with other
         people keep going without you. Recordings on your iPhone stay there. Can't use the app?
         Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> from the address you sign in
-        with, and we delete it within 30 days. You can also remove Scorebug's access to your Google
-        account and YouTube channel at any time at
+        with, and we delete your account and stored YouTube data within 7 calendar days. You can
+        also remove Scorebug's access to your Google account and YouTube channel at any time at
         <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>. The
         <a href="/privacy">privacy policy</a> has the details.
       </p>

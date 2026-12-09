@@ -88,7 +88,8 @@ describe('support page', () => {
     expect(body).toContain('Invite scorer');
     expect(body).toContain('Join with a code');
     expect(body).toContain('<strong>Delete account</strong>');
-    expect(body).toMatch(/within 30\s+days/);
+    expect(body).toMatch(/within 7\s+calendar\s+days/);
+    expect(body).not.toMatch(/30\s+days/);
     expect(body).toContain('href="https://myaccount.google.com/permissions"');
     expect(body).toContain('mailto:jd.conley@gmail.com');
     expect(body).not.toMatch(BETA_WORDS);
@@ -113,7 +114,9 @@ describe('privacy policy', () => {
     expect(body).toContain('<strong>Delete account</strong>');
     expect(body).toMatch(/longest-standing member becomes owner/);
     expect(body).toContain('mailto:jd.conley@gmail.com');
-    expect(body).toContain('Last updated December 7, 2026');
+    expect(body).toMatch(/within 7\s+calendar\s+days/);
+    expect(body).not.toMatch(/30\s+days/);
+    expect(body).toContain('Last updated December 9, 2026');
     expect(body).not.toMatch(BETA_WORDS);
   });
 });
