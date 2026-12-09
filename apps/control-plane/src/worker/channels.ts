@@ -90,6 +90,15 @@ export class Channels {
     return row ? open(this.secret, REFRESH_TOKEN, row.refresh_token_enc) : null;
   }
 
+  /** Deletes unclaimed grants whose TTL passed; called by the daily sweep. */
+  async purgeExpiredGrants(): Promise<number> {
+    const result = await this.db
+      .prepare('DELETE FROM youtube_grants WHERE expires_at<=?')
+      .bind(this.now())
+      .run();
+    return result.meta.changes ?? 0;
+  }
+
   // ------------------------------------------------------------- connections
 
   async saveConnection(input: {
@@ -171,6 +180,33 @@ export class Channels {
         id,
       )
       .run();
+  }
+
+  /** Every stored YouTube connection across all accounts, for daily revocation checks. */
+  async allConnections(): Promise<ConnectionRow[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM youtube_connections ORDER BY created_at')
+      .all<ConnectionRow>();
+    return results;
+  }
+
+  /** Teams bound to a specific YouTube connection. */
+  async teamsOnConnection(connectionId: string): Promise<string[]> {
+    const { results } = await this.db
+      .prepare('SELECT id FROM teams WHERE youtube_connection_id=?')
+      .bind(connectionId)
+      .all<{ id: string }>();
+    return results.map((row) => row.id);
+  }
+
+  /** Deletes a connection by ID (used when Google reports the grant was revoked). */
+  async removeById(id: string): Promise<void> {
+    await this.db.batch([
+      this.db
+        .prepare('UPDATE teams SET youtube_connection_id=NULL WHERE youtube_connection_id=?')
+        .bind(id),
+      this.db.prepare('DELETE FROM youtube_connections WHERE id=?').bind(id),
+    ]);
   }
 
   /** Removes a person's connection; teams that streamed to it have no channel afterwards. */

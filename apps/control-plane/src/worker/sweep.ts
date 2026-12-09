@@ -1,19 +1,28 @@
-import { SLOT_STALE_MS } from './channels.js';
+import { Channels, SLOT_STALE_MS } from './channels.js';
 import type { Env } from './env.js';
 import type { MediaAdapters } from './media-adapters.js';
 import { parseInputName } from './stream.js';
+import { YouTubeError } from './youtube.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** An input this new may be mid-create in its team object; leave it for tomorrow. */
 const INPUT_GRACE_MS = 60 * 60 * 1000;
 
-export type SweepResult = { teams: number; deletedInputs: number; failedTeams: number };
+export type SweepResult = {
+  teams: number;
+  deletedInputs: number;
+  failedTeams: number;
+  revokedConnections: number;
+  expiredGrants: number;
+};
 
 /**
- * Daily backstop for the team objects' own guards. Visits every team that could have
- * something running (a live slot, a recent match, or a Stream input named for it), lets it
- * apply its guards and stop an orphaned container, then deletes Stream inputs the team does
- * not keep (leftover per-match inputs; each team's persistent camera and view inputs stay). Every orphan it finds is logged as an error, which is the alert.
+ * Daily backstop for the team objects' own guards, plus YouTube API Services revocation cleanup.
+ * - Visits every team that could have something running, stops orphaned containers, and deletes
+ *   leftover per-match Stream inputs.
+ * - Checks every stored YouTube connection against Google's OAuth token endpoint (0 YouTube Data
+ *   API quota) and deletes any connection whose grant was revoked at myaccount.google.com/permissions
+ *   so revoked YouTube authorized data is removed within 24 hours (well inside Google's 7-day rule).
  */
 export async function sweep(
   env: Env,
@@ -67,5 +76,42 @@ export async function sweep(
   await env.DB.prepare('DELETE FROM live_slots WHERE renewed_at<?')
     .bind(now - SLOT_STALE_MS)
     .run();
-  return { teams: teams.size, deletedInputs, failedTeams: unreachable.size };
+
+  const store = new Channels(env.DB, env.SERVER_SECRET, () => now);
+  const expiredGrants = await store.purgeExpiredGrants();
+  let revokedConnections = 0;
+  for (const row of await store.allConnections()) {
+    const refreshToken = await store.refreshToken(row);
+    let revoked = !refreshToken;
+    if (refreshToken) {
+      try {
+        await adapters.youtube.accessToken(refreshToken);
+      } catch (error) {
+        if (error instanceof YouTubeError && error.code === 'invalid_grant') {
+          revoked = true;
+        } else {
+          console.warn('sweep_youtube_check_failed', row.id, String(error));
+        }
+      }
+    }
+    if (!revoked) continue;
+    for (const teamId of await store.teamsOnConnection(row.id)) {
+      try {
+        await env.TEAM.getByName(teamId).releaseConnections(teamId, [row.id]);
+      } catch (error) {
+        console.warn('sweep_release_connection_failed', teamId, row.id, String(error));
+      }
+    }
+    await store.removeById(row.id);
+    revokedConnections++;
+    console.log('sweep_revoked_youtube_deleted', row.id);
+  }
+
+  return {
+    teams: teams.size,
+    deletedInputs,
+    failedTeams: unreachable.size,
+    revokedConnections,
+    expiredGrants,
+  };
 }

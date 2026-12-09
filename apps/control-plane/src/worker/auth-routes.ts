@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { deleteAccount } from './account.js';
+import type { DeleteGoogleCallback } from './account-delete.js';
 import { AttestationError, type DeviceAttestation } from './app-attest.js';
 import { AppleSignInError, type AppleSignIn } from './apple.js';
 import { issueSession, linkIdentity } from './link.js';
@@ -15,6 +16,7 @@ import {
   normalizeEmail,
   sha256Base64url,
   signChallenge,
+  signedStatePurpose,
   signState,
   STATE_TTL_MS,
   verifyChallenge,
@@ -49,7 +51,7 @@ export const callbackUrl = (env: Env) => `${env.PUBLIC_URL}/v1/auth/google/callb
 
 export type SignInOutcome = { status: 'ok'; person: Person } | { status: 'cancelled' | 'error' };
 
-export type SignInState = Exclude<OAuthState, { purpose: 'youtube' | 'agent' }>;
+export type SignInState = Extract<OAuthState, { purpose: 'app' | 'admin' }>;
 /** What the callback does with a signed-in admin browser; set up by the admin page. */
 export type AdminCallback = (
   c: Parameters<MiddlewareHandler<AppEnv>>[0],
@@ -75,6 +77,7 @@ export function authRoutes(
   admin?: AdminCallback,
   youtube?: YouTubeCallback,
   agent?: AgentCallback,
+  deleteAccountGoogle?: DeleteGoogleCallback,
 ) {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => (await limited(c, c.env.AUTH_LIMIT, 'auth')) ?? next());
@@ -185,16 +188,22 @@ export function authRoutes(
   });
 
   app.get('/google/callback', async (c) => {
-    const verified = verifyState(
-      c.env.SERVER_SECRET,
-      c.req.query('state') ?? '',
-      c.var.directory.now(),
-    );
-    // One registered redirect URI serves sign-in, channel connections and agent sign-in.
+    const rawState = c.req.query('state') ?? '';
+    const verified = verifyState(c.env.SERVER_SECRET, rawState, c.var.directory.now());
+    // One registered redirect URI serves sign-in, channel connections, agent sign-in and web delete.
     if (verified?.purpose === 'youtube')
       return youtube ? youtube(c, verified) : c.json({ error: 'invalid_request' }, 400);
     if (verified?.purpose === 'agent')
       return agent ? agent(c, verified) : c.json({ error: 'invalid_request' }, 400);
+    if (verified?.purpose === 'delete')
+      return deleteAccountGoogle
+        ? deleteAccountGoogle(c, verified)
+        : c.json({ error: 'invalid_request' }, 400);
+    if (verified?.purpose === 'delete_apple') return c.json({ error: 'invalid_request' }, 400);
+    if (!verified && signedStatePurpose(c.env.SERVER_SECRET, rawState) === 'delete')
+      return deleteAccountGoogle
+        ? deleteAccountGoogle(c, null)
+        : c.json({ error: 'invalid_request' }, 400);
     const state = verified;
     const toApp = (status: SignInOutcome['status'], ticket?: string) => {
       const query = new URLSearchParams({ status });

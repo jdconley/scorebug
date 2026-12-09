@@ -9,11 +9,13 @@ const SLUG_MAX = 40;
 
 /** Paths the site serves; a team can never take one. */
 export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  'account',
   'admin',
   'api',
   'app',
   'assets',
   'auth',
+  'delete',
   'favicon.ico',
   'fonts',
   'healthz',

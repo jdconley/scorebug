@@ -13,13 +13,14 @@ import {
   type ResumedUpstream,
 } from '@cloudflare/workers-oauth-provider';
 import { Hono, type Context } from 'hono';
+import type { DeleteAppleCallback } from './account-delete.js';
 import { AGENT_SCOPES, agentLimit, agentOAuth, type AgentProps } from './agent-oauth.js';
 import { consentPage, errorPage, noAccountPage, render, type ErrorKind } from './agent-pages.js';
 import { AppleSignInError, type AppleSignIn } from './apple.js';
 import { callbackUrl, SIGN_IN_SCOPES, type AgentCallback } from './auth-routes.js';
 import type { AppEnv, Env } from './env.js';
 import { GoogleOAuthError, type GoogleOAuth } from './google.js';
-import { signState, STATE_TTL_MS } from './state.js';
+import { signedStatePurpose, signState, STATE_TTL_MS, verifyState } from './state.js';
 
 type Provider = 'apple' | 'google';
 /** Saved with the approved request by beginUpstream, so a callback finishes only its own leg. */
@@ -136,7 +137,11 @@ export const agentGoogleCallback =
   };
 
 /** GET/POST /authorize and the Apple callback. Mount before agentOAuthRoutes (/oauth/*). */
-export function agentAuthorizeRoutes(google: GoogleOAuth, apple: AppleSignIn) {
+export function agentAuthorizeRoutes(
+  google: GoogleOAuth,
+  apple: AppleSignIn,
+  deleteAccountApple?: DeleteAppleCallback,
+) {
   const app = new Hono<AppEnv>();
 
   // GET too: every page view writes a consent transaction to KV.
@@ -206,6 +211,16 @@ export function agentAuthorizeRoutes(google: GoogleOAuth, apple: AppleSignIn) {
   });
 
   app.get('/oauth/apple/callback', agentLimit('apple'), async (c) => {
+    const rawState = c.req.query('state') ?? '';
+    const verified = verifyState(c.env.SERVER_SECRET, rawState, c.var.directory.now());
+    if (verified?.purpose === 'delete_apple' && deleteAccountApple)
+      return deleteAccountApple(c, verified);
+    if (
+      !verified &&
+      deleteAccountApple &&
+      signedStatePurpose(c.env.SERVER_SECRET, rawState) === 'delete_apple'
+    )
+      return deleteAccountApple(c, null);
     let resumed: ResumedUpstream<Upstream>;
     try {
       resumed = await agentOAuth(c.env).helpers.finishUpstream<Upstream>(c.req.raw);
