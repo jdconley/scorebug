@@ -11,7 +11,7 @@ import type { AppEnv } from './env.js';
 import { privacyBody, termsBody } from './site-legal.js';
 import { normalizeTeamInviteCode } from './state.js';
 
-export const CONTACT_EMAIL = 'jd.conley@gmail.com';
+export const CONTACT_EMAIL = 'hello@conleychaos.com';
 export const APP_ID = 'B222J9J7B8.live.scorebug.app';
 const YOUTUBE_FEATURES = 'https://www.youtube.com/features';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';

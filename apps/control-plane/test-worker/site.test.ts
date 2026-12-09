@@ -93,7 +93,8 @@ describe('support page', () => {
     expect(body).toMatch(/within 7\s+calendar\s+days/);
     expect(body).not.toMatch(/30\s+days/);
     expect(body).toContain('href="https://myaccount.google.com/permissions"');
-    expect(body).toContain('mailto:jd.conley@gmail.com');
+    expect(body).toContain('mailto:hello@conleychaos.com');
+    expect(body).not.toContain('jd.conley@gmail.com');
     expect(body).not.toMatch(BETA_WORDS);
   });
 });
@@ -116,7 +117,8 @@ describe('privacy policy', () => {
     expect(body).toContain('<strong>Delete account</strong>');
     expect(body).toContain('href="/account/delete"');
     expect(body).toMatch(/longest-standing\s+member becomes owner/);
-    expect(body).toContain('mailto:jd.conley@gmail.com');
+    expect(body).toContain('mailto:hello@conleychaos.com');
+    expect(body).not.toContain('jd.conley@gmail.com');
     expect(body).toMatch(/within 24\s+hours/);
     expect(body).toMatch(/within 7\s+calendar\s+days/);
     expect(body).not.toMatch(/30\s+days/);
