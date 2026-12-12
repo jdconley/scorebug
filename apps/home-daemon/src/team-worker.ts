@@ -20,6 +20,7 @@ const STATS_EVERY = 30;
 
 export type WorkerCamera = CompositorCamera & {
   readonly connected: boolean;
+  readonly playoutStats: CameraSource['playoutStats'];
   start(): void;
   stop(): Promise<void>;
 };
@@ -316,6 +317,7 @@ export class TeamWorker {
       written: run.compositor.written,
       dropped: run.encoder.dropped,
       skipped: run.compositor.skipped,
+      cameraPlayout: run.camera.playoutStats,
       camera: run.camera.connected ? 'connected' : 'absent',
     };
   }

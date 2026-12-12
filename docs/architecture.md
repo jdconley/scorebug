@@ -120,9 +120,9 @@ it or changes "Show camera between matches". Starting needs no camera and no You
 The container runs the team stream worker (`apps/home-daemon`) from the start to the end of the
 stream:
 
-1. A decoder FFmpeg turns the camera input into raw frames and sound at the output size. It is
-   the only part that restarts when the camera drops: a lost or replaced phone just shows as
-   "absent".
+1. FFmpeg decodes the camera at the output size. A bounded jitter buffer holds 500 ms of
+   video and matching PCM sound for the compositor to play in order. Only the decoder restarts
+   when the camera drops. A lost or replaced phone shows as "absent".
 2. A compositor in Node runs a 30 fps clock. Each frame is the camera, or the dead-time
    background (`src/media/dead-time.ts`) when the camera is absent or hidden between matches,
    with the scorebug or the "Next" card blended on top. The dead-time background is a
@@ -132,7 +132,7 @@ stream:
    It restarts only if it exits or stalls.
 
 The output never restarts for a point, a new match or a lost camera. Scene changes go through
-`SCORE_DELAY_MS` (3 s), so the score lines up with Stream's intake delay. The worker polls
+the intake delay (`SCORE_DELAY_MS`, 3 s) plus the 500 ms camera buffer. The worker polls
 `GET /v1/worker/state` for the scene and camera URL, and reports its output and camera state
 about every 2 seconds.
 

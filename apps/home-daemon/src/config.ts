@@ -5,7 +5,7 @@ const schema = z.object({
   CONTROL_PLANE_URL: z.string().url(),
   HOME_TOKEN: z.string().min(16),
   VIDEO_PROFILE: z.enum(['240p30', '360p30', '540p30', '720p30', '1080p30']).default('1080p30'),
-  /** Hold every scene change this long so it lines up with the delayed camera. */
+  /** Intake delay before the worker adds its camera buffer. */
   SCORE_DELAY_MS: z.coerce.number().int().min(0).max(5000).default(3000),
   FFMPEG_PATH: z.string().min(1).default('ffmpeg'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),

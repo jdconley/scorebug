@@ -87,10 +87,9 @@ function fakeCamera(connected = true) {
   const camera = {
     connected,
     taken: 0,
-    latestFrame: () => (camera.connected ? frame : null),
-    takeAudio: (bytes: number) => {
+    takeFrame: () => {
       camera.taken++;
-      return Buffer.alloc(bytes, camera.connected ? 7 : 0);
+      return camera.connected ? { frame, audio: Buffer.alloc(6400, 7) } : null;
     },
   };
   return camera;
@@ -160,7 +159,7 @@ describe('Compositor', () => {
       expect(frame.every((byte) => byte === 50)).toBe(true);
       expect(audio.every((byte) => byte === 0)).toBe(true);
     }
-    // The camera's sound is drained even when unused, so it is fresh when it returns.
+    // The camera's video and sound are drained even when unused, so it is fresh when it returns.
     expect(camera.taken).toBe(30);
   });
 
