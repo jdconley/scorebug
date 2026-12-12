@@ -19,7 +19,7 @@
     "role": "camera",
     "movedTo": null,
     "epoch": 2,
-    "publishUrl": "srt://live.cloudflare.example:778?passphrase=fixture&streamid=fixture-camera-publish&latency=2000",
+    "publishUrl": "srt://live.cloudflare.example:778?passphrase=fixture&streamid=fixture-camera-publish&latency=4000",
     "onAir": {
       "matchId": "fixture-game",
       "title": "Spikers vs Diggers"

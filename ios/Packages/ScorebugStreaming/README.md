@@ -8,7 +8,7 @@ The iPhone app's SRT publisher, built on the vendored HaishinKit and SRTHaishinK
 appends capture samples, switches the encoder profile while live, and reports SRT sender statistics:
 packets sent, retransmitted and dropped, send-buffer milliseconds, round-trip time and send rate.
 `stop()` is final, so make a new publisher for each attempt. Stopping drains the send queue under
-`SRTStopPolicy` (6 seconds in all, with a 500 ms downstream allowance) before it closes.
+`SRTStopPolicy` (8 seconds maximum, including the negotiated peer delay and 500 ms downstream allowance) before it closes.
 
 The app wraps the publisher in `ScorebugMedia.PublishingSession`, which bounds queued media and
 drops the oldest samples rather than slow the recording. `ScorebugCore.QualityLadder` decides the

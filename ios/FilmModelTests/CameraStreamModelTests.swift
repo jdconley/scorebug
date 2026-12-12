@@ -318,6 +318,23 @@ import XCTest
         XCTAssertEqual(model.status, .live)
     }
 
+    func testLiveEncoderRecoversDespiteIsolatedResendBursts() async throws {
+        let model = makeModel()
+        let context = CurrentCapture(id: "hd", startedAt: "2026-11-15T00:00:00Z", tap: PublishingTap(),
+                                     profile: ArchiveProfile(CameraFormat(resolution: .hd1080)))
+        await goLive(model, context)
+        for _ in 0..<8 { await tick(model, bufferMs: 1500) }
+        XCTAssertEqual(model.quality, .p540)
+        for index in 1...140 {
+            let spike = index % 32 == 0
+            await tick(model, bufferMs: spike ? 950 : 80, retransmits: spike ? 40 : 12)
+        }
+        XCTAssertEqual(publishers.count, 1)
+        XCTAssertEqual(publishers.last?.appliedProfiles, [.sd540, .hd720, .hd1080])
+        XCTAssertEqual(model.quality, .p1080)
+        XCTAssertEqual(model.status, .live)
+    }
+
     func testSeriousThermalStepsDown() async throws {
         let model = makeModel()
         await goLive(model)

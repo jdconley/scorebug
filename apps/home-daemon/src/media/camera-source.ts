@@ -1,6 +1,6 @@
 import type { Readable } from 'node:stream';
 import type { Logger } from '../logger.js';
-import { CameraBuffer } from './camera-buffer.js';
+import { CAMERA_DELAY_MS, CameraBuffer } from './camera-buffer.js';
 import { startProcess, type MediaProcess, type Spawn } from './process.js';
 
 export type MediaSize = { width: number; height: number; fps: number };
@@ -15,7 +15,7 @@ export function buildDecoderArgs({
   return [
     ...['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'error'],
     // Microseconds: a read that waits this long fails, so a silent camera costs a retry.
-    ...['-rw_timeout', '4000000'],
+    ...['-rw_timeout', '8000000'],
     ...['-probesize', '2000000', '-analyzeduration', '2500000'],
     ...['-i', url],
     ...['-map', '0:v:0', '-vf'],
@@ -28,7 +28,8 @@ export function buildDecoderArgs({
   ];
 }
 
-const FRAME_FRESH_MS = 1000;
+// Leave half a second after the reserve drains before discarding the timeline.
+const FRAME_FRESH_MS = CAMERA_DELAY_MS + 500;
 const RESTART_MS = 1000;
 const URL_CHECK_MS = 250;
 
@@ -78,7 +79,7 @@ export class CameraSource {
     this.buffer = new CameraBuffer(this.size.fps);
   }
 
-  /** True while a decoder is delivering frames (one within the last second). */
+  /** True while a decoder is delivering frames (one within the freshness window). */
   get connected(): boolean {
     return (
       this.now() - this.lastFrameAt <= FRAME_FRESH_MS &&

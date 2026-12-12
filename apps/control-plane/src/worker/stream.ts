@@ -20,13 +20,11 @@ export function parseInputName(
 }
 
 /**
- * How long SRT may spend resending lost video before it gives up on it. At SRT's default
- * (120 ms) a cellular stall of a second or so makes the phone discard video, and Stream
- * passes the damaged frames on: smeared blocks until the next keyframe. 2 s rides out such
- * stalls for ~1.9 s more delay, which SCORE_DELAY_MS accounts for. The phone applies the
- * URL's `latency`; Stream accepts it (negotiated as the larger side's).
+ * The phone requests this minimum receiver delay via the SRT URL. The peers negotiate
+ * the larger of their two delays. Allow time for retransmissions during cellular stalls
+ * and include this window in SCORE_DELAY_MS alongside Stream's processing delay.
  */
-export const SRT_LATENCY_MS = 2000;
+export const SRT_LATENCY_MS = 4000;
 
 /** Both URLs carry credentials (passphrase and stream ID). Never log them. */
 export type LiveInput = {

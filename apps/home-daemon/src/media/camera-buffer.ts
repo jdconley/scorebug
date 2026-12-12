@@ -1,5 +1,5 @@
-/** At 30 fps this covers 15 missing ticks, with six more slots for decoder bursts. */
-export const CAMERA_DELAY_MS = 500;
+/** At 30 fps this covers 30 missing ticks, with six more slots for decoder bursts. */
+export const CAMERA_DELAY_MS = 1000;
 const HEADROOM_MS = 200;
 const PCM_BYTES_PER_SECOND = 48_000 * 4; // stereo s16le
 
@@ -15,6 +15,7 @@ export function pcmFrameBytes(fps: number): number {
 export class CameraBuffer {
   private readonly startDepth: number;
   private readonly capacity: number;
+  private readonly maxBurstTicks: number;
   private readonly slots: Buffer[] = [];
   private readonly audio = Buffer.alloc(2 * PCM_BYTES_PER_SECOND);
   private readonly audioBytes: number;
@@ -33,6 +34,7 @@ export class CameraBuffer {
   constructor(fps: number) {
     this.startDepth = 1 + Math.ceil((fps * CAMERA_DELAY_MS) / 1000);
     this.capacity = this.startDepth + Math.ceil((fps * HEADROOM_MS) / 1000);
+    this.maxBurstTicks = Math.ceil(fps / 2);
     this.audioBytes = pcmFrameBytes(fps);
   }
 
@@ -96,7 +98,7 @@ export class CameraBuffer {
       // FFmpeg drains its probe backlog across multiple ticks. Picking an origin
       // mid-burst can overflow the queue on the very next tick. Wait for normal
       // pacing (allow one extra arrival at a tick boundary), for at most 500 ms.
-      if (arrivals > 2 && this.burstTicks++ < this.startDepth - 1) return null;
+      if (arrivals > 2 && this.burstTicks++ < this.maxBurstTicks) return null;
       this.startupTrimmed += depth - this.startDepth;
       this.next = this.received - this.startDepth;
       this.playing = true;
