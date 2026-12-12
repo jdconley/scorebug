@@ -577,7 +577,7 @@ export class TeamStream {
       CONTROL_PLANE_URL: 'http://api.internal/',
       HOME_TOKEN: WORKER_TOKEN,
       VIDEO_PROFILE: env.VIDEO_PROFILE || '1080p30',
-      SCORE_DELAY_MS: env.SCORE_DELAY_MS || '3000',
+      SCORE_DELAY_MS: env.SCORE_DELAY_MS || '5000',
       LOG_LEVEL: 'info',
     };
   }

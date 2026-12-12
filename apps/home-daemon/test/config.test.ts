@@ -12,7 +12,7 @@ describe('worker configuration', () => {
       CONTROL_PLANE_URL: 'http://localhost:18787',
       HOME_TOKEN: 'test-only-home-token',
       VIDEO_PROFILE: '1080p30',
-      SCORE_DELAY_MS: 3000,
+      SCORE_DELAY_MS: 5000,
       FFMPEG_PATH: 'ffmpeg',
       LOG_LEVEL: 'info',
     });

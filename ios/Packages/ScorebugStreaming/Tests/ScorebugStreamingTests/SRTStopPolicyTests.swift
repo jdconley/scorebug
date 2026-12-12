@@ -17,16 +17,16 @@ final class SRTStopPolicyTests: XCTestCase {
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .allowanceElapsed)
         XCTAssertEqual(fixture.time, .milliseconds(660)) // 40 ms ACK + 120 ms peer + 500 ms deployment.
-        XCTAssertEqual(fixture.finishBudgets, [.seconds(6)])
+        XCTAssertEqual(fixture.finishBudgets, [.seconds(8)])
         XCTAssertEqual(fixture.closes, 1)
         XCTAssertGreaterThan(fixture.snapshots, 3, "Health/statistics remain live during the allowance")
     }
 
     func testCodecFinishAndTransportShareOneDeadline() async {
-        let fixture = StopFixture(finishCost: .milliseconds(5_500))
+        let fixture = StopFixture(finishCost: .milliseconds(7_500))
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .deadlineExceeded)
-        XCTAssertEqual(fixture.time, .seconds(6))
+        XCTAssertEqual(fixture.time, .seconds(8))
         XCTAssertEqual(fixture.closes, 1)
     }
 
@@ -50,6 +50,16 @@ final class SRTStopPolicyTests: XCTestCase {
         let expired = await SRTStopPolicy(totalBudget: .seconds(3)).run(clock: limited.clock, operations: limited.operations)
         XCTAssertEqual(expired, .deadlineExceeded, "Explicit shorter deadlines must still be enforced")
         XCTAssertEqual(limited.time, .seconds(3))
+    }
+
+    func testFourSecondPeerAllowsCodecFinishAndDelayedAcknowledgments() async {
+        // 800 ms to finish, 2.4 s of outstanding ACKs, then the peer and drain allowances.
+        let fixture = StopFixture(packets: Array(repeating: 1, count: 120) + [0],
+                                  finishCost: .milliseconds(800), peerLatency: 4000)
+        let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
+        XCTAssertEqual(outcome, .allowanceElapsed)
+        XCTAssertEqual(fixture.time, .milliseconds(7700))
+        XCTAssertEqual(fixture.closes, 1)
     }
 
     func testFailureDuringAllowanceAbortsAtNextPoll() async {
@@ -100,7 +110,7 @@ final class SRTStopPolicyTests: XCTestCase {
     }
 
     func testOversleptDeadlineCannotReportAllowanceElapsed() async {
-        let fixture = StopFixture(sleepOvershoot: .seconds(7))
+        let fixture = StopFixture(sleepOvershoot: .seconds(9))
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .deadlineExceeded)
         XCTAssertEqual(fixture.closes, 1)
@@ -111,6 +121,7 @@ private final class StopFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var elapsed: Duration = .zero
     private var packetValues: [Int]
+    private let peerLatency: Int
     private let finishCost: Duration
     private let failureAt: Duration?
     private let override: SRTStopPolicy.Snapshot??
@@ -124,9 +135,10 @@ private final class StopFixture: @unchecked Sendable {
     private var budgets: [Duration] = []
     private var finishActive = false
 
-    init(packets: [Int] = [0], finishCost: Duration = .zero, failureAt: Duration? = nil,
+    init(packets: [Int] = [0], finishCost: Duration = .zero, peerLatency: Int = 120, failureAt: Duration? = nil,
          snapshotOverride: SRTStopPolicy.Snapshot?? = nil, cancelSleep: Bool = false,
          publishing: Bool = true, sleepOvershoot: Duration = .zero, gatedFinish: Bool = false) {
+        self.peerLatency = peerLatency
         packetValues = packets; self.finishCost = finishCost; self.failureAt = failureAt
         override = snapshotOverride; self.cancelSleep = cancelSleep; self.publishing = publishing
         self.sleepOvershoot = sleepOvershoot; self.gatedFinish = gatedFinish
@@ -160,7 +172,7 @@ private final class StopFixture: @unchecked Sendable {
                 if let override = self.override { return override }
                 let packets = self.packetValues.count > 1 ? self.packetValues.removeFirst() : self.packetValues[0]
                 return .init(healthy: self.failureAt.map { self.elapsed < $0 } ?? true,
-                             unacknowledgedPackets: packets, peerLatencyMilliseconds: 120)
+                             unacknowledgedPackets: packets, peerLatencyMilliseconds: self.peerLatency)
             }
         }, close: {
             let continuation = self.lock.withLock {

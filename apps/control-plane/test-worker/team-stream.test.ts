@@ -115,7 +115,7 @@ it('any member starts the stream; the container and YouTube follow', async () =>
       CONTROL_PLANE_URL: 'http://api.internal/',
       HOME_TOKEN: 'outbound-intercept-only-not-a-secret',
       VIDEO_PROFILE: '1080p30',
-      SCORE_DELAY_MS: '3000',
+      SCORE_DELAY_MS: '5000',
       LOG_LEVEL: 'info',
     },
   ]);

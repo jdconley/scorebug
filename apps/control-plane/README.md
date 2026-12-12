@@ -64,7 +64,7 @@ Vars, in `wrangler.jsonc`:
 | `APPLE_WEB_SERVICES_ID` | Services ID for Sign in with Apple on the web (agent sign-in); empty hides the Apple button |
 | `CF_ACCOUNT_ID`         | Cloudflare account that owns the Stream live inputs                                         |
 | `LIVE_STREAM_CAP`       | Service-wide live cap: concurrent team streams across every team (5)                        |
-| `SCORE_DELAY_MS`        | How long the team stream container holds score changes (Stream's intake delay)              |
+| `SCORE_DELAY_MS`        | Estimated Stream intake delay (5000 ms). The container adds 1000 ms for camera buffering.   |
 | `VIDEO_PROFILE`         | The team stream container's video profile, `1080p30` or `720p30`                            |
 
 Secrets, set with `wrangler secret put` and never committed:

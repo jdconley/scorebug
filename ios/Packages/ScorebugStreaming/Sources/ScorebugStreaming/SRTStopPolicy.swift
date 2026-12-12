@@ -8,9 +8,9 @@ public struct SRTStopPolicy: Sendable {
     public let totalBudget: Duration
     public let downstreamDrainAllowance: Duration
 
-    // Allows the supported peer recovery window plus encoder finish
-    // and downstream drain. A shorter peer still exits as soon as its allowance ends.
-    public init(totalBudget: Duration = .seconds(6), downstreamDrainAllowance: Duration = .milliseconds(500)) {
+    // Keep 3.5 s for encoder finish and outstanding ACKs alongside the 4 s peer
+    // window and 500 ms drain. A failed connection still exits immediately.
+    public init(totalBudget: Duration = .seconds(8), downstreamDrainAllowance: Duration = .milliseconds(500)) {
         self.totalBudget = max(.zero, totalBudget)
         self.downstreamDrainAllowance = max(.zero, downstreamDrainAllowance)
     }

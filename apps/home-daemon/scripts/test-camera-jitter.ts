@@ -47,7 +47,7 @@ const marks = Array.from(
   (_, bit) =>
     `drawbox=x=${bit * 32}:y=0:w=32:h=32:color=white:t=fill:enable='bitand(n,${1 << bit})'`,
 );
-const pauses = [33, 80, 180, 300, 33, 120, 400, 67, 100, 330];
+const pauses = [33, 80, 180, 300, 33, 120, 400, 67, 100, 330, 600, 800, 900];
 let bursts = 0;
 const server = createServer((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'video/x-flv' });
@@ -201,7 +201,7 @@ try {
     encoderDrops: encoder.dropped,
     compositorSkips: compositor.skipped,
   });
-  assert(bursts > 100 && latestRepeats > 200 && frames.length > 750);
+  assert(bursts >= 7 * pauses.length && latestRepeats > 200 && frames.length > 750);
   assert.equal(encoder.dropped + compositor.skipped, 0);
   assert.equal(camera.playoutStats.audioShort, 0);
   assert.equal(camera.playoutStats.repeated + camera.playoutStats.skipped, 0);

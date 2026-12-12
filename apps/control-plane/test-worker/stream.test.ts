@@ -34,7 +34,7 @@ describe('realStream', () => {
     expect(input.ingestUrl).toBe('rtmps://live.cloudflare.com:443/live/pushkey');
     expect(input.readUrl).toBe('rtmps://live.cloudflare.com:443/live/playkey');
     expect(input.publishUrl).toMatch(
-      /^srt:\/\/live\.cloudflare\.com:778\?passphrase=pub&streamid=abc&latency=2000$/,
+      /^srt:\/\/live\.cloudflare\.com:778\?passphrase=pub&streamid=abc&latency=4000$/,
     );
   });
 

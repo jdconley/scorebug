@@ -9,9 +9,8 @@ import Foundation
 /// - Step down one rung after `pressureDuration` of continuous sender pressure
 ///   (send buffer backed up, sender drops, or a high resend ratio while the
 ///   buffer is building).
-/// - Step up one rung after `headroomDuration` of continuous headroom (a near-empty
-///   send buffer), never
-///   within `upgradeHoldoff` of a step down, and never while thermally serious.
+/// - Step up after `headroomDuration` of healthy samples, tolerating isolated
+///   backlog spikes. Never upgrade within `upgradeHoldoff` of a step down or while hot.
 /// - Thermal `.serious`/`.critical`: step down one rung on entry; cap at 720p
 ///   while serious and 540p while critical.
 /// - Disconnect: resume one rung below the last stable rung.
@@ -68,7 +67,7 @@ public struct QualityLadder: Sendable, Equatable {
         public var headroomBufferMilliseconds = 300
         /// Resends count as pressure only while the send buffer is above
         /// `headroomBufferMilliseconds`. A lossy but fast link (gym Wi-Fi resends ~8% all
-        /// day with an empty buffer) delivers every resend well inside SRT's 2 s window;
+        /// day with an empty buffer) delivers every resend well inside SRT's 4 s window;
         /// once resends back the buffer up, this steps down before it reaches
         /// `pressureBufferMilliseconds`.
         public var pressureRetransmitRatio = 0.10
@@ -86,6 +85,7 @@ public struct QualityLadder: Sendable, Equatable {
     private var previous: Sample?
     private var pressureSince: Double?
     private var headroomSince: Double?
+    private var lastSpikeAt: Double?
     private var calmSince: Double?
     private var lastStepDownAt: Double?
     private var thermal: Thermal = .nominal
@@ -141,14 +141,19 @@ public struct QualityLadder: Sendable, Equatable {
             || sample.droppedPackets < previous.droppedPackets {
             // Counters reset (new connection): start a fresh interval.
             self.previous = sample
+            resetIntervals()
             return changed
         }
 
+        // A missed 500 ms poll is common during an encoder swap. A multi-second
+        // gap cannot establish continuous pressure or prove the uplink recovered.
+        if let previous, now - previous.time >= 2 { resetIntervals() }
         let condition = self.condition(of: sample, after: previous)
+        updateHeadroom(sample, condition: condition)
         previous = sample
         switch condition {
         case .pressure:
-            headroomSince = nil; calmSince = nil
+            calmSince = nil
             let since = pressureSince ?? now
             pressureSince = since
             if now - since >= configuration.pressureDuration { stepDown(at: now) }
@@ -157,18 +162,36 @@ public struct QualityLadder: Sendable, Equatable {
             let calm = calmSince ?? now
             calmSince = calm
             if now - calm >= configuration.stableDuration { lastStable = current }
-            if condition == .headroom {
-                let since = headroomSince ?? now
-                headroomSince = since
-                if now - since >= configuration.headroomDuration, canStepUp(at: now) {
-                    current = current.above
-                    headroomSince = nil; calmSince = nil
-                }
-            } else {
-                headroomSince = nil
+            if condition == .headroom, let since = headroomSince,
+               now - since >= configuration.headroomDuration, canStepUp(at: now) {
+                current = current.above
+                headroomSince = nil; lastSpikeAt = nil; calmSince = nil
             }
         }
         return current == before ? nil : current
+    }
+
+    /// A single elevated reading on the 500 ms poll should not erase an otherwise
+    /// healthy climb. Exclude both intervals touching it. Drops, a second elevated
+    /// reading within 10 s, or a gap in observations require a fresh climb.
+    private mutating func updateHeadroom(_ sample: Sample, condition: Condition) {
+        guard let previous else { return }
+        let now = sample.time
+        let elapsed = now - previous.time
+        if sample.droppedPackets > previous.droppedPackets {
+            headroomSince = nil
+        }
+        if condition == .headroom {
+            if previous.time == lastSpikeAt { headroomSince = headroomSince.map { $0 + elapsed } }
+            headroomSince = headroomSince ?? now
+        } else {
+            if let lastSpikeAt, now - lastSpikeAt < 10 {
+                headroomSince = nil
+            } else {
+                headroomSince = headroomSince.map { $0 + elapsed }
+            }
+            lastSpikeAt = now
+        }
     }
 
     /// The stream disconnected. Returns the rung to reconnect with: one below
@@ -179,9 +202,16 @@ public struct QualityLadder: Sendable, Equatable {
         current = resume
         lastStable = resume
         previous = nil
-        pressureSince = nil; headroomSince = nil; calmSince = nil
+        resetIntervals()
         lastStepDownAt = time
         return resume
+    }
+
+    private mutating func resetIntervals() {
+        pressureSince = nil
+        headroomSince = nil
+        lastSpikeAt = nil
+        calmSince = nil
     }
 
     private func canStepUp(at now: Double) -> Bool {
@@ -197,7 +227,7 @@ public struct QualityLadder: Sendable, Equatable {
 
     private mutating func markStepDown(at now: Double) {
         lastStepDownAt = now
-        pressureSince = nil; headroomSince = nil; calmSince = nil
+        resetIntervals()
         if lastStable > current { lastStable = current }
     }
 }

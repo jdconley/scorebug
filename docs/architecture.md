@@ -120,7 +120,7 @@ it or changes "Show camera between matches". Starting needs no camera and no You
 The container runs the team stream worker (`apps/home-daemon`) from the start to the end of the
 stream:
 
-1. FFmpeg decodes the camera at the output size. A bounded jitter buffer holds 500 ms of
+1. FFmpeg decodes the camera at the output size. A bounded jitter buffer holds 1 s of
    video and matching PCM sound for the compositor to play in order. Only the decoder restarts
    when the camera drops. A lost or replaced phone shows as "absent".
 2. A compositor in Node runs a 30 fps clock. Each frame is the camera, or the dead-time
@@ -132,7 +132,7 @@ stream:
    It restarts only if it exits or stalls.
 
 The output never restarts for a point, a new match or a lost camera. Scene changes go through
-the intake delay (`SCORE_DELAY_MS`, 3 s) plus the 500 ms camera buffer. The worker polls
+the estimated intake delay (`SCORE_DELAY_MS`, 5 s) plus the 1 s camera buffer. The worker polls
 `GET /v1/worker/state` for the scene and camera URL, and reports its output and camera state
 about every 2 seconds.
 
@@ -204,10 +204,15 @@ then runs `wrangler deploy`, which also builds and pushes the container image.
 The phone publishes SRT to Stream, but the container reads Stream's RTMPS playback
 URL, not its SRT playback. Through Stream's SRT playback, the iPhone's HaishinKit
 feed arrived corrupted: every frame failed to decode a few macroblock rows in. The
-RTMPS playback of the same input decodes cleanly. The phone's SRT URL asks for 2 s of
-latency, so a cellular stall delays video instead of losing it (at SRT's default 120 ms,
-lost video reached YouTube as smeared blocks). The container holds scene changes for
-`SCORE_DELAY_MS` (3000 ms) so the score lines up with Stream's intake delay.
+RTMPS playback of the same input decodes cleanly. The phone requests 4 s of SRT latency
+for retransmissions on unreliable uplinks. Recovery depends on spare upload bandwidth.
+Allowing another second for Stream processing and one for the compositor's camera buffer
+gives a 6 s scene delay. YouTube adds its own playback delay.
+
+The phone lowers the bitrate after 3 s of continuous network pressure. A step up needs
+20 s of healthy readings and at least 30 s since a downgrade. An isolated backlog spike
+pauses progress. A second spike within 10 s, a sender drop or a gap of 2 s or more in the
+readings resets progress. Thermal limits still apply.
 
 ## iPhone and Watch apps (`ios/`)
 

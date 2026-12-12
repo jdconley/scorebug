@@ -556,7 +556,7 @@ One phone at a time is the team's camera: the latest to claim it. Any member's p
 - `role` is `camera`, or `moved` when another phone took over; `movedTo` then names that phone.
 - `publishUrl` is the SRT URL of the team's persistent camera input, with its stream ID and
   passphrase. It is set only for the current camera while the stream is starting or live, so a
-  phone publishes whenever it has one. It asks for 2 s of SRT latency.
+  phone publishes whenever it has one. It asks for 4 s of SRT latency.
 - `onAir` and `next` are what the phone names its recordings and live screen after.
 - `stream` is the [team stream](#team-stream).
 - `preview` is `{ fps: 1 | 2 }` while a scorer phone or Apple Watch is looking, else `null`.
