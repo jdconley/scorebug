@@ -107,8 +107,8 @@ function fakeMedia() {
         stopped: 0,
         start: () => void camera.started++,
         stop: async () => void camera.stopped++,
-        latestFrame: () => null,
-        takeAudio: (bytes) => Buffer.alloc(bytes),
+        takeFrame: () => null,
+        playoutStats: { buffered: 15, repeated: 2, skipped: 1, startupTrimmed: 4, audioShort: 0 },
       };
       cameras.push(camera);
       return camera;
@@ -411,7 +411,12 @@ describe('TeamWorker', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     const stats = t.log.lines.filter((line) => line.message === 'team_stream_stats');
     expect(stats).toHaveLength(1);
-    expect(stats[0]!.meta).toMatchObject({ streamId: 'stream-1', dropped: 3, skipped: 7 });
+    expect(stats[0]!.meta).toMatchObject({
+      streamId: 'stream-1',
+      dropped: 3,
+      skipped: 7,
+      cameraPlayout: t.media.cameras[0]!.playoutStats,
+    });
   });
 
   it('keeps streaming while the control plane is unreachable', async () => {

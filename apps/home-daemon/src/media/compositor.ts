@@ -1,13 +1,13 @@
 import type { Logger } from '../logger.js';
 import type { OverlaySize } from '../scorebug/layout.js';
+import { pcmFrameBytes } from './camera-buffer.js';
 import type { DeadTimeBackground } from './dead-time.js';
 import { blend, type OverlayLayer } from './overlay-layer.js';
 import type { FramePlan } from './scene.js';
 
 /** What the compositor needs from the camera source. */
 export type CompositorCamera = {
-  latestFrame(): Buffer | null;
-  takeAudio(bytes: number): Buffer;
+  takeFrame(): { frame: Buffer; audio: Buffer } | null;
 };
 
 /** What the compositor needs from the encoder. */
@@ -19,8 +19,6 @@ export type CompositorEncoder = {
 export type Schedule = (run: () => void, delayMs: number) => () => void;
 
 const MAX_CATCH_UP = 5;
-const SAMPLE_RATE = 48_000;
-const BYTES_PER_SAMPLE_FRAME = 4; // s16le stereo
 
 const defaultSchedule: Schedule = (run, delayMs) => {
   const timer = setTimeout(run, delayMs);
@@ -47,7 +45,6 @@ export class Compositor {
 
   private readonly frame: Buffer;
   private readonly silence: Buffer;
-  private readonly audioBytes: number;
   private running = false;
   private cancel: (() => void) | undefined;
   private startedAt = 0;
@@ -84,8 +81,7 @@ export class Compositor {
     this.schedule = options.schedule ?? defaultSchedule;
     this.log = options.log;
     this.frame = Buffer.alloc((options.size.width * options.size.height * 3) / 2);
-    this.audioBytes = Math.round(SAMPLE_RATE / options.fps) * BYTES_PER_SAMPLE_FRAME;
-    this.silence = Buffer.alloc(this.audioBytes);
+    this.silence = Buffer.alloc(pcmFrameBytes(options.fps));
   }
 
   start(): void {
@@ -144,12 +140,11 @@ export class Compositor {
     try {
       const plan = this.plan();
       const layer = this.layer();
-      const sound = this.camera.takeAudio(this.audioBytes);
-      const camera = plan.background === 'camera' ? this.camera.latestFrame() : null;
-      if (camera) {
-        camera.copy(frame);
+      const camera = this.camera.takeFrame();
+      if (camera && plan.background === 'camera') {
+        camera.frame.copy(frame);
         this.deadFrame = -1;
-        if (plan.audio === 'camera') audio = sound;
+        if (plan.audio === 'camera') audio = camera.audio;
       } else {
         this.deadFrame++;
         const { width, height } = this.size;

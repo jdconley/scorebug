@@ -28,10 +28,11 @@ describe('buildDecoderArgs', () => {
     expect(args[at('-i') + 1]).toBe('rtmps://example/live/key');
     expect(args[at('-vf') + 1]).toBe(
       'scale=64:36:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,' +
-        'pad=64:36:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p',
+        'pad=64:36:(ow-iw)/2:(oh-ih)/2,fps=30:start_time=0,format=yuv420p',
     );
     const video = at('-f', at('-vf'));
     expect(args.slice(video, video + 3)).toEqual(['-f', 'rawvideo', 'pipe:1']);
+    expect(args[at('-af') + 1]).toBe('aresample=48000:async=1:first_pts=0');
     const audio = at('-ac');
     expect(args.slice(audio, audio + 7)).toEqual([
       '-ac',
@@ -71,8 +72,7 @@ describe('CameraSource with a fake decoder', () => {
     vi.advanceTimersByTime(5000);
     expect(children).toHaveLength(0);
     expect(camera.connected).toBe(false);
-    expect(camera.latestFrame()).toBeNull();
-    expect(camera.takeAudio(6400).equals(Buffer.alloc(6400))).toBe(true);
+    expect(camera.takeFrame()).toBeNull();
   });
 
   it('assembles whole frames from split chunks', async () => {
@@ -86,9 +86,14 @@ describe('CameraSource with a fake decoder', () => {
     for (let at = 0; at < frameBytes; at += 1000) child.stdout.write(frame.subarray(at, at + 1000));
     child.stdout.write(Buffer.alloc(10, 1)); // the start of the next frame
     await settle();
-    expect(camera.latestFrame()?.equals(frame)).toBe(true);
+    expect(camera.takeFrame()).toBeNull();
     expect(camera.connected).toBe(true);
     expect(camera.frames).toBe(1);
+    child.stdout.write(Buffer.alloc(frameBytes * 15 - 10, 1));
+    await settle();
+    expect(camera.takeFrame()).toBeNull();
+    expect(camera.takeFrame()?.frame.equals(frame)).toBe(true);
+    expect(camera.takeFrame()?.frame.every((byte) => byte === 1)).toBe(true);
   });
 
   it('treats a decoder that goes quiet as disconnected after a second', async () => {
@@ -100,7 +105,7 @@ describe('CameraSource with a fake decoder', () => {
     time = 1000;
     expect(camera.connected).toBe(true);
     time = 1001;
-    expect(camera.latestFrame()).toBeNull();
+    expect(camera.takeFrame()).toBeNull();
     expect(camera.connected).toBe(false);
   });
 
@@ -113,7 +118,7 @@ describe('CameraSource with a fake decoder', () => {
     children[0]!.exit(1);
     await settle();
     expect(camera.connected).toBe(false);
-    expect(camera.latestFrame()).toBeNull();
+    expect(camera.takeFrame()).toBeNull();
     vi.advanceTimersByTime(999);
     expect(children).toHaveLength(1);
     vi.advanceTimersByTime(1);
@@ -134,7 +139,7 @@ describe('CameraSource with a fake decoder', () => {
     // The old decoder's late output and exit are ignored.
     children[0]!.stdout.write(Buffer.alloc(frameBytes, 9));
     await settle();
-    expect(camera.latestFrame()).toBeNull();
+    expect(camera.takeFrame()).toBeNull();
     vi.advanceTimersByTime(5000);
     expect(children).toHaveLength(2);
   });
@@ -151,43 +156,55 @@ describe('CameraSource with a fake decoder', () => {
     expect(children).toHaveLength(1);
   });
 
-  it('keeps at most 500 ms of sound and pads short reads with silence', async () => {
+  it('drains primed pictures on decoder exit, then primes the next decoder from scratch', async () => {
     const { spawn, children } = fakeSpawn();
     camera = new CameraSource({ url: () => 'rtmps://camera', size, spawn, now });
     camera.start();
-    const audio = children[0]!.stdio[3] as NodeJS.WritableStream;
-    audio.write(Buffer.alloc(100_000, 1));
-    audio.write(Buffer.alloc(6400, 2));
+    children[0]!.stdout.write(Buffer.alloc(frameBytes * 16, 7));
+    children[0]!.stdio[3].write(Buffer.alloc(6400 * 16, 9));
     await settle();
-    const taken = camera.takeAudio(110_000);
-    expect(taken.length).toBe(110_000);
-    expect(taken.subarray(0, 96_000 - 6400).every((byte) => byte === 1)).toBe(true);
-    expect(taken.subarray(96_000 - 6400, 96_000).every((byte) => byte === 2)).toBe(true);
-    expect(taken.subarray(96_000).every((byte) => byte === 0)).toBe(true);
-    // Partial samples wait for the rest of their bytes.
-    audio.write(Buffer.from([1, 2, 3]));
+    expect(camera.takeFrame()).toBeNull();
+    expect(camera.takeFrame()?.frame[0]).toBe(7);
+    children[0]!.exit(1);
     await settle();
-    expect(camera.takeAudio(4).equals(Buffer.alloc(4))).toBe(true);
-    audio.write(Buffer.from([4, 5, 6, 7, 8]));
+    for (let i = 0; i < 15; i++) expect(camera.takeFrame()?.audio[0]).toBe(9);
+    expect(camera.takeFrame()).toBeNull();
+    vi.advanceTimersByTime(1000);
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 15, 8));
     await settle();
-    expect([...camera.takeAudio(8)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(camera.takeFrame()).toBeNull();
+    children[1]!.stdout.write(Buffer.alloc(frameBytes, 8));
+    await settle();
+    const resumed = camera.takeFrame()!;
+    expect(resumed.frame[0]).toBe(8);
+    expect(resumed.audio.every((b) => b === 0)).toBe(true);
   });
 
-  it('drops sound that keeps lagging the picture down to 100 ms', async () => {
+  it('flushes old media on a source change or a stale camera', async () => {
     const { spawn, children } = fakeSpawn();
-    camera = new CameraSource({ url: () => 'rtmps://camera', size, spawn, now });
+    let url = 'rtmps://one';
+    camera = new CameraSource({ url: () => url, size, spawn, now });
     camera.start();
-    const audio = children[0]!.stdio[3] as NodeJS.WritableStream;
-    audio.write(Buffer.alloc(96_000, 1)); // a start-up burst
+    children[0]!.stdout.write(Buffer.alloc(frameBytes * 16, 7));
+    children[0]!.stdio[3].write(Buffer.alloc(6400 * 16, 7));
     await settle();
-    for (let take = 0; take < 60; take++) {
-      expect(camera.takeAudio(6400).every((byte) => byte === 1)).toBe(true);
-      audio.write(Buffer.alloc(6400, 1));
-      await settle();
-    }
-    // 100 ms (19200 bytes) left after the 60th take, plus the sound written since.
-    const rest = camera.takeAudio(96_000);
-    expect(rest.indexOf(0)).toBe(19_200 + 6400);
+    expect(camera.takeFrame()).toBeNull();
+    expect(camera.takeFrame()?.audio[0]).toBe(7);
+    url = 'rtmps://two';
+    vi.advanceTimersByTime(250);
+    expect(camera.takeFrame()).toBeNull();
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 16, 8));
+    await settle();
+    expect(camera.takeFrame()).toBeNull();
+    expect(camera.takeFrame()?.audio[0]).toBe(0);
+    time = 1001;
+    expect(camera.takeFrame()).toBeNull();
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 15, 9));
+    await settle();
+    expect(camera.takeFrame()).toBeNull();
+    children[1]!.stdout.write(Buffer.alloc(frameBytes, 9));
+    await settle();
+    expect(camera.takeFrame()?.frame[0]).toBe(9);
   });
 });
 
@@ -216,13 +233,14 @@ describe('CameraSource with FFmpeg', () => {
     });
     camera.start();
     await waitFor(() => camera!.connected, 5000);
-    expect(camera.latestFrame()!.length).toBe(frameBytes);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const audio = camera.takeAudio(6400);
+    const { frame, audio } = await vi.waitUntil(() => camera!.takeFrame(), {
+      interval: 33,
+      timeout: 5000,
+    });
+    expect(frame.length).toBe(frameBytes);
     expect(audio.length).toBe(6400);
     expect(audio.some((byte) => byte !== 0)).toBe(true);
     // The test pattern is not flat grey.
-    const frame = camera.latestFrame()!;
     expect(new Set(frame.subarray(0, 64 * 36)).size).toBeGreaterThan(8);
   });
 

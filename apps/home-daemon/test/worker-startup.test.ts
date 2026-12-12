@@ -63,6 +63,7 @@ it('polls the team stream at startup and exits cleanly on SIGTERM', async () => 
     await withWorker(`http://127.0.0.1:${port}/`, async (worker) => {
       await expect.poll(worker.output, { timeout: 5000 }).toContain('worker_started');
       await expect.poll(() => requests.length, { timeout: 3000 }).toBeGreaterThan(1);
+      expect(worker.output()).toContain('"scoreDelayMs":3500');
       expect(requests[0]).toBe('GET /v1/worker/state Bearer local-startup-test-token');
       const stoppingAt = performance.now();
       worker.stop();
