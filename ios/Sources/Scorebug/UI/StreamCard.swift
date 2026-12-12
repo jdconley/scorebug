@@ -3,15 +3,19 @@ import SwiftUI
 
 /// The team's one stream on the Schedule, kept short so the match on air and the next one stay
 /// in view. Three rows: how the stream is doing; the team's watch link (the live picture while
-/// live, to watch it here, and Share); then the camera phone while it runs, or Start stream.
-/// Everything else (the camera between matches, Extend, End stream) is in the details sheet the
-/// status row opens.
+/// live, to watch it here, and Share); then the camera phone while it runs (or Open camera when
+/// there is none yet), or Start stream. Everything else (the camera between matches, Extend, End
+/// stream) is in the details sheet the status row opens, which also opens the camera.
 struct StreamCard: View {
     @ObservedObject var app: AppModel
     @ObservedObject var day: MatchDayModel
     let team: TeamMembership
     /// Outer nil: not read yet. Inner nil: no channel set.
     let channel: TeamYouTube??
+    /// Opens the camera from the Schedule, asking first when another phone is filming.
+    let openCamera: () -> Void
+    /// Enters the camera screen directly, after any take-over prompt has already been answered.
+    let beginCamera: () -> Void
     @State private var details = false
     @State private var sharing = false
     @State private var watching = false
@@ -47,7 +51,7 @@ struct StreamCard: View {
             }
         }
         .sheet(isPresented: $details) {
-            StreamDetailsSheet(day: day, team: team, channel: channel)
+            StreamDetailsSheet(day: day, team: team, channel: channel, beginCamera: beginCamera)
         }
         .sheet(isPresented: $sharing) {
             WatchLinkSheet(app: app, team: team, base: base, canEdit: team.isOwner)
@@ -84,28 +88,53 @@ struct StreamCard: View {
         .contentShape(Rectangle())
     }
 
-    /// The phone sending the picture; it opens the details, where the rest of the camera is.
-    private var cameraRow: some View {
-        Button { details = true } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "video.fill").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.secondary).frame(width: 18).accessibilityHidden(true)
-                Text("Camera").font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondary)
-                Spacer(minLength: 8)
-                Text(stream?.camera?.deviceName ?? "No camera")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(stream?.camera == nil ? Theme.warn : Theme.text)
-                    .lineLimit(1).truncationMode(.middle)
+    /// The phone sending the picture (opens the details), or No camera with a one-tap Open camera
+    /// right after the stream starts.
+    @ViewBuilder private var cameraRow: some View {
+        if let camera = stream?.camera {
+            Button { details = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "video.fill").font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.secondary).frame(width: 18).accessibilityHidden(true)
+                    Text("Camera").font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 8)
+                    Text(camera.deviceName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .buttonStyle(.borderless)
+            .overlay(alignment: .top) { Theme.line.frame(height: 1) }
+            .padding(.bottom, -6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Camera: \(camera.deviceName)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("schedule.cameraName")
+        } else {
+            Button(action: openCamera) {
+                HStack(spacing: 10) {
+                    Image(systemName: "video.slash.fill").font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.warn).frame(width: 18).accessibilityHidden(true)
+                    Text("No camera").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.warn)
+                    Spacer(minLength: 8)
+                    Text("Open camera")
+                        .font(.footnote.weight(.bold)).foregroundStyle(Theme.ground)
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .background(Theme.text, in: Capsule())
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .overlay(alignment: .top) { Theme.line.frame(height: 1) }
+            .padding(.bottom, -6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("No camera. Open camera")
+            .accessibilityHint("Makes this phone the team's camera")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("schedule.cameraName")
         }
-        .buttonStyle(.borderless)
-        .overlay(alignment: .top) { Theme.line.frame(height: 1) }
-        .padding(.bottom, -6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Camera: \(stream?.camera?.deviceName ?? "none")")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("schedule.cameraName")
     }
 
     /// A YouTube problem worth seeing before the gym, then Start stream.
@@ -215,14 +244,17 @@ private struct PosterImage: View {
     }
 }
 
-/// Everything about the stream: how it's doing, the camera, the watch link, what shows between
-/// matches, and (owners) Extend and End stream.
+/// Everything about the stream: how it's doing, the camera (with Open camera / Take over camera),
+/// YouTube, what shows between matches, and (owners) Extend and End stream.
 private struct StreamDetailsSheet: View {
     @ObservedObject var day: MatchDayModel
     let team: TeamMembership
     let channel: TeamYouTube??
+    let beginCamera: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirmEnd = false
+    /// Another phone is the camera now, while Take over camera asks before switching.
+    @State private var takingOver: String?
 
     private var stream: TeamStreamView? { day.stream }
     private var state: StreamState { stream?.state ?? .off }
@@ -233,12 +265,8 @@ private struct StreamDetailsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     status
+                    cameraCard
                     group {
-                        DetailRow(symbol: "video.fill", title: "Camera",
-                                  value: stream?.camera?.deviceName ?? "No camera",
-                                  valueColor: stream?.camera == nil ? (running ? Theme.warn : Theme.secondary) : Theme.text)
-                            .accessibilityIdentifier("streamDetails.camera")
-                        Theme.line.frame(height: 1)
                         DetailRow(symbol: "play.rectangle.fill", title: "Also on YouTube",
                                   value: ChannelText.name(channel, team: team),
                                   valueColor: ChannelText.missing(channel) && team.isOwner ? Theme.warn : Theme.text)
@@ -277,12 +305,56 @@ private struct StreamDetailsSheet: View {
             } message: {
                 Text("Viewers see it end. The schedule and scores stay.")
             }
+            .modifier(CameraTakeOverAlert(phone: $takingOver, idPrefix: "streamDetails.camera") {
+                dismiss()
+                beginCamera()
+            })
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
     // MARK: Parts
+
+    private var cameraCard: some View {
+        let otherCamera = day.cameraToTakeOver
+        let missing = stream?.camera == nil
+        let needsCamera = running && otherCamera == nil
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: missing && running ? "video.slash.fill" : "video.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(missing && running ? Theme.warn : Theme.secondary)
+                    .frame(width: 20).accessibilityHidden(true)
+                Text("Camera").font(.subheadline.weight(.medium)).foregroundStyle(Theme.muted)
+                Spacer(minLength: 8)
+                Text(stream?.camera?.deviceName ?? "No camera")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(missing ? (running ? Theme.warn : Theme.secondary) : Theme.text)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .frame(minHeight: 28)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("streamDetails.camera")
+            Button(action: openCamera) {
+                Label(otherCamera == nil ? "Open camera" : "Take over camera", systemImage: "video.fill")
+            }
+            .buttonStyle(BigButtonStyle(kind: needsCamera ? .primary : .raised, height: needsCamera ? 48 : 46))
+            .accessibilityHint(otherCamera == nil ? "Makes this phone the team's camera" : "Asks before moving the camera to this phone")
+            .accessibilityIdentifier("streamDetails.openCamera")
+        }
+        .padding(14)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func openCamera() {
+        if let camera = day.cameraToTakeOver {
+            takingOver = camera.deviceName
+        } else {
+            dismiss()
+            beginCamera()
+        }
+    }
 
     private var status: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -514,6 +586,25 @@ private enum ChannelText {
         case .ready: return nil
         case .liveDisabled: return "\(current.channelTitle) can't live stream yet (YouTube's 24-hour wait)."
         case .needsReconnect: return team.isOwner ? "YouTube needs reconnecting. Open Team." : "Ask your team owner to reconnect YouTube."
+        }
+    }
+}
+
+/// Asks before moving the team's camera from another phone that's sending the stream's video.
+struct CameraTakeOverAlert: ViewModifier {
+    @Binding var phone: String?
+    var idPrefix: String = "home.camera"
+    let takeOver: () -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(phone.map { "\($0) is the camera. Take over?" } ?? "",
+                      isPresented: Binding(get: { phone != nil }, set: { if !$0 { phone = nil } })) {
+            Button("Take over", action: takeOver)
+                .accessibilityIdentifier("\(idPrefix).takeOver")
+            Button("Cancel", role: .cancel) {}
+                .accessibilityIdentifier("\(idPrefix).cancel")
+        } message: {
+            Text("Viewers see this phone instead. That one keeps recording.")
         }
     }
 }
