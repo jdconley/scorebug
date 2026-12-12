@@ -138,7 +138,8 @@ private struct ScheduleView: View {
             Group {
                 ScheduleHeader(team: team, actions: actions)
                     .padding(.bottom, 6)
-                StreamCard(app: app, day: day, team: team, channel: home.channels[team.id])
+                StreamCard(app: app, day: day, team: team, channel: home.channels[team.id],
+                           openCamera: openCamera, beginCamera: { app.begin(.camera(access)) })
                 if let problem = day.problem ?? home.error ?? app.error {
                     ProblemLine(text: problem)
                 }
@@ -181,15 +182,7 @@ private struct ScheduleView: View {
                             titleVisibility: .visible, presenting: deleting) { match in
             Button("Delete match", role: .destructive) { Task { await day.delete(match.id) } }
         } message: { _ in Text("It comes off the schedule.") }
-        .alert(takingOver.map { "\($0) is the camera. Take over?" } ?? "",
-               isPresented: Binding(get: { takingOver != nil }, set: { if !$0 { takingOver = nil } })) {
-            Button("Take over") { app.begin(.camera(access)) }
-                .accessibilityIdentifier("home.camera.takeOver")
-            Button("Cancel", role: .cancel) {}
-                .accessibilityIdentifier("home.camera.cancel")
-        } message: {
-            Text("Viewers see this phone instead. That one keeps recording.")
-        }
+        .modifier(CameraTakeOverAlert(phone: $takingOver) { app.begin(.camera(access)) })
     }
 
     // MARK: Matches

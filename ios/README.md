@@ -40,9 +40,10 @@ scoring screens use Team 1, Team 2 and the team names.
    every state (a 16:9 live poster tile with play glyph while live that opens the full-screen
    `/:slug/player` stream viewer, or the team's crest tile when off that opens the watch link
    sheet; the team's `scorebug.live/<slug>` link; and a Share circle), and then the camera phone
-   row while running or **Start stream** (any member) while off. Tap the status or camera row for
-   the stream's details: **Also on YouTube**, **Show camera between matches**, **Add 2 hours** and
-   **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
+   row while running (or **Open camera** when no camera is connected yet) or **Start stream** (any
+   member) while off. Tap the status row (or active camera row) for the stream's details: **Open
+   camera** / **Take over camera**, **Also on YouTube**, **Show camera between matches**, **Add 2
+   hours** and **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
    court, tournament) and those ended in the last day with their final score. Tap a match to score
    it; swipe or hold an upcoming one to edit or delete it; **Reorder** drags the ones at any time
    (timed ones keep time order). **Add match** opens the match editor. **Recordings** is at the

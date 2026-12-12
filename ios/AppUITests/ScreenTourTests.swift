@@ -720,6 +720,92 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
     }
 
+    /// Opening the camera after starting the stream: from the stream details sheet (no camera yet,
+    /// and taking over from another phone) as well as directly from the stream card's No camera row.
+    func testOpenCameraAfterStreamStart() throws {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        try identity("jd+\(stamp)@example.com", name: "JD Conley")
+        let app = launch(reset: true)
+        createTeam(app, "Cascade 14 Black")
+        let code = inviteCode(app)
+        let coach = try apiSignIn("riley+\(stamp)@example.com", name: "Riley Martinez", invite: code)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let teamId = try shownTeamId(app)
+
+        // Start the stream on the Schedule: with no camera yet, the card offers Open camera.
+        let startStream = app.buttons["schedule.startStream"]
+        XCTAssertTrue(startStream.waitForExistence(timeout: 10))
+        startStream.tap()
+        let running = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Stream starting' OR label == 'Stream live'")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 30), "the stream starts")
+        let cardCamera = app.buttons["schedule.cameraName"]
+        XCTAssertTrue(cardCamera.waitForExistence(timeout: 10))
+        XCTAssertEqual(cardCamera.label, "No camera. Open camera")
+        shot(app, "stream-started-no-camera")
+
+        // Open Stream details while no camera is connected: shows Open camera as the primary action.
+        openStreamDetails(app)
+        let sheetCamera = app.buttons["streamDetails.openCamera"]
+        XCTAssertTrue(sheetCamera.waitForExistence(timeout: 5))
+        XCTAssertEqual(sheetCamera.label, "Open camera")
+        shot(app, "stream-details-no-camera")
+        app.buttons["streamDetails.done"].tap()
+
+        // Tapping the stream card's No camera / Open camera row opens the camera directly.
+        XCTAssertTrue(cardCamera.waitForExistence(timeout: 5))
+        cardCamera.tap()
+        let tutorial = app.buttons["live.tutorial"]
+        XCTAssertTrue(tutorial.waitForExistence(timeout: 15), "opens the camera from the stream card")
+        tutorial.tap()
+        let shutter = app.buttons["live.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        app.buttons["live.leave"].tap()
+        app.buttons["Leave"].firstMatch.tap()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["schedule.streamState"].waitForExistence(timeout: 10))
+
+        // Open the camera from Stream details without going back out to Home.
+        openStreamDetails(app)
+        XCTAssertTrue(sheetCamera.waitForExistence(timeout: 5))
+        XCTAssertEqual(sheetCamera.label, "Open camera")
+        sheetCamera.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: 15), "opens the camera from stream details")
+        app.buttons["live.leave"].tap()
+        app.buttons["Leave"].firstMatch.tap()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["schedule.streamState"].waitForExistence(timeout: 10))
+
+        // Another phone claims the camera: Stream details shows Take over camera and asks first.
+        _ = try call("POST", "/v1/teams/\(teamId)/camera", token: coach,
+                     body: ["deviceId": "riley-phone-\(stamp)", "deviceName": "Riley's iPhone"])
+        let riley = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Riley's iPhone")).firstMatch
+        XCTAssertTrue(riley.waitForExistence(timeout: 15), "Schedule shows Riley's iPhone as the camera")
+        openStreamDetails(app)
+        XCTAssertTrue(sheetCamera.waitForExistence(timeout: 5))
+        XCTAssertEqual(sheetCamera.label, "Take over camera")
+        shot(app, "stream-details-other-camera")
+        sheetCamera.tap()
+        let takeOver = app.alerts.buttons["streamDetails.camera.takeOver"].firstMatch
+        XCTAssertTrue(takeOver.waitForExistence(timeout: 5), "asks before taking over from another phone")
+        XCTAssertTrue(app.alerts["Riley's iPhone is the camera. Take over?"].exists)
+        app.alerts.buttons["streamDetails.camera.cancel"].firstMatch.tap()
+        XCTAssertTrue(takeOver.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["streamDetails.done"].exists, "Cancel stays in stream details")
+        sheetCamera.tap()
+        XCTAssertTrue(takeOver.waitForExistence(timeout: 5))
+        takeOver.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: 15), "Take over dismisses the sheet and opens the camera")
+        app.buttons["live.leave"].tap()
+        app.buttons["Leave"].firstMatch.tap()
+        XCUIDevice.shared.orientation = .portrait
+
+        // Clean up the stream.
+        openStreamDetails(app)
+        app.buttons["schedule.endStream"].tap()
+        app.buttons["schedule.endStream.confirm"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["schedule.startStream"].waitForExistence(timeout: 30))
+    }
+
     /// The camera phone, landscape, for design review: before filming, live between matches with
     /// the next one, a match on air with its score, the rollover toast after the match ends, and
     /// "Streaming moved to Bench iPhone" when another phone takes the camera. The stream goes
