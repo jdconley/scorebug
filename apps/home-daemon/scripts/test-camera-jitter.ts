@@ -47,7 +47,7 @@ const marks = Array.from(
   (_, bit) =>
     `drawbox=x=${bit * 32}:y=0:w=32:h=32:color=white:t=fill:enable='bitand(n,${1 << bit})'`,
 );
-const pauses = [33, 80, 180, 300, 33, 120, 400, 67, 100, 330, 600, 800, 900];
+const pauses = [33, 80, 180, 300, 33, 120, 400, 67, 100, 330, 600, 800, 900, 1250, 1500, 1750];
 let bursts = 0;
 const server = createServer((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'video/x-flv' });
@@ -144,7 +144,7 @@ try {
     camera.start();
     encoder.start();
     compositor.start();
-    await delay(32_000);
+    await delay(66_000);
   } finally {
     compositor.stop();
     server.close();

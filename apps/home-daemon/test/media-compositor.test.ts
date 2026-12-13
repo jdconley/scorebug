@@ -131,6 +131,27 @@ function setup(options: {
 }
 
 describe('Compositor', () => {
+  it('keeps a silent raw picture under the live score during a gap, never over a card', () => {
+    let plan: FramePlan = { ...onAir, background: 'dead', audio: 'silence' };
+    const held = Buffer.alloc(frameBytes, 185);
+    const camera = { ...fakeCamera(false), holdFrame: () => held };
+    const layer = clearLayer({ x: 0, y: 0, width: 2, height: 2 });
+    layer.alpha.fill(255);
+    layer.y.fill(75);
+    const { clock, encoder, compositor } = setup({ plan: () => plan, camera, layer: () => layer });
+    compositor.start();
+    clock.advance(40);
+    layer.y.fill(90);
+    clock.advance(40);
+    plan = between;
+    clock.advance(40);
+    compositor.stop();
+    expect(encoder.writes.map((w) => w.frame[0])).toEqual([75, 75, 90, 90]);
+    expect(encoder.writes.map((w) => w.frame[4])).toEqual([185, 185, 185, 50]);
+    expect(held[0]).toBe(185);
+    for (const write of encoder.writes) expect(write.audio.equals(Buffer.alloc(6400))).toBe(true);
+  });
+
   it('writes 30 frames a second with 6400 bytes of audio each', () => {
     const { clock, encoder, compositor } = setup({ plan: () => onAir });
     compositor.start();

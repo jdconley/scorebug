@@ -8,9 +8,9 @@ public struct SRTStopPolicy: Sendable {
     public let totalBudget: Duration
     public let downstreamDrainAllowance: Duration
 
-    // Keep 3.5 s for encoder finish and outstanding ACKs alongside the 4 s peer
+    // Keep 3.5 s for encoder finish and outstanding ACKs alongside the 6 s peer
     // window and 500 ms drain. A failed connection still exits immediately.
-    public init(totalBudget: Duration = .seconds(8), downstreamDrainAllowance: Duration = .milliseconds(500)) {
+    public init(totalBudget: Duration = .seconds(10), downstreamDrainAllowance: Duration = .milliseconds(500)) {
         self.totalBudget = max(.zero, totalBudget)
         self.downstreamDrainAllowance = max(.zero, downstreamDrainAllowance)
     }

@@ -126,19 +126,22 @@ it or changes "Show camera between matches". Starting needs no camera and no You
 The container runs the team stream worker (`apps/home-daemon`) from the start to the end of the
 stream:
 
-1. FFmpeg decodes the camera at the output size. A bounded jitter buffer holds 1 s of
-   video and matching PCM sound for the compositor to play in order. Only the decoder restarts
-   when the camera drops. A lost or replaced phone shows as "absent".
+1. FFmpeg decodes the camera at the output size. A bounded jitter buffer holds 2 s of
+   video and matching PCM sound, with up to 300 ms of extra video when sound arrives
+   late at startup. Only the decoder restarts when the camera drops. A lost or replaced
+   phone shows as "absent".
 2. A compositor in Node runs a 30 fps clock. Each frame is the camera, or the dead-time
    background (`src/media/dead-time.ts`) when the camera is absent or hidden between matches,
-   with the scorebug or the "Next" card blended on top. The dead-time background is a
+   with the scorebug or the "Next" card blended on top. During a match, after queued media
+   runs out, the compositor holds the last camera picture with silence for up to 10 s through
+   interruptions and decoder restarts. The score keeps updating. The dead-time background is a
    screensaver (`src/screensaver/`) that worker threads paint a few frames ahead, dimmed under
    the overlay, a new riff every three minutes.
 3. An encoder FFmpeg encodes the frames to H.264 and AAC and pushes RTMPS to the `view` input.
    It restarts only if it exits or stalls.
 
 The output never restarts for a point, a new match or a lost camera. Scene changes go through
-the estimated intake delay (`SCORE_DELAY_MS`, 5 s) plus the 1 s camera buffer. The worker polls
+the estimated intake delay (`SCORE_DELAY_MS`, 7 s) plus the 2 s camera buffer. The worker polls
 `GET /v1/worker/state` for the scene and camera URL, and reports its output and camera state
 about every 2 seconds.
 
@@ -210,13 +213,16 @@ then runs `wrangler deploy`, which also builds and pushes the container image.
 The phone publishes SRT to Stream, but the container reads Stream's RTMPS playback
 URL, not its SRT playback. Through Stream's SRT playback, the iPhone's HaishinKit
 feed arrived corrupted: every frame failed to decode a few macroblock rows in. The
-RTMPS playback of the same input decodes cleanly. The phone requests 4 s of SRT latency
+RTMPS playback of the same input decodes cleanly. The phone requests 6 s of SRT latency
 for retransmissions on unreliable uplinks. Recovery depends on spare upload bandwidth.
-Allowing another second for Stream processing and one for the compositor's camera buffer
-gives a 6 s scene delay. YouTube adds its own playback delay.
+Allowing another second for Stream processing and two for the compositor's camera buffer
+gives a 9 s scene delay. YouTube adds its own playback delay.
 
 The phone lowers the bitrate after 3 s of continuous network pressure. A step up needs
-20 s of healthy readings and at least 30 s since a downgrade. An isolated backlog spike
+20 s of healthy readings for 540p or 720p and 60 s for 1080p. All upgrades wait at least
+30 s after a downgrade. If pressure or a disconnect ends an upgrade to 1080p within 30 s,
+the phone waits at least 120 s before trying 1080p again. The phone can earn healthy time
+during that wait and lower resolutions can recover as usual. An isolated backlog spike
 pauses progress. A second spike within 10 s, a sender drop or a gap of 2 s or more in the
 readings resets progress. Thermal limits still apply.
 

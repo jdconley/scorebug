@@ -9,7 +9,7 @@ import Foundation
 /// - Step down one rung after `pressureDuration` of continuous sender pressure
 ///   (send buffer backed up, sender drops, or a high resend ratio while the
 ///   buffer is building).
-/// - Step up after `headroomDuration` of healthy samples, tolerating isolated
+/// - Require longer headroom for the jump to 1080p. Tolerate isolated
 ///   backlog spikes. Never upgrade within `upgradeHoldoff` of a step down or while hot.
 /// - Thermal `.serious`/`.critical`: step down one rung on entry; cap at 720p
 ///   while serious and 540p while critical.
@@ -60,6 +60,11 @@ public struct QualityLadder: Sendable, Equatable {
         public var start: Rung = .p720
         public var pressureDuration: Double = 3
         public var headroomDuration: Double = 20
+        /// Doubling from 3 to 6 Mbps needs a longer clear run than the lower steps.
+        public var fullHDHeadroomDuration: Double = 60
+        /// A failed probe delays only the next 1080p attempt. Never pin a stream to 720p.
+        public var fullHDProbeDuration: Double = 30
+        public var fullHDRetryDelay: Double = 120
         public var upgradeHoldoff: Double = 30
         /// A rung counts as stable after this long without pressure.
         public var stableDuration: Double = 5
@@ -67,7 +72,7 @@ public struct QualityLadder: Sendable, Equatable {
         public var headroomBufferMilliseconds = 300
         /// Resends count as pressure only while the send buffer is above
         /// `headroomBufferMilliseconds`. A lossy but fast link (gym Wi-Fi resends ~8% all
-        /// day with an empty buffer) delivers every resend well inside SRT's 4 s window;
+        /// day with an empty buffer) delivers every resend well inside SRT's 6 s window;
         /// once resends back the buffer up, this steps down before it reaches
         /// `pressureBufferMilliseconds`.
         public var pressureRetransmitRatio = 0.10
@@ -88,6 +93,8 @@ public struct QualityLadder: Sendable, Equatable {
     private var lastSpikeAt: Double?
     private var calmSince: Double?
     private var lastStepDownAt: Double?
+    private var promotedToFullHDAt: Double?
+    private var retryFullHDAt: Double?
     private var thermal: Thermal = .nominal
 
     public init(maximum: Rung = .p1080, configuration: Configuration = .init()) {
@@ -163,8 +170,9 @@ public struct QualityLadder: Sendable, Equatable {
             calmSince = calm
             if now - calm >= configuration.stableDuration { lastStable = current }
             if condition == .headroom, let since = headroomSince,
-               now - since >= configuration.headroomDuration, canStepUp(at: now) {
+               canStepUp(at: now, healthyFor: now - since) {
                 current = current.above
+                if current == .p1080 { promotedToFullHDAt = now }
                 headroomSince = nil; lastSpikeAt = nil; calmSince = nil
             }
         }
@@ -198,6 +206,7 @@ public struct QualityLadder: Sendable, Equatable {
     /// the last stable rung. Repeated failures keep walking down.
     @discardableResult
     public mutating func connectionLost(at time: Double) -> Rung {
+        endFullHDProbe(at: time)
         let resume = min(lastStable.below, cap)
         current = resume
         lastStable = resume
@@ -214,13 +223,26 @@ public struct QualityLadder: Sendable, Equatable {
         calmSince = nil
     }
 
-    private func canStepUp(at now: Double) -> Bool {
+    private func canStepUp(at now: Double, healthyFor duration: Double) -> Bool {
         guard current < cap, thermal < .serious else { return false }
         if let lastStepDownAt, now - lastStepDownAt < configuration.upgradeHoldoff { return false }
-        return true
+        if current == .p720 {
+            if let retryFullHDAt, now < retryFullHDAt { return false }
+            return duration >= configuration.fullHDHeadroomDuration
+        }
+        return duration >= configuration.headroomDuration
+    }
+
+    private mutating func endFullHDProbe(at now: Double) {
+        guard let start = promotedToFullHDAt else { return }
+        promotedToFullHDAt = nil
+        if thermal < .serious, now - start <= configuration.fullHDProbeDuration {
+            retryFullHDAt = now + configuration.fullHDRetryDelay
+        }
     }
 
     private mutating func stepDown(at now: Double) {
+        endFullHDProbe(at: now)
         if current > .p360 { current = current.below }
         markStepDown(at: now)
     }

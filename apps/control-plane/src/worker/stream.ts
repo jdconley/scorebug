@@ -24,7 +24,7 @@ export function parseInputName(
  * the larger of their two delays. Allow time for retransmissions during cellular stalls
  * and include this window in SCORE_DELAY_MS alongside Stream's processing delay.
  */
-export const SRT_LATENCY_MS = 4000;
+export const SRT_LATENCY_MS = 6000;
 
 /** Both URLs carry credentials (passphrase and stream ID). Never log them. */
 export type LiveInput = {

@@ -30,13 +30,15 @@ export function buildDecoderArgs({
 
 // Leave half a second after the reserve drains before discarding the timeline.
 const FRAME_FRESH_MS = CAMERA_DELAY_MS + 500;
+const MAX_HOLD_MS = 10_000;
 const RESTART_MS = 1000;
 const URL_CHECK_MS = 250;
 
 /**
  * Pulls the team's camera through a decoder FFmpeg. The URL is always given while the stream is
  * on, even with no phone publishing, so failures and silence just mean "absent": the decoder is
- * restarted 1 s after it exits (and at once when the URL changes), and the compositor never waits.
+ * restarted after at least 1 s and any queued playout (at once when the URL changes).
+ * The compositor never waits.
  */
 export class CameraSource {
   private readonly url: () => string | null;
@@ -57,6 +59,7 @@ export class CameraSource {
   private assembling: Buffer;
   private filled = 0;
   private readonly buffer: CameraBuffer;
+  private lastPlayedAt = -Infinity;
   private lastFrameAt = -Infinity;
   private decoded = 0;
 
@@ -116,7 +119,17 @@ export class CameraSource {
 
   /** Called exactly once per output tick, including when the scene hides the camera. */
   takeFrame() {
-    return this.connected ? this.buffer.take() : null;
+    if (!this.connected) return null;
+    const queued = this.buffer.buffered;
+    const media = this.buffer.take();
+    if (media && queued > 0) this.lastPlayedAt = this.now();
+    return media;
+  }
+
+  /** Match-only fallback. Repeats and failed retries cannot extend the hold. */
+  holdFrame(): Buffer | null {
+    if (this.now() - this.lastPlayedAt >= MAX_HOLD_MS) return null;
+    return this.buffer.holdFrame();
   }
 
   private checkUrl(): void {
@@ -133,6 +146,8 @@ export class CameraSource {
   private launch(): void {
     if (!this.running || this.decoder || this.retry) return;
     const url = this.url();
+    // A retry can fire before the URL watcher notices a source change.
+    if (url !== this.decoderUrl) this.lastPlayedAt = -Infinity;
     this.decoderUrl = url;
     if (url === null) return;
     const decoder = startProcess(
@@ -162,16 +177,21 @@ export class CameraSource {
       // Drain already primed frames before the retry. URL changes and stop still flush immediately.
       this.decoder = undefined;
       if (!this.running) return;
-      this.retry = setTimeout(() => {
-        this.retry = undefined;
-        this.launch();
-      }, RESTART_MS);
+      const drainMs = this.buffer.draining ? (1000 * this.buffer.buffered) / this.size.fps : 0;
+      this.retry = setTimeout(
+        () => {
+          this.retry = undefined;
+          this.launch();
+        },
+        Math.max(RESTART_MS, drainMs),
+      );
     });
   }
 
   /** Forgets the current decoder; its late output and exit are ignored. */
   private detach(): void {
     this.decoder = undefined;
+    this.lastPlayedAt = -Infinity;
     this.resetMedia();
   }
 
