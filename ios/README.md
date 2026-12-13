@@ -144,8 +144,9 @@ left, **Stream** on the right, with no page dots):
 
 - **Score:** toolbar **Undo** (top-leading), **•••** match menu (top-trailing), plain `Set N` title
   centered beside the clock, two team-colored targets with dynamically scaled points and set pips
-  (`setsToWin`), and a single colored bottom status line (`Live · Good`, `Offline · 3 waiting`,
-  `iPhone away`) that also opens the **Stream** page. The Digital Crown never changes the score.
+  (`setsToWin`), and a quiet **Live** or **Stream off** button that opens the **Stream** page.
+  **Poor stream** and **Stream down** appear as soon as the phone reports trouble. The Digital
+  Crown never changes the score.
 - **Prompts:** non-scrolling Set Point (winner-colored card `SET 2 TO WILDCATS? 25–23`, `[Play on]`
   / `[End set]`, Undo top-leading) fits 40 mm without scrolling.
 - **Match menu (`•••`):** End set N (with leader detail and confirmation), Change match, Switch sides,
@@ -159,7 +160,15 @@ left, **Stream** on the right, with no page dots):
 
 Taps go to the iPhone over WatchConnectivity (`WatchBridge` / `PhoneWatchLink`) and run through the
 iPhone's own match day and operation logs, so the Watch holds no server credential. It needs the
-iPhone in range.
+iPhone in range. On wake the Watch gives the phone five seconds to respond before showing
+**iPhone away**. A live update clears that warning. Brief waits for the iPhone to sync a score
+with the server stay off the Score page. The Stream page shows the queue in detail.
+
+If you tap before the phone link wakes up, the Watch holds one unsent point for up to four
+seconds, even if you lower your wrist. The phone awards it only if it still shows the
+same match, set, sides and score. If the tap expires or the score changes, the Watch tells
+you the point did not count. If a reply goes missing after sending, check the score before
+tapping again. The Watch never automatically resends a point.
 
 ## Build and test
 
@@ -288,6 +297,8 @@ and upload them) lives in [`AppStore/`](AppStore/README.md).
 - SRT streaming over a real network, and the stream banner on a weak network.
 - WatchConnectivity between a physical iPhone and Watch: taps score within a second, haptics play,
   toolbar Undo and the Match menu work, the set-point and swap prompts appear, Start match launches
-  the next match from the picker, and the Stream page relays live frames. Walk away until the Watch
-  says "iPhone away", then come back.
+  the next match from the picker, and the Stream page relays live frames. Raise your wrist, tap
+  once, lower it immediately, and check that the phone adds exactly one point. Repeat after
+  several seconds with your wrist down. Check for a steady footer on each wake. Walk out of
+  range with the screen active until **iPhone away** appears, then return and verify it clears.
 - Save to Photos (the permission prompt) and the share sheet.

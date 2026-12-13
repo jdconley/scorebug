@@ -148,6 +148,27 @@ import XCTest
         try await waitFor("Score undone back to 24") { self.sent.last?.state?.left.points == 24 }
     }
 
+    func testHeldPointRoundTripsAndOnlyAppliesToTheOriginalScore() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .active, scorer: "d1"), team: "t1")
+        let day = makeDay()
+        let bridge = makeBridge()
+        bridge.follow(day)
+        await day.refresh()
+        let original = try XCTUnwrap(bridge.envelope().state)
+        let point = WatchRemote.HeldPoint(team: .team2, score: original)
+        let message = try WatchRemote.message(WatchRemote.Intent.heldPoint(point))
+        let intent = try XCTUnwrap(WatchRemote.decode(WatchRemote.Intent.self, from: message))
+        let reply = try WatchRemote.message(bridge.handle(intent))
+        let ack = try XCTUnwrap(WatchRemote.decode(WatchRemote.Envelope.self, from: reply))
+        XCTAssertEqual(ack.heldPointAccepted, true)
+        XCTAssertEqual(ack.state?.team(for: .team2).points, 1)
+        XCTAssertNil(bridge.envelope().heldPointAccepted, "Pushes cannot acknowledge taps")
+        let stale = bridge.handle(intent)
+        XCTAssertEqual(stale.heldPointAccepted, false)
+        XCTAssertEqual(stale.state?.team(for: .team2).points, 1)
+        await day.board?.saved()
+    }
+
     func testOfflineQueuedCountFlowsToWatchEnvelope() async throws {
         await server.addMatch(makeSnapshot(id: "m1", status: .active, scorer: "d1", teams: ("Wildcats", "Mustangs")), team: "t1")
         let day = makeDay()

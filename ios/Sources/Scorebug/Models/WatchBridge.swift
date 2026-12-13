@@ -106,6 +106,17 @@ import ScorebugCore
     @discardableResult
     func handle(_ intent: WatchRemote.Intent) -> WatchRemote.Envelope {
         switch intent {
+        case .heldPoint(let point):
+            let before = board?.watchState
+            if point.matches(before) { board?.point(point.team) }
+            var reply = envelope()
+            // The board projects a successful award synchronously, even while offline.
+            if let before, let after = reply.state {
+                reply.heldPointAccepted = after.team(for: point.team).points == before.team(for: point.team).points + 1
+            } else {
+                reply.heldPointAccepted = false
+            }
+            return reply
         case .watchCamera:
             onCameraRequested()
         case .startMatch(let matchId):

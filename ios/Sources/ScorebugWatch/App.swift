@@ -13,6 +13,14 @@ struct ScorebugWatchApp: App {
                 .onAppear { link.activate() }
                 .task { await link.keepFresh() }
                 .onChange(of: phase, initial: true) { _, phase in link.setActive(phase == .active) }
+                .alert("Check iPhone", isPresented: Binding(
+                    get: { link.actionProblem != nil },
+                    set: { if !$0 { link.actionProblem = nil } }
+                )) {
+                    Button("OK") { link.actionProblem = nil }
+                } message: {
+                    Text(link.actionProblem ?? "")
+                }
         }
     }
 }
@@ -35,8 +43,8 @@ enum WatchTheme {
         switch status {
         case .good: good
         case .fair: fair
-        case .poor: poor
-        case .offline, .unknown, nil: muted
+        case .poor, .offline, nil: poor
+        case .unknown: muted
         }
     }
 
@@ -45,7 +53,8 @@ enum WatchTheme {
         case .good: "Good"
         case .fair: "Fair"
         case .poor: "Poor"
-        case .offline, .unknown, nil: "No signal"
+        case .offline, nil: "No signal"
+        case .unknown: "Unknown"
         }
     }
 }

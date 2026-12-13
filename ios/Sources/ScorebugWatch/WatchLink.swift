@@ -23,8 +23,11 @@ import UniformTypeIdentifiers
     /// Lowering the wrist drops reachability and every tap queues for a moment, so the raw
     /// values flicker on each raise; views show these warnings only once this is true.
     @Published private(set) var showsLinkIssues = false
-    /// A user action is on its way to the phone.
-    @Published private(set) var sending = false
+    @Published private var points = WatchPointBuffer()
+    @Published private var actionsInFlight = 0
+    @Published var actionProblem: String?
+    var hasPendingPoint: Bool { points.deadline != nil }
+    var sending: Bool { actionsInFlight > 0 || hasPendingPoint }
     /// The newest camera frame the phone relayed. Ask for them with `watchCamera()`.
     @Published private(set) var frame: (jpeg: Data, capturedAt: Date)?
     #if DEBUG && targetEnvironment(simulator)
@@ -44,20 +47,21 @@ import UniformTypeIdentifiers
     private var issueTimer: Task<Void, Never>?
 
     /// The iPhone has been out of reach long enough to say so.
-    var showsPhoneAway: Bool { showsLinkIssues && connection == .phoneAway }
+    var showsPhoneAway: Bool { showsLinkIssues && connection != .reachable }
 
     /// Call on every scene-phase change. Warnings are hidden while the wrist is down and the
     /// grace period starts over on each raise.
     func setActive(_ active: Bool) {
         guard active != isActive else { return }
         isActive = active
+        if active, !demo { connection = .starting }
         updateLinkIssue()
         if active, WCSession.isSupported(), WCSession.default.activationState == .activated { refresh() }
     }
 
     private func updateLinkIssue() {
         guard !demo else { return }
-        let trouble = connection == .phoneAway
+        let trouble = connection != .reachable
             || state.map { $0.connection != .online || $0.queuedCount > 0 } == true
         guard isActive, trouble else {
             issueTimer?.cancel()
@@ -78,10 +82,17 @@ import UniformTypeIdentifiers
     /// so a missed push or a phone app that opened later never leaves the Watch stale.
     func keepFresh() async {
         while !Task.isCancelled, !demo {
-            let session = WCSession.default
-            if session.activationState == .activated {
-                connection = session.isReachable ? .reachable : .phoneAway
-                if session.isReachable, !sending, Date().timeIntervalSince(lastUpdate) > 4 { send(.hello, haptic: nil) }
+            if hasPendingPoint { flushPoint() }
+            if isActive {
+                let silence = Date().timeIntervalSince(lastUpdate)
+                if !reachable {
+                    connection = .phoneAway
+                } else if connection != .reachable || silence > 4 {
+                    // If a routine probe goes unanswered, start the same grace period
+                    // as a wake. Only a live envelope can restore reachability.
+                    if connection == .reachable, silence > 6 { connection = .starting }
+                    send(.hello, haptic: nil)
+                }
             }
             try? await Task.sleep(for: .seconds(2))
         }
@@ -92,7 +103,7 @@ import UniformTypeIdentifiers
     func watchCamera() async {
         if !demo { frame = nil }
         while !Task.isCancelled, !demo {
-            if WCSession.default.activationState == .activated, WCSession.default.isReachable {
+            if isActive, reachable {
                 send(.watchCamera, haptic: nil)
             }
             try? await Task.sleep(for: .seconds(5))
@@ -110,11 +121,54 @@ import UniformTypeIdentifiers
 
     /// Ask the phone for the current day (on launch and when it comes back in range).
     func refresh() {
-        guard !demo else { return }
+        guard !demo, WCSession.isSupported() else { return }
         let session = WCSession.default
+        guard session.activationState == .activated else { return }
         apply(session.receivedApplicationContext)
-        connection = session.isReachable ? .reachable : .phoneAway
-        if session.isReachable { send(.hello, haptic: nil) }
+        if hasPendingPoint { flushPoint() }
+        guard isActive else { return }
+        // A reachable radio and a cached scoreboard don't prove the phone app responded.
+        if reachable { send(.hello, haptic: nil) } else { connection = .phoneAway }
+    }
+
+    private var reachable: Bool {
+        WCSession.isSupported() && WCSession.default.activationState == .activated && WCSession.default.isReachable
+    }
+
+    func score(_ team: TeamSlot, on score: WatchRemote.State) {
+        guard !hasPendingPoint else { return }
+        if demo || (reachable && connection == .reachable) {
+            send(.point(team))
+            return
+        }
+        let point = WatchRemote.HeldPoint(team: team, score: score)
+        if reachable {
+            send(.heldPoint(point))
+            return
+        }
+        guard !showsPhoneAway else { failAction("Point not sent. Check your iPhone."); return }
+        points.hold(point, at: .now)
+        WKInterfaceDevice.current().play(.click)
+        // Independent of the scene task so lowering the wrist doesn't cancel the tap.
+        if let deadline = points.deadline {
+            Task {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                if points.deadline == deadline { flushPoint() }
+            }
+        }
+    }
+
+    private func flushPoint() {
+        switch points.take(reachable: reachable, at: .now) {
+        case .waiting: break
+        case .expired: failAction("Point not sent. Check your iPhone.")
+        case .send(let point): send(.heldPoint(point), haptic: nil)
+        }
+    }
+
+    private func failAction(_ message: String) {
+        WKInterfaceDevice.current().play(.failure)
+        actionProblem = message
     }
 
     func send(_ intent: WatchRemote.Intent, haptic: WKHapticType? = .click) {
@@ -123,38 +177,51 @@ import UniformTypeIdentifiers
             if let haptic { WKInterfaceDevice.current().play(haptic) }
             return
         }
-        let session = WCSession.default
-        guard session.activationState == .activated, session.isReachable,
-              let message = try? WatchRemote.message(intent) else {
+        guard reachable, let message = try? WatchRemote.message(intent) else {
             connection = .phoneAway
-            if !isBackground { WKInterfaceDevice.current().play(.failure) }
+            if !isBackground { failAction("Not sent. Check your iPhone.") }
             return
         }
         if let haptic { WKInterfaceDevice.current().play(haptic) }
         if intent == .confirmSetEnd || intent == .endSet { lastLocalSetEnd = Date() }
-        sending = !isBackground
-        session.sendMessage(message, replyHandler: { reply in
+        if !isBackground { actionsInFlight += 1 }
+        WCSession.default.sendMessage(message, replyHandler: { reply in
             let payload = UncheckedMessage(value: reply)
-            Task { @MainActor in self.sending = false; self.apply(payload.value) }
+            Task { @MainActor in
+                if !isBackground { self.actionsInFlight -= 1 }
+                let envelope = self.apply(payload.value, live: true)
+                if case .heldPoint = intent, envelope?.heldPointAccepted != true {
+                    self.failAction(envelope?.heldPointAccepted == false
+                        ? "Score changed. Point not added."
+                        : "Point not confirmed. Check the score before trying again.")
+                }
+            }
         }, errorHandler: { _ in
             Task { @MainActor in
-                self.sending = false
-                self.connection = WCSession.default.isReachable ? .reachable : .phoneAway
-                if !isBackground { WKInterfaceDevice.current().play(.failure) }
+                if !self.reachable { self.connection = .phoneAway }
+                if !isBackground {
+                    self.actionsInFlight -= 1
+                    self.failAction("No confirmation. Check the score before trying again.")
+                }
             }
         })
     }
 
-    fileprivate func apply(_ message: [String: Any]) {
+    @discardableResult
+    fileprivate func apply(_ message: [String: Any], live: Bool = false) -> WatchRemote.Envelope? {
         if let decoded = WatchRemote.decodeFrame(message) {
             if decoded.capturedAt >= (frame?.capturedAt ?? .distantPast) { frame = decoded }
-            return
+            return nil
         }
         guard let envelope = WatchRemote.decode(WatchRemote.Envelope.self, from: message),
-              envelope.state.map({ $0.version == WatchRemote.version }) ?? true,
-              envelope.sentAt >= newest else { return }
+              envelope.state.map({ $0.version == WatchRemote.version }) ?? true else { return nil }
+        if live {
+            connection = .reachable
+            lastUpdate = Date()
+        }
+        // A newer push can overtake the reply. Still check the original acknowledgement.
+        guard envelope.sentAt >= newest else { return envelope }
         newest = envelope.sentAt
-        lastUpdate = Date()
 
         let previous = state
         state = envelope.state
@@ -163,6 +230,7 @@ import UniformTypeIdentifiers
         hasDay = envelope.hasDay
 
         if !demo { playTransitionHaptics(from: previous, to: envelope.state) }
+        return envelope
     }
 
     private func playTransitionHaptics(from previous: WatchRemote.State?, to next: WatchRemote.State?) {
@@ -278,7 +346,7 @@ extension WatchLink: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         let payload = UncheckedMessage(value: message)
-        Task { @MainActor in self.apply(payload.value); self.connection = .reachable }
+        Task { @MainActor in self.apply(payload.value, live: true) }
     }
 }
 

@@ -216,6 +216,7 @@ import ScorebugCore
         switch intent {
         case .hello: onChange()
         case .point(let team): point(team)
+        case .heldPoint: break // WatchBridge checks the original score before awarding the point.
         case .undo: if flow.prompt != nil { undoFromPrompt() } else { undo() }
         case .swapSides: swapSides()
         case .confirmSetEnd: confirmSetEnd()

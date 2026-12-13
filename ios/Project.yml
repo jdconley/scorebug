@@ -144,6 +144,7 @@ targets:
     sources:
       - path: Sources/Scorebug/Capture
       - path: Sources/Scorebug/Models
+      - path: Sources/ScorebugWatch/WatchStatus.swift
       - path: AppUITests/RecoveryControlConfiguration.swift
       - path: Sources/Scorebug/Debug/RecoveryLoopbackConfiguration.swift
       - path: FilmModelTests
