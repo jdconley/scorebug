@@ -4,7 +4,7 @@ import WatchKit
 
 /// Main scoring screen: NavigationStack toolbar (Undo top-leading, ••• match menu top-trailing,
 /// plain "Set N" title centered beside the clock), two full-height team targets with dynamically
-/// scaled points and set pips, and a single colored bottom status line that opens the Stream page.
+/// scaled points and set pips, and a bottom status line that opens the Stream page.
 ///
 /// No ScrollView, List, or Digital Crown binding: turning the Crown mid-rally can never score.
 struct WatchScoreView: View {
@@ -23,7 +23,6 @@ struct WatchScoreView: View {
             }
             .padding(.horizontal, 2)
             .ignoresSafeArea(edges: .bottom)
-            .opacity(link.sending ? 0.88 : 1)
             .navigationTitle("Set \(state.set)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -31,7 +30,7 @@ struct WatchScoreView: View {
                     Button { link.send(.undo, haptic: .directionDown) } label: {
                         Image(systemName: "arrow.uturn.backward")
                     }
-                    .disabled(!state.canUndo)
+                    .disabled(!state.canUndo || link.hasPendingPoint)
                     .accessibilityLabel("Undo")
                     .accessibilityIdentifier("watch.undo")
                 }
@@ -39,6 +38,7 @@ struct WatchScoreView: View {
                     Button { showsMenu = true } label: {
                         Image(systemName: "ellipsis")
                     }
+                    .disabled(link.hasPendingPoint)
                     .accessibilityLabel("Match menu")
                     .accessibilityIdentifier("watch.more")
                 }
@@ -75,7 +75,7 @@ struct WatchScoreView: View {
         let ink = WatchTheme.inkOn(team.color)
         let pipCount = max(1, state.setsToWin)
 
-        return Button { link.send(.point(team.slot), haptic: .click) } label: {
+        return Button { link.score(team.slot, on: state) } label: {
             GeometryReader { geo in
                 let h = geo.size.height
                 let scoreSize = min(64, max(34, floor(h * 0.78)))
@@ -108,25 +108,42 @@ struct WatchScoreView: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(!state.canScore)
+        .disabled(!state.canScore || link.hasPendingPoint)
         .opacity(state.canScore ? 1 : 0.65)
         .accessibilityLabel("Point to \(team.shortName)")
         .accessibilityValue("\(team.points), \(team.sets) of \(pipCount) sets")
     }
 
     private var statusLine: some View {
-        let (dot, text, textColor) = statusPresentation
+        let status = WatchStatus(showsPhoneAway: link.showsPhoneAway, showsLinkIssues: link.showsLinkIssues)
+        let footer = status.footer(for: state, stream: link.stream)
+        let text: String
+        let icon: String
+        let color: Color
+        switch footer {
+        case .stream(let label):
+            (text, icon, color) = (label, "antenna.radiowaves.left.and.right", WatchTheme.muted)
+        case .warning(let label), .discarded(let label):
+            (text, icon, color) = (label, "exclamationmark.triangle.fill", WatchTheme.fair)
+        case .phoneAway:
+            (text, icon, color) = ("iPhone away", "iphone.slash", WatchTheme.poor)
+        case .noSignal:
+            (text, icon, color) = ("Stream down", "video.slash.fill", WatchTheme.poor)
+        }
+        let opensNotice = if case .discarded = footer { true } else { false }
         return Button {
-            if state.discarded != nil { showsDiscarded = true } else { onOpenStream() }
+            if opensNotice { showsDiscarded = true } else { onOpenStream() }
         } label: {
-            HStack(spacing: 5) {
-                Circle().fill(dot).frame(width: 7, height: 7)
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
                 Text(text)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(textColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
             }
+            .foregroundStyle(color)
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity)
             .frame(height: 20)
             .padding(.bottom, 2)
@@ -134,41 +151,8 @@ struct WatchScoreView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(text)
-        .accessibilityHint("Opens stream status")
+        .accessibilityHint(opensNotice ? "Opens discarded scores" : "Opens stream status")
         .accessibilityIdentifier("watch.status")
-    }
-
-    private var statusPresentation: (dot: Color, text: String, textColor: Color) {
-        if link.showsPhoneAway {
-            return (WatchTheme.poor, "iPhone away", WatchTheme.poor)
-        }
-        if let discarded = state.discarded {
-            return (WatchTheme.fair, discarded.scoredElsewhere ? "Scored elsewhere" : discarded.title, WatchTheme.fair)
-        }
-        if link.showsLinkIssues, state.connection != .online {
-            let label = state.queuedCount > 0 ? "Offline · \(state.queuedCount) waiting" : "Offline"
-            return (WatchTheme.fair, label, WatchTheme.fair)
-        }
-        if link.showsLinkIssues, state.queuedCount > 0 {
-            return (WatchTheme.fair, "Syncing · \(state.queuedCount)", WatchTheme.fair)
-        }
-        if !state.canScore {
-            return (WatchTheme.fair, "Other device scoring", WatchTheme.fair)
-        }
-        let streamState = link.stream?.state ?? (state.isLive ? .live : .off)
-        switch streamState {
-        case .live:
-            let health = link.stream?.health ?? state.streamHealth
-            let dot = WatchTheme.healthColor(health)
-            let word = WatchTheme.healthWord(health)
-            return (dot, "Live · \(word)", WatchTheme.statusText)
-        case .starting:
-            return (WatchTheme.fair, "Stream starting", WatchTheme.statusText)
-        case .ending:
-            return (WatchTheme.muted, "Stream ending", WatchTheme.muted)
-        case .off, .unknown:
-            return (WatchTheme.muted, "Stream off", WatchTheme.muted)
-        }
     }
 }
 

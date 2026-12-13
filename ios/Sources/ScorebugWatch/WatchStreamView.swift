@@ -18,9 +18,11 @@ struct WatchStreamView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     cameraPreview
                     healthHeader
-                    stat("Quality", qualityText)
-                    stat("Backlog", backlogText)
-                    stat("iPhone", phoneSyncText, valueColor: phoneSyncColor)
+                    if !link.showsPhoneAway {
+                        stat("Quality", qualityText)
+                        stat("Backlog", backlogText)
+                        stat("Score sync", phoneSyncText, valueColor: phoneSyncColor)
+                    }
 
                     if let discarded = link.state?.discarded {
                         discardedCard(discarded)
@@ -73,7 +75,7 @@ struct WatchStreamView: View {
     }
 
     private var emptyPreviewText: String {
-        if link.showsPhoneAway { return "iPhone away" }
+        if link.showsPhoneAway { return "Open Scorebug on your iPhone." }
         if !canWatchCamera { return "No camera access" }
         return "No picture yet"
     }
@@ -84,6 +86,8 @@ struct WatchStreamView: View {
         link.stream?.state ?? (link.state?.isLive == true ? .live : .off)
     }
 
+    private var health: StreamHealth.Status? { link.stream?.health ?? link.state?.streamHealth }
+
     private var healthHeader: some View {
         HStack(spacing: 6) {
             Circle().fill(healthDotColor).frame(width: 10, height: 10)
@@ -92,7 +96,7 @@ struct WatchStreamView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Spacer(minLength: 4)
-            if streamState == .live {
+            if !link.showsPhoneAway, streamState == .live, health == .good || health == .fair || health == .poor {
                 Text("LIVE")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(WatchTheme.poor)
@@ -101,16 +105,18 @@ struct WatchStreamView: View {
     }
 
     private var healthDotColor: Color {
-        switch streamState {
-        case .live: WatchTheme.healthColor(link.stream?.health ?? link.state?.streamHealth)
+        if link.showsPhoneAway { return WatchTheme.poor }
+        return switch streamState {
+        case .live: WatchTheme.healthColor(health)
         case .starting: WatchTheme.fair
         case .ending, .off, .unknown: WatchTheme.muted
         }
     }
 
     private var healthTitle: String {
-        switch streamState {
-        case .live: WatchTheme.healthWord(link.stream?.health ?? link.state?.streamHealth)
+        if link.showsPhoneAway { return "iPhone away" }
+        return switch streamState {
+        case .live: WatchTheme.healthWord(health)
         case .starting: "Starting"
         case .ending: "Ending"
         case .off, .unknown: "Off"
@@ -135,7 +141,6 @@ struct WatchStreamView: View {
     }
 
     private var phoneSyncText: String {
-        if link.showsPhoneAway { return "Out of reach" }
         guard let state = link.state, link.showsLinkIssues else { return "Connected" }
         if state.connection != .online {
             return state.queuedCount > 0 ? "Offline · \(state.queuedCount) waiting" : "Offline"
@@ -145,7 +150,6 @@ struct WatchStreamView: View {
     }
 
     private var phoneSyncColor: Color {
-        if link.showsPhoneAway { return WatchTheme.poor }
         if link.showsLinkIssues, let state = link.state, state.connection != .online || state.queuedCount > 0 {
             return WatchTheme.fair
         }

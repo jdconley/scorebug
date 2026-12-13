@@ -263,6 +263,8 @@ public enum WatchRemote {
         /// True while the iPhone has Scorer or Camera open (even when no matches remain today).
         public var hasDay: Bool
         public var sentAt: Double
+        /// Only set on the direct reply to a held point. Older phones ignore that intent.
+        public var heldPointAccepted: Bool?
 
         public init(state: State?, stream: StreamInfo? = nil, matches: [MatchItem] = [],
                     hasDay: Bool? = nil, sentAt: Double) {
@@ -277,7 +279,7 @@ public enum WatchRemote {
             Payload(state: state, stream: stream, matches: matches, hasDay: hasDay)
         }
 
-        private enum CodingKeys: String, CodingKey { case state, stream, matches, hasDay, sentAt }
+        private enum CodingKeys: String, CodingKey { case state, stream, matches, hasDay, sentAt, heldPointAccepted }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -286,12 +288,41 @@ public enum WatchRemote {
             matches = try c.decodeIfPresent([MatchItem].self, forKey: .matches) ?? []
             hasDay = try c.decodeIfPresent(Bool.self, forKey: .hasDay) ?? (state != nil || stream != nil || !matches.isEmpty)
             sentAt = try c.decode(Double.self, forKey: .sentAt)
+            heldPointAccepted = try c.decodeIfPresent(Bool.self, forKey: .heldPointAccepted)
+        }
+    }
+
+    /// A point tapped while the Watch was waking up. Check the displayed score on the
+    /// phone at the instant of scoring, even if a match changed while the tap was in transit.
+    public struct HeldPoint: Codable, Equatable, Sendable {
+        public let team: TeamSlot
+        private let matchId: String
+        private let set: Int
+        private let left: TeamSlot
+        private let leftPoints: Int
+        private let rightPoints: Int
+
+        public init(team: TeamSlot, score: State) {
+            self.team = team
+            matchId = score.matchId
+            set = score.set
+            left = score.left.slot
+            leftPoints = score.left.points
+            rightPoints = score.right.points
+        }
+
+        public func matches(_ current: State?) -> Bool {
+            guard let current, current.canScore, !current.ended,
+                  current.prompt == nil, !current.asksToSwap else { return false }
+            return current.matchId == matchId && current.set == set && current.left.slot == left
+                && current.left.points == leftPoints && current.right.points == rightPoints
         }
     }
 
     public enum Intent: Codable, Equatable, Sendable {
         case hello
         case point(TeamSlot)
+        case heldPoint(HeldPoint)
         case undo
         case swapSides
         case confirmSetEnd
@@ -309,12 +340,13 @@ public enum WatchRemote {
         /// Claim scoring from another device holding the scorer seat.
         case takeOver
 
-        private enum CodingKeys: String, CodingKey { case type, team, swap, matchId }
+        private enum CodingKeys: String, CodingKey { case type, team, swap, matchId, point }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             switch try c.decode(String.self, forKey: .type) {
             case "hello": self = .hello
             case "point": self = .point(try c.decode(TeamSlot.self, forKey: .team))
+            case "heldPoint": self = .heldPoint(try c.decode(HeldPoint.self, forKey: .point))
             case "undo": self = .undo
             case "swapSides": self = .swapSides
             case "confirmSetEnd": self = .confirmSetEnd
@@ -334,6 +366,7 @@ public enum WatchRemote {
             switch self {
             case .hello: try c.encode("hello", forKey: .type)
             case .point(let team): try c.encode("point", forKey: .type); try c.encode(team, forKey: .team)
+            case .heldPoint(let point): try c.encode("heldPoint", forKey: .type); try c.encode(point, forKey: .point)
             case .undo: try c.encode("undo", forKey: .type)
             case .swapSides: try c.encode("swapSides", forKey: .type)
             case .confirmSetEnd: try c.encode("confirmSetEnd", forKey: .type)
