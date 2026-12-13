@@ -315,13 +315,43 @@ import ScorebugStreaming
             cancelReconnect()
             detachPublisher()
         }
-        guard publishing == nil, reconnect == nil, teardown == nil else { return }
+        if let publishing {
+            enforceMaximumRung(for: publishing)
+            return
+        }
+        guard reconnect == nil, teardown == nil else { return }
         startPublishing(url: url, context: context, reconnecting: false)
     }
 
+    /// Maximum rung allowed by both the recording profile and the team stream's plan (`maxVideoHeight`).
+    private func maximumRung(for context: CurrentCapture) -> QualityLadder.Rung {
+        let captureHeight = context.profile.height
+        let effectiveHeight = state?.maxVideoHeight.map { min(captureHeight, $0) } ?? captureHeight
+        return .fitting(height: effectiveHeight)
+    }
+
+    /// If the server's `maxVideoHeight` cap changed while publishing (e.g. a 720p stream), rebuild
+    /// the ladder with the tighter cap and step down the encoder immediately if above it.
+    private func enforceMaximumRung(for publishing: Publishing) {
+        let maxRung = maximumRung(for: publishing.context)
+        guard let existing = ladder, existing.recordingID == publishing.context.id, existing.policy.maximum != maxRung else { return }
+        let updated = QualityLadder(maximum: maxRung)
+        ladder = (publishing.context.id, updated)
+        guard localState == .publishing, let currentQuality = quality, currentQuality > maxRung, profileChange == nil else { return }
+        let session = publishing.session, attempt = publishing.attempt
+        profileChange = Task { [weak self] in
+            let applied = (try? await session.setVideoProfile(PublishingVideoProfile(maxRung))) != nil
+            guard let self else { return }
+            self.profileChange = nil
+            if applied, self.publishing?.attempt == attempt { self.quality = maxRung }
+        }
+    }
+
     private func startPublishing(url: URL, context: CurrentCapture, reconnecting: Bool) {
-        var policy = ladder?.recordingID == context.id ? ladder!.policy
-            : QualityLadder(maximum: .fitting(height: context.profile.height))
+        let maxRung = maximumRung(for: context)
+        var policy = (ladder?.recordingID == context.id && ladder?.policy.maximum == maxRung)
+            ? ladder!.policy
+            : QualityLadder(maximum: maxRung)
         if reconnecting { policy.connectionLost(at: clock()) }
         ladder = (context.id, policy)
         let profile = PublishingVideoProfile(policy.current)

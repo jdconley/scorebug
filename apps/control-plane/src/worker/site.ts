@@ -56,7 +56,11 @@ const STYLE = raw(`${TOKENS}
   a { color: var(--link); text-underline-offset: 2px; }
   .wrap { max-width: 720px; margin: 0 auto; padding: 0 20px; }
   header.site { border-bottom: 1px solid var(--line); }
-  header.site .wrap { display: flex; align-items: center; gap: 12px; height: 64px; }
+  header.site .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 64px; }
+  header.site nav { display: flex; align-items: center; gap: 18px; }
+  header.site nav a { color: var(--muted); text-decoration: none;
+    font: 600 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  header.site nav a:hover { color: var(--text); }
   .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none;
     font: 700 26px/1 var(--display); letter-spacing: 0.04em; text-transform: uppercase; }
   .brand b { color: var(--live); }
@@ -201,14 +205,19 @@ export function page(
                 >Scorebug <b>Live</b></span
               ></a
             >
+            <nav aria-label="Primary">
+              <a href="/pricing">Pricing</a>
+              <a href="/billing">Billing</a>
+            </nav>
           </div>
         </header>
         <main><div class="wrap">${body}</div></main>
         <footer class="site">
           <div class="wrap">
             <nav>
-              <a href="/">Home</a><a href="/support">Support</a><a href="/privacy">Privacy policy</a
-              ><a href="/terms">Terms</a><a href="mailto:${CONTACT_EMAIL}">Contact</a>
+              <a href="/">Home</a><a href="/pricing">Pricing</a><a href="/support">Support</a
+              ><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a
+              ><a href="mailto:${CONTACT_EMAIL}">Contact</a>
             </nav>
             <div>© 2026 Conley Chaos LLC</div>
           </div>
@@ -357,9 +366,12 @@ const home = (c: Context<AppEnv>) =>
       </div>
       <h2>Get Scorebug Live</h2>
       <p>
-        Scorebug is free on iPhone and iPad. Adults can create teams, film and stream. Ages 13–17
-        can join and score with a parent or guardian’s permission. No account is needed to watch in
-        a browser. YouTube and Apple Watch are optional.
+        Scorebug is free to download on iPhone and iPad for scoring, schedules, and local match
+        recording. Every team includes a free trial stream; ongoing live streaming uses an optional
+        auto-renewing Team Streaming plan (HD 720p or Pro 1080p) managed through Apple
+        Subscriptions. Adults can create teams, film and stream. Ages 13–17 can join and score with
+        a parent or guardian’s permission. No account is needed to watch in a browser. YouTube and
+        Apple Watch are optional.
       </p>
       <div class="actions">${appStoreButton(c)}</div>
       <p class="muted">
@@ -397,7 +409,10 @@ function linkPage(c: Context<AppEnv>, kind: LinkKind, code: string | null) {
         </p>
         <div class="code">${formatCode(kind, code)}</div>
         <h2>Don't have the app?</h2>
-        <p>Scorebug Live is free on iPhone and iPad. Install it, then come back to this link.</p>
+        <p>
+          Scorebug Live is free to download on iPhone and iPad. Install it, then come back to this
+          link.
+        </p>
         <div class="actions">${appStoreButton(c)}</div>`
     : html`<h1>Open in Scorebug Live</h1>
         <p class="lede">${copy.invalid}</p>
@@ -467,7 +482,12 @@ const support = (c: Context<AppEnv>) =>
         don’t send footage of children.
       </p>
       <h2>Does it cost anything?</h2>
-      <p>Scorebug is free. See the <a href="/terms">terms</a>.</p>
+      <p>
+        Scorebug is free to download for scoring, schedules, and saving local match recordings to
+        Photos. Every team gets one free trial stream. Ongoing team live streaming uses an optional
+        auto-renewing Team Streaming subscription—HD (720p) or Pro (1080p)—purchased and managed
+        through Apple Subscriptions. See the <a href="/terms">terms</a>.
+      </p>
 
       <h2>Who can see the stream?</h2>
       <p>

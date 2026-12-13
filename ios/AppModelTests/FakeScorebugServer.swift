@@ -53,6 +53,16 @@ actor FakeScorebugServer {
     }
     var streams: [String: FakeStream] = [:] // teamId → stream
     var defaultRules: [String: MatchRules] = [:] // teamId → rules of its latest match
+    /// Optional subscription entitlements by personId, returned on `GET /v1/me`.
+    var entitlements: [String: EntitlementView] = [:]
+    /// Optional team plans by teamId, returned on `GET /v1/teams/:id` and `GET /v1/teams/:id/schedule`.
+    var teamPlans: [String: TeamPlanView] = [:]
+    /// Signed transactions received by `POST /v1/me/subscription/sync`, in order.
+    var syncedTransactions: [[String]] = []
+    /// When set, `POST /v1/me/subscription/sync` fails with this status.
+    var failSubscriptionSyncStatus: Int?
+    /// Requested `videoProfile` values passed to `POST /v1/teams/:id/stream/start`.
+    var requestedVideoProfiles: [String?] = []
     /// The next stream start answers 409 with this code.
     var refuseStreamStart: String?
     var youtubeTickets: [String: String] = [:] // ticket → personId
@@ -128,6 +138,27 @@ actor FakeScorebugServer {
         streams[teamId] = stream
     }
     func set(refuseStreamStart code: String?) { refuseStreamStart = code }
+    func set(entitlement: EntitlementView?, for personId: String) { entitlements[personId] = entitlement }
+    func set(plan: TeamPlanView?, for teamId: String) { teamPlans[teamId] = plan }
+    func set(failSubscriptionSyncStatus status: Int?) { failSubscriptionSyncStatus = status }
+    /// A signed-in teen with a session token (for adult-gating tests).
+    @discardableResult func signedInTeen(id: String, token: String, team teamId: String? = nil) -> Person {
+        let person = Person(id: id, email: nil, name: "Teen", picture: nil, access: .teen)
+        people[person.id] = person
+        sessions[token] = person.id
+        if let teamId { addTeam(teamId, name: "Cascade 14 Black", member: person.id, role: .member) }
+        return person
+    }
+    /// A signed-in adult with an explicit person ID (such as a UUID string).
+    @discardableResult func signedInAdult(id: String, email: String, token: String, team teamId: String? = nil, role: TeamRole = .owner) -> Person {
+        let person = Person(id: id, email: email, name: "Adult", picture: nil, access: .adult)
+        people[person.id] = person
+        identities["google:\(email)"] = person.id
+        identityEmails["google:\(email)"] = email
+        sessions[token] = person.id
+        if let teamId { addTeam(teamId, name: "Cascade 14 Black", member: person.id, role: role) }
+        return person
+    }
     func set(defaultRules rules: MatchRules?, team teamId: String) { defaultRules[teamId] = rules }
     /// Another phone starts a match, as `start_match` from its own credential would.
     func startMatch(_ gameId: String, by deviceId: String = "other-phone") {
@@ -353,7 +384,29 @@ actor FakeScorebugServer {
             let linked = identities.filter { $0.value == person.id }.keys.sorted().map { key in
                 ["provider": String(key.split(separator: ":")[0]), "email": (identityEmails[key] ?? nil) ?? NSNull()] as [String: Any]
             }
-            return (200, ["person": encode(person), "identities": linked, "teams": encode(mine), "serverTime": now()])
+            var response: [String: Any] = ["person": encode(person), "identities": linked, "teams": encode(mine), "serverTime": now()]
+            if let entitlement = entitlements[person.id] { response["entitlement"] = encode(entitlement) }
+            return (200, response)
+        case ("POST", ["me", "subscription", "sync"]):
+            guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
+            if let status = failSubscriptionSyncStatus { return (status, ["error": "sync_failed"]) }
+            let txs = body["signedTransactions"] as? [String] ?? []
+            syncedTransactions.append(txs)
+            let tier: EntitlementView.Tier = txs.contains(where: { $0.contains("pro") }) ? .pro
+                : (txs.isEmpty ? .free : .hd)
+            let productId: String? = txs.contains(where: { $0.contains("pro") })
+                ? SubscriptionProductID.teamProYearly
+                : (txs.isEmpty ? nil : SubscriptionProductID.teamHDMonthly)
+            let entitlement = EntitlementView(
+                active: tier != .free,
+                tier: tier,
+                productId: productId,
+                expiresAt: tier == .free ? nil : Date().addingTimeInterval(30 * 86400),
+                willRenew: tier != .free,
+                source: tier == .free ? nil : .apple
+            )
+            entitlements[person.id] = entitlement
+            return (200, ["entitlement": encode(entitlement), "serverTime": now()])
         case ("POST", ["teams"]):
             guard let person = signedInPerson(token) else { return (401, ["error": "unauthorized"]) }
             let id = "team-\(teams.count + 1)"
@@ -453,6 +506,7 @@ actor FakeScorebugServer {
             var result: [String: Any] = ["team": encode(team.team), "role": role.rawValue, "members": members,
                                          "youtube": teamYouTube(team.team.id), "serverTime": now()]
             if owner { result["invites"] = invitesJSON() }
+            if let plan = teamPlans[team.team.id] { result["plan"] = encode(plan) }
             return (200, result)
         case ("PATCH", []):
             guard owner else { return (403, ["error": "owner_required"]) }
@@ -490,6 +544,7 @@ actor FakeScorebugServer {
             for (index, id) in ids.enumerated() { matches[id]?.snapshot.order = after + 1 + index; matches[id]?.snapshot.revision += 1 }
             return (200, schedule(team.team.id))
         case ("POST", ["stream", "start"]):
+            requestedVideoProfiles.append(body["videoProfile"] as? String)
             if let code = refuseStreamStart { refuseStreamStart = nil; return (409, ["error": code]) }
             if streams[team.team.id]?.state == .live { return (409, ["error": "stream_live"]) }
             setStream(team.team.id) {
@@ -558,8 +613,10 @@ actor FakeScorebugServer {
         let all = teamMatches(teamId)
         let open = all.filter { $0.status != .ended }.sorted(by: Self.nextFirst)
         let ended = all.filter { $0.status == .ended }.sorted { ($0.endedAt ?? .distantPast) > ($1.endedAt ?? .distantPast) }
-        return ["matches": (open + ended).map(encode), "stream": encode(streamView(teamId)),
+        var result: [String: Any] = ["matches": (open + ended).map(encode), "stream": encode(streamView(teamId)),
                 "defaultRules": defaultRules[teamId].map(encode) ?? NSNull(), "serverTime": now()]
+        if let plan = teamPlans[teamId] { result["plan"] = encode(plan) }
+        return result
     }
 
     private func cameraState(_ team: Team, epoch: Int) -> Any {

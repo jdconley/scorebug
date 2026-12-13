@@ -56,6 +56,10 @@ enum FriendlyError {
         case "command_expired": return "That change took too long to send. Check the score and try again."
         case "nothing_to_undo": return "Nothing to undo."
         case "not_synced": return "Still loading this match. Try again in a moment."
+        case "subscription_in_use": return "That App Store subscription is already linked to another Scorebug account. Sign in to that account to use it."
+        case "invalid_transaction": return "Couldn't verify the App Store purchase. Try again."
+        case "stream_limit_reached": return "Your plan allows one live stream at a time. End your other team's stream first."
+        case "team_limit_reached": return "Your plan covers up to 3 active teams. Manage plans or add another owner to stream more teams."
         default:
             if status == 404 { return "Scorebug doesn't know that match." }
             if status >= 500 { return "Scorebug had a problem. Try again in a moment." }

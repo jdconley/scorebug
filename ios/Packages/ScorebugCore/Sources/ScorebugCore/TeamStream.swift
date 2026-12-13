@@ -109,10 +109,13 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
     public var youtube: StreamYouTube?
     /// A still of the live picture, for a viewer's poster; nil when there is none.
     public var posterURL: URL?
+    /// Output video profile for this stream (`720p30` or `1080p30`); nil on older servers or while off.
+    public var videoProfile: StreamVideoProfile?
 
     public init(id: String?, state: StreamState, startedAt: Date?, endsAt: Date?, endingSoon: Bool,
                 onAirMatchId: String?, nextMatchId: String?, showCameraBetweenMatches: Bool,
-                camera: TeamCamera?, health: StreamHealth?, youtube: StreamYouTube?, posterURL: URL?) {
+                camera: TeamCamera?, health: StreamHealth?, youtube: StreamYouTube?, posterURL: URL?,
+                videoProfile: StreamVideoProfile? = nil) {
         self.id = id
         self.state = state
         self.startedAt = startedAt
@@ -125,6 +128,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
         self.health = health
         self.youtube = youtube
         self.posterURL = posterURL
+        self.videoProfile = videoProfile
     }
 
     public var isLive: Bool { state == .live }
@@ -143,7 +147,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, state, startedAt, endsAt, endingSoon, onAirMatchId, nextMatchId, showCameraBetweenMatches, camera, health, youtube, posterUrl
+        case id, state, startedAt, endsAt, endingSoon, onAirMatchId, nextMatchId, showCameraBetweenMatches, camera, health, youtube, posterUrl, videoProfile
     }
 
     public init(from decoder: Decoder) throws {
@@ -160,6 +164,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
         health = try container.decodeIfPresent(StreamHealth.self, forKey: .health)
         youtube = try container.decodeIfPresent(StreamYouTube.self, forKey: .youtube)
         posterURL = try container.decodeIfPresent(String.self, forKey: .posterUrl).flatMap(URL.init(string:))
+        videoProfile = try container.decodeIfPresent(String.self, forKey: .videoProfile).flatMap(StreamVideoProfile.init(rawValue:))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -176,6 +181,7 @@ public struct TeamStreamView: Codable, Equatable, Sendable {
         try container.encode(health, forKey: .health)
         try container.encode(youtube, forKey: .youtube)
         try container.encode(posterURL?.absoluteString, forKey: .posterUrl)
+        try container.encodeIfPresent(videoProfile?.rawValue, forKey: .videoProfile)
     }
 }
 
@@ -186,15 +192,19 @@ public struct ScheduleResponse: Codable, Equatable, Sendable {
     /// The rules of the team's most recently created match; nil before its first.
     public var defaultRules: MatchRules?
     public var serverTime: Date
+    /// The team's streaming plan; nil on older servers.
+    public var plan: TeamPlanView?
 
-    public init(matches: [MatchSnapshot], stream: TeamStreamView, defaultRules: MatchRules?, serverTime: Date) {
+    public init(matches: [MatchSnapshot], stream: TeamStreamView, defaultRules: MatchRules?, serverTime: Date,
+                plan: TeamPlanView? = nil) {
         self.matches = matches
         self.stream = stream
         self.defaultRules = defaultRules
         self.serverTime = serverTime
+        self.plan = plan
     }
 
-    private enum CodingKeys: String, CodingKey { case matches, stream, defaultRules, serverTime }
+    private enum CodingKeys: String, CodingKey { case matches, stream, defaultRules, serverTime, plan }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -202,6 +212,7 @@ public struct ScheduleResponse: Codable, Equatable, Sendable {
         stream = try container.decode(TeamStreamView.self, forKey: .stream)
         defaultRules = try container.decodeIfPresent(MatchRules.self, forKey: .defaultRules)
         serverTime = try container.decodeServerDate(forKey: .serverTime)
+        plan = try container.decodeIfPresent(TeamPlanView.self, forKey: .plan)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -210,14 +221,21 @@ public struct ScheduleResponse: Codable, Equatable, Sendable {
         try container.encode(stream, forKey: .stream)
         try container.encode(defaultRules, forKey: .defaultRules)
         try container.encodeServerDate(serverTime, forKey: .serverTime)
+        try container.encodeIfPresent(plan, forKey: .plan)
     }
 }
 
 /// A start the server refused (409): `busy`, `stream_live`, `stream_unavailable`,
-/// `container_unavailable`, or a `youtube_*` code.
+/// `container_unavailable`, `subscription_required`, `upgrade_required`, `stream_limit_reached`,
+/// `team_limit_reached`, or a `youtube_*` code.
 public struct StreamRefusal: Error, Equatable, Sendable {
     public let code: String
     public init(code: String) { self.code = code }
+
+    public var requiresSubscription: Bool { code == "subscription_required" }
+    public var requiresUpgrade: Bool { code == "upgrade_required" }
+    public var isStreamLimitReached: Bool { code == "stream_limit_reached" }
+    public var isTeamLimitReached: Bool { code == "team_limit_reached" }
 }
 
 // MARK: Camera
@@ -378,16 +396,19 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
     /// Set while a team member is watching the camera preview: upload frames at this rate.
     public var preview: PreviewRequest?
     public var serverTime: Date
+    /// Maximum output height (`720` or `1080`) for this stream; nil on older servers.
+    public var maxVideoHeight: Int?
 
     public init(role: Role, movedTo: String?, epoch: Int, publishURL: URL?, onAir: OnAir?, next: Next?,
-                teamName: String, stream: TeamStreamView, preview: PreviewRequest?, serverTime: Date) {
+                teamName: String, stream: TeamStreamView, preview: PreviewRequest?, serverTime: Date,
+                maxVideoHeight: Int? = nil) {
         self.role = role; self.movedTo = movedTo; self.epoch = epoch; self.publishURL = publishURL
         self.onAir = onAir; self.next = next; self.teamName = teamName; self.stream = stream
-        self.preview = preview; self.serverTime = serverTime
+        self.preview = preview; self.serverTime = serverTime; self.maxVideoHeight = maxVideoHeight
     }
 
     private enum CodingKeys: String, CodingKey {
-        case role, movedTo, epoch, publishUrl, onAir, next, teamName, stream, preview, serverTime
+        case role, movedTo, epoch, publishUrl, onAir, next, teamName, stream, preview, serverTime, maxVideoHeight
     }
 
     public init(from decoder: Decoder) throws {
@@ -402,6 +423,7 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         stream = try container.decode(TeamStreamView.self, forKey: .stream)
         preview = try container.decodeIfPresent(PreviewRequest.self, forKey: .preview)
         serverTime = try container.decodeServerDate(forKey: .serverTime)
+        maxVideoHeight = try container.decodeIfPresent(Int.self, forKey: .maxVideoHeight)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -416,6 +438,7 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         try container.encode(stream, forKey: .stream)
         try container.encode(preview, forKey: .preview)
         try container.encodeServerDate(serverTime, forKey: .serverTime)
+        try container.encodeIfPresent(maxVideoHeight, forKey: .maxVideoHeight)
     }
 
     /// An SRT URL with a host, a port, no user, password or fragment, and exactly one intact
@@ -440,7 +463,8 @@ public struct CameraState: Codable, Equatable, Sendable, CustomStringConvertible
         Mirror(self, children: ["role": role, "movedTo": movedTo as Any, "epoch": epoch,
                                 "publishURL": publishURL == nil ? "nil" : "<redacted>",
                                 "onAir": onAir as Any, "next": next as Any, "teamName": teamName,
-                                "stream": stream, "preview": preview as Any, "serverTime": serverTime])
+                                "stream": stream, "preview": preview as Any, "serverTime": serverTime,
+                                "maxVideoHeight": maxVideoHeight as Any])
     }
 }
 

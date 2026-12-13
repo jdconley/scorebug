@@ -192,4 +192,43 @@ final class AccountScreensTests: XCTestCase {
         app.sheets.buttons["Sign out"].firstMatch.tap()
         XCTAssertTrue(app.buttons["age.adult"].waitForExistence(timeout: 15), "sign-out returns to age selection")
     }
+
+    func testPaywallTour() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SCOREBUG_TEST_RESET"] = "1"
+        app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
+        app.launch()
+        acceptAdultTerms(app)
+
+        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 15))
+        app.buttons["welcome.createTeam"].tap()
+        let teamName = app.textFields["createTeam.name"]
+        XCTAssertTrue(teamName.waitForExistence(timeout: 5))
+        teamName.tap()
+        teamName.typeText("Wildcats 16N")
+        app.buttons["createTeam.submit"].tap()
+
+        let settings = app.buttons["home.settings"]
+        if !settings.waitForExistence(timeout: 8) {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+
+        let planRow = app.buttons["settings.streamingPlan"]
+        XCTAssertTrue(planRow.waitForExistence(timeout: 10))
+        planRow.tap()
+
+        XCTAssertTrue(app.buttons["paywall.tier.pro"].waitForExistence(timeout: 10))
+        shot("paywall-yearly-hd")
+
+        app.buttons["paywall.tier.pro"].tap()
+        shot("paywall-yearly-pro")
+
+        app.buttons["paywall.period.monthly"].tap()
+        shot("paywall-monthly-pro")
+
+        app.swipeUp()
+        shot("paywall-bottom")
+    }
 }

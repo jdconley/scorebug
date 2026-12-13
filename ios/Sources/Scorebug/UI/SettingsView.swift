@@ -1,10 +1,12 @@
 import ScorebugCore
+import StoreKit
 import SwiftUI
 
 /// Settings, from the gear on Home or Account on Welcome: who you are and how the account is
 /// kept, the team tools (camera, AI agent), then sign out and delete account.
 struct SettingsView: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var camera: CameraModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmSignOut = false
@@ -16,6 +18,9 @@ struct SettingsView: View {
     @State private var adding: IdentityProvider?
     @State private var disconnectYouTube: YouTubeConnection?
     @State private var disconnectingYouTubeID: String?
+    @State private var showingPaywall = false
+    @State private var highlightPro = false
+    @State private var managingSubscriptions = false
 
     var body: some View {
         NavigationStack {
@@ -32,6 +37,7 @@ struct SettingsView: View {
                     if app.canSignOut { signInWith } else { keepTeams }
                     if !app.youtubeConnections.isEmpty { youtubeChannels }
                     if app.isAdult {
+                        streamingPlan
                         teamTools
                         NavigationLink { GuardianApprovals(app: app) } label: {
                             SettingsRow(symbol: "person.2.badge.gearshape", title: "Parent permissions")
@@ -54,7 +60,11 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { app.error = nil }
+            .onAppear {
+                app.error = nil
+                store.error = nil
+                store.statusMessage = nil
+            }
             .task { if app.isAdult { await app.refreshYouTubeConnections() } }
             .alert("Your name", isPresented: $renaming) {
                 TextField("Name", text: $draftName).textInputAutocapitalization(.words)
@@ -94,6 +104,16 @@ struct SettingsView: View {
                 Text(Self.disconnectYouTubeMessage)
             }
             .sheet(isPresented: $developer) { DeveloperServerSheet(app: app) }
+            .sheet(isPresented: Binding(get: { app.isAdult && showingPaywall }, set: { showingPaywall = $0 })) {
+                PaywallView(app: app, store: store, highlightPro: highlightPro)
+            }
+            .manageSubscriptionsSheet(isPresented: Binding(
+                get: { app.isAdult && managingSubscriptions },
+                set: { managingSubscriptions = $0 }
+            ))
+            .onChange(of: managingSubscriptions) { _, open in
+                if !open && app.isAdult { Task { await app.refreshMe() } }
+            }
         }
     }
 
@@ -219,6 +239,115 @@ struct SettingsView: View {
         deletes the stored connection. Teams can still stream to their watch links without YouTube.
         """
 
+    private var streamingPlan: some View {
+        let entitlement = app.me?.entitlement
+        let active = entitlement?.active == true
+        let isStripe = active && entitlement?.source == .stripe
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Streaming plan")
+            VStack(spacing: 0) {
+                if isStripe {
+                    SettingsRow(
+                        symbol: "dot.radiowaves.left.and.right",
+                        title: "Streaming plan",
+                        value: entitlement?.shortLabel ?? "Free",
+                        showsChevron: false
+                    )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("settings.streamingPlan")
+                } else {
+                    Button {
+                        store.error = nil
+                        store.statusMessage = nil
+                        if active {
+                            if entitlement?.isAppleManaged == true {
+                                managingSubscriptions = true
+                            } else if entitlement?.source == .comp, entitlement?.tier != .pro {
+                                highlightPro = true
+                                showingPaywall = true
+                            }
+                        } else {
+                            highlightPro = false
+                            showingPaywall = true
+                        }
+                    } label: {
+                        SettingsRow(symbol: "dot.radiowaves.left.and.right", title: "Streaming plan", value: entitlement?.shortLabel ?? "Free")
+                    }
+                    .accessibilityIdentifier("settings.streamingPlan")
+                }
+
+                if active, entitlement?.tier == .hd, !isStripe {
+                    Divider().overlay(Theme.line).padding(.leading, 58)
+                    Button {
+                        highlightPro = true
+                        showingPaywall = true
+                    } label: {
+                        SettingsRow(symbol: "arrow.up.circle", title: "Upgrade to Team Pro", value: "1080p")
+                    }
+                    .accessibilityIdentifier("settings.upgradePro")
+                }
+
+                Divider().overlay(Theme.line).padding(.leading, 58)
+                Button { Task { _ = await store.restore(app: app) } } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.muted)
+                            .frame(width: 28).accessibilityHidden(true)
+                        Text("Restore purchases").font(.body.weight(.semibold))
+                        Spacer(minLength: 8)
+                        if store.restoring { ProgressView().controlSize(.small) }
+                    }
+                    .padding(.horizontal, 16).frame(minHeight: 56)
+                    .contentShape(Rectangle())
+                }
+                .disabled(store.busy)
+                .accessibilityIdentifier("settings.restorePurchases")
+            }
+            .buttonStyle(.plain)
+            .card()
+
+            if let error = store.error {
+                Text(error).font(.footnote).foregroundStyle(Theme.warn).padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.storeError")
+            } else if let status = store.statusMessage {
+                footnote(status)
+            } else {
+                footnote(streamingPlanFootnote(entitlement))
+            }
+        }
+    }
+
+    private func streamingPlanFootnote(_ entitlement: EntitlementView?) -> String {
+        guard let entitlement, entitlement.active else {
+            return "One subscription covers up to 3 teams you own. Parents and families always watch free."
+        }
+        if entitlement.source == .stripe {
+            if let expiresAt = entitlement.expiresAt {
+                let formatted = expiresAt.formatted(date: .abbreviated, time: .omitted)
+                return entitlement.willRenew
+                    ? "Renews \(formatted) · Managed on scorebug.live"
+                    : "Ends \(formatted) · Managed on scorebug.live"
+            }
+            return "Managed on scorebug.live"
+        }
+        if entitlement.source == .comp {
+            if let expiresAt = entitlement.expiresAt {
+                return "Complimentary access through \(expiresAt.formatted(date: .abbreviated, time: .omitted))."
+            }
+            return "Complimentary team streaming access."
+        }
+        if entitlement.isAppleManaged {
+            if let expiresAt = entitlement.expiresAt {
+                let formatted = expiresAt.formatted(date: .abbreviated, time: .omitted)
+                return entitlement.willRenew
+                    ? "Renews \(formatted). Tap Streaming plan to manage or cancel in the App Store."
+                    : "Ends \(formatted). Tap Streaming plan to manage in the App Store."
+            }
+            return "Tap Streaming plan to manage or cancel in the App Store."
+        }
+        return "Streaming access is active on your account."
+    }
+
     private var teamTools: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Team tools")
@@ -328,6 +457,8 @@ struct SettingsView: View {
         Teams only you are on are deleted with their matches. You leave teams with other people; \
         if you're the only owner, the longest-standing eligible adult becomes owner. Teams without a successor are paused. Deleting a parent account withdraws its permissions.
 
+        Deleting your account does not cancel an active App Store subscription. Manage or cancel subscriptions in your Apple Account settings.
+
         Recordings stay on this iPhone.
         """
 
@@ -337,11 +468,12 @@ struct SettingsView: View {
     }
 }
 
-/// A row in a settings card that opens another screen: symbol, title, value, chevron.
+/// A row in a settings card that opens another screen (or displays status): symbol, title, value, optional chevron.
 private struct SettingsRow: View {
     let symbol: String
     let title: String
     var value: String? = nil
+    var showsChevron = true
 
     var body: some View {
         HStack(spacing: 14) {
@@ -353,8 +485,10 @@ private struct SettingsRow: View {
                 Text(value).font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
-                .accessibilityHidden(true)
+            if showsChevron {
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, 16).frame(minHeight: 56)
         .contentShape(Rectangle())

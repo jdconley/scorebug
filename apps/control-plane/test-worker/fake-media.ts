@@ -1,4 +1,9 @@
-import { setMediaAdaptersForTests, type StreamContainer } from '../src/worker/media-adapters.js';
+import {
+  setMediaAdaptersForTests,
+  type ContainerInstance,
+  type ContainerStartOptions,
+  type StreamContainer,
+} from '../src/worker/media-adapters.js';
 import {
   StreamError,
   type ListedInput,
@@ -198,11 +203,13 @@ export class FakeStream implements StreamApi {
 export class FakeContainer implements StreamContainer {
   running = false;
   readonly starts: Record<string, string>[] = [];
+  readonly startInstances: (ContainerInstance | undefined)[] = [];
   stops = 0;
   renews = 0;
   failStop = false;
-  async start(env: Record<string, string>) {
+  async start(env: Record<string, string>, options?: ContainerStartOptions) {
     this.starts.push({ ...env });
+    this.startInstances.push(options?.instance);
     this.running = true;
   }
   async stop() {

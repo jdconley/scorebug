@@ -11,6 +11,7 @@ import { agentOAuthRoutes } from './agent-oauth.js';
 import { appleAttestation, type DeviceAttestation } from './app-attest.js';
 import { appleSignIn, type AppleSignIn } from './apple.js';
 import { authRoutes, callbackUrl, meRoutes } from './auth-routes.js';
+import { appleNotificationRoutes, subscriptionRoutes } from './billing-routes.js';
 import { Directory } from './directory.js';
 import type { AppEnv, Env } from './env.js';
 import type { GoogleOAuth } from './google.js';
@@ -18,8 +19,17 @@ import { matchForwardingRoutes, teamStreamRoutes } from './match-forwarding.js';
 import { mediaAdapters } from './media-adapters.js';
 import { safetyRoutes } from './safety.js';
 import { siteRoutes } from './site.js';
+import { appleStoreKitVerifier, type StoreKitVerifier } from './storekit.js';
+import { realStripe, type StripeClient } from './stripe.js';
 import { teamPageRoutes } from './team-page.js';
 import { teamInviteRoutes, teamRoutes } from './team-routes.js';
+import {
+  billingAppleCallback,
+  billingGoogleCallback,
+  pricingRoutes,
+  stripeWebhookRoutes,
+  webBillingRoutes,
+} from './web-billing.js';
 import type { YouTubeApi } from './youtube.js';
 import { youtubeCallback, youtubeRoutes } from './youtube-routes.js';
 
@@ -32,12 +42,19 @@ export type WorkerDeps = {
   attestation?: DeviceAttestation;
   /** Sign in with Apple; defaults to appleid.apple.com. */
   apple?: AppleSignIn;
+  /** StoreKit 2 JWS verification; defaults to Apple Root CA - G3 and the app's bundle ID. */
+  storekitVerifier?: StoreKitVerifier;
+  /** Stripe REST API & webhook verification; defaults to api.stripe.com via fetch(). */
+  stripe?: StripeClient;
   now?: () => number;
 };
 
 export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   const now = deps.now ?? Date.now;
   const apple = deps.apple ?? appleSignIn(deps.env);
+  const bundleId = deps.env.APPLE_APP_ID.slice(deps.env.APPLE_APP_ID.indexOf('.') + 1);
+  const storekitVerifier = deps.storekitVerifier ?? appleStoreKitVerifier(bundleId);
+  const stripe = deps.stripe ?? realStripe(deps.env);
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
     c.set('directory', new Directory(c.env.DB, now));
@@ -48,6 +65,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   app.get('/healthz', (c) => c.json({ ok: true }));
   // Public pages need no secrets, so they stay up even if the server is misconfigured.
   app.route('/', siteRoutes());
+  app.route('/', pricingRoutes());
   app.route('/', safetyRoutes());
   // Every signature and keyed hash depends on it; refuse to run on a weak or missing one.
   app.use('*', async (c, next) => {
@@ -58,8 +76,17 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
     await next();
   });
   // Before agentOAuthRoutes, whose /oauth/* would otherwise take the Apple callback.
-  app.route('/', agentAuthorizeRoutes(deps.google, apple, deleteAccountAppleCallback(apple)));
+  app.route(
+    '/',
+    agentAuthorizeRoutes(
+      deps.google,
+      apple,
+      deleteAccountAppleCallback(apple),
+      billingAppleCallback(apple),
+    ),
+  );
   app.route('/', accountDeleteRoutes(deps.google, apple));
+  app.route('/', webBillingRoutes(deps.google, apple, stripe));
   app.route('/', agentOAuthRoutes(agentMcp({ now })));
   app.route(
     '/v1/auth',
@@ -71,6 +98,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
       youtubeCallback(deps.google, callbackUrl),
       agentGoogleCallback(deps.google),
       deleteAccountGoogleCallback(deps.google),
+      billingGoogleCallback(deps.google),
     ),
   );
   app.route(
@@ -78,6 +106,9 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
     youtubeRoutes(deps.google, () => deps.youtube ?? mediaAdapters(deps.env).youtube, callbackUrl),
   );
   app.route('/admin', adminRoutes());
+  app.route('/v1/apple', appleNotificationRoutes(storekitVerifier));
+  app.route('/v1/stripe', stripeWebhookRoutes(stripe));
+  app.route('/v1/me/subscription', subscriptionRoutes(storekitVerifier));
   app.route('/v1/me', meRoutes(deps.google, apple));
   app.route('/', matchForwardingRoutes());
   app.route('/', teamStreamRoutes());

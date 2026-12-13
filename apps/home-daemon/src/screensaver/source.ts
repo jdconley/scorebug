@@ -19,8 +19,10 @@ import { yuv420pBytes } from './yuv.js';
 export type ScreensaverSourceOptions = FrameSettings & {
   /** Render threads; frames are split round-robin. */
   threads?: number;
-  /** Frames requested ahead of the one being shown. */
+  /** Rendered steps requested ahead of the one being shown. */
   lookahead?: number;
+  /** Screensaver paint rate (fps); intermediate output frames repeat the last YUV frame. */
+  renderFps?: number;
   /** Seed for each new dead-time period. */
   seed?: () => number;
   /** Stop the threads after this long without a call. */
@@ -36,8 +38,9 @@ export type ScreensaverStats = {
   slowest: number;
 };
 
-const LOOKAHEAD = 6;
-const THREADS = 2;
+const LOOKAHEAD = 4;
+const THREADS = 1;
+const RENDER_FPS = 6;
 const IDLE_MS = 5000;
 
 /** A full yuv420p frame of the ink the fades begin and end on. */
@@ -68,6 +71,8 @@ type Crew = {
 
 export class ScreensaverSource {
   readonly bytes: number;
+  /** Output frames per rendered screensaver frame (e.g. 5 for 6 fps at 30 fps output). */
+  readonly step: number;
   readonly stats: ScreensaverStats = { shown: 0, late: 0, slowest: 0 };
   private readonly settings: FrameSettings;
   private readonly threads: number;
@@ -77,10 +82,15 @@ export class ScreensaverSource {
   private readonly idle: NodeJS.Timeout;
   private crew: Crew | undefined;
   private overlay: PixelRect | null = null;
+  private lastServed:
+    { seed: number; frame: number | null; buffer: ArrayBuffer | null } | undefined;
   private closed = false;
 
   constructor(options: ScreensaverSourceOptions) {
+    const renderFps = options.renderFps ?? RENDER_FPS;
+    if (!(renderFps > 0)) throw new RangeError('screensaver_render_fps');
     this.bytes = yuv420pBytes(options.output);
+    this.step = Math.max(1, Math.round(options.fps / renderFps));
     this.ink = inkFrame(options.output);
     this.threads = options.threads ?? THREADS;
     this.lookahead = options.lookahead ?? LOOKAHEAD;
@@ -103,25 +113,33 @@ export class ScreensaverSource {
    * Copies frame `frame` of the current period into `out`. Frame 0 begins a
    * new period with a new seed. `overlay` is where the Next card or the
    * scorebug sits, to keep the art calm under it, or null.
+   *
+   * Returns `false` when `reuse` is true and the served picture is identical to
+   * the previous call (leaving `out` untouched); returns `true` when `out` was
+   * written.
    */
-  fill(frame: number, overlay: PixelRect | null, out: Uint8Array): void {
+  fill(frame: number, overlay: PixelRect | null, out: Uint8Array, reuse = false): boolean {
     if (out.length < this.bytes) throw new RangeError('screensaver_frame_buffer');
     if (this.closed) {
+      const unchanged = this.lastServed?.seed === -1 && this.lastServed.frame === null;
+      this.lastServed = { seed: -1, frame: null, buffer: null };
+      if (reuse && unchanged) return false;
       out.set(this.ink, 0);
-      return;
+      return true;
     }
     this.idle.refresh();
     const crew = (this.crew ??= this.wake());
     if (frame === 0 || !crew.seed) this.begin(crew);
     // Frames already painted for the old place are fine to show briefly; new requests carry the new one.
     if (!sameRect(overlay, this.overlay)) this.overlay = overlay ? { ...overlay } : null;
-    crew.showing = frame;
-    crew.requested = Math.max(crew.requested, frame);
+    const due = Math.floor(frame / this.step) * this.step;
+    crew.showing = due;
+    crew.requested = Math.max(crew.requested, due);
 
-    // Newest frame not after `frame`; older ones go back to the pool.
+    // Newest cadence frame not after `due`; older ones go back to the pool.
     let best: number | undefined;
     for (const ready of crew.ready.keys())
-      if (ready <= frame && (best === undefined || ready > best)) best = ready;
+      if (ready <= due && (best === undefined || ready > best)) best = ready;
     if (best !== undefined) {
       if (crew.held) crew.free.push(crew.held.buffer);
       crew.held = { frame: best, buffer: crew.ready.get(best)! };
@@ -131,11 +149,22 @@ export class ScreensaverSource {
           if (ready !== best) crew.free.push(buffer);
         }
     }
-    this.request(crew, frame + this.lookahead);
+    this.request(crew, due + this.lookahead * this.step);
+    if (crew.held?.frame === due) this.stats.shown++;
+    else this.stats.late++;
+
+    const currentFrame = crew.held ? crew.held.frame : null;
+    const currentBuffer = crew.held ? crew.held.buffer : null;
+    const unchanged =
+      this.lastServed !== undefined &&
+      this.lastServed.seed === crew.seed &&
+      this.lastServed.frame === currentFrame &&
+      this.lastServed.buffer === currentBuffer;
+    this.lastServed = { seed: crew.seed, frame: currentFrame, buffer: currentBuffer };
+    if (reuse && unchanged) return false;
     if (crew.held) out.set(new Uint8Array(crew.held.buffer), 0);
     else out.set(this.ink, 0);
-    if (crew.held?.frame === frame) this.stats.shown++;
-    else this.stats.late++;
+    return true;
   }
 
   close(): void {
@@ -168,6 +197,7 @@ export class ScreensaverSource {
     const crew = this.crew;
     if (!crew) return;
     this.crew = undefined;
+    this.lastServed = undefined;
     for (const worker of crew.workers) void worker.terminate();
   }
 
@@ -179,19 +209,22 @@ export class ScreensaverSource {
     crew.held = undefined;
     crew.requested = 0;
     crew.showing = 0;
+    this.lastServed = undefined;
   }
 
-  /** Lends free buffers to the threads for every frame up to `through`. */
+  /** Lends free buffers to the threads for every cadence frame up to `through`. */
   private request(crew: Crew, through: number) {
     while (crew.requested <= through && crew.free.length) {
-      const frame = crew.requested++;
+      const frame = crew.requested;
+      crew.requested += this.step;
       const request: RenderRequest = {
         seed: crew.seed,
         frame,
         overlay: this.overlay,
         buffer: crew.free.pop()!,
       };
-      crew.workers[frame % crew.workers.length]!.postMessage(request, [request.buffer]);
+      const slot = Math.floor(frame / this.step);
+      crew.workers[slot % crew.workers.length]!.postMessage(request, [request.buffer]);
     }
   }
 
@@ -200,7 +233,7 @@ export class ScreensaverSource {
     this.stats.slowest = Math.max(this.stats.slowest, result.spent);
     if (result.seed !== crew.seed || result.frame < (crew.held?.frame ?? 0)) {
       crew.free.push(result.buffer);
-      this.request(crew, crew.showing + this.lookahead);
+      this.request(crew, crew.showing + this.lookahead * this.step);
       return;
     }
     crew.ready.set(result.frame, result.buffer);

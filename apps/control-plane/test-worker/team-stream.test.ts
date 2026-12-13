@@ -119,6 +119,7 @@ it('any member starts the stream; the container and YouTube follow', async () =>
       LOG_LEVEL: 'info',
     },
   ]);
+  expect(fakes.container.startInstances).toEqual(['standard-4']);
   expect(await count('live_slots')).toBe(1);
 
   const again = await startStream(owner);

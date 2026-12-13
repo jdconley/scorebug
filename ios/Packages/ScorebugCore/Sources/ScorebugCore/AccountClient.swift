@@ -92,6 +92,15 @@ extension MatchHTTPClient {
         try await send(root: ["me"], path: [], token: token)
     }
 
+    /// Syncs StoreKit 2 signed transactions (JWS) with the server and returns the active entitlement.
+    public func syncSubscription(signedTransactions: [String], token: String) async throws -> EntitlementView {
+        struct Request: Encodable { let signedTransactions: [String] }
+        struct Response: Decodable { let entitlement: EntitlementView }
+        let response: Response = try await send(root: ["me"], path: ["subscription", "sync"], method: "POST", token: token,
+                                                body: JSONEncoder().encode(Request(signedTransactions: signedTransactions)))
+        return response.entitlement
+    }
+
     /// Deletes the account for good: the person, every session, their YouTube connections, and
     /// teams no one else is on. Teams with other people keep going without them.
     public func deleteAccount(token: String) async throws {

@@ -132,38 +132,55 @@ describe('ScreensaverFrames', () => {
 });
 
 describe('ScreensaverSource', () => {
-  it('never waits: ink first, then the painted frames, restarting at frame 0', async () => {
+  it('never waits: ink first, then the painted cadence frames, restarting at frame 0', async () => {
     const seeds = [101, 202];
     const source = new ScreensaverSource({
       output: OUTPUT,
       fps: 30,
-      threads: 2,
       seed: () => seeds.shift()!,
     });
     try {
+      expect(source.step).toBe(5);
       const out = new Uint8Array(source.bytes);
-      source.fill(0, null, out);
+      expect(source.fill(0, null, out)).toBe(true);
       expect(out).toEqual(inkFrame(OUTPUT));
       const expected = new ScreensaverFrames({ output: OUTPUT, fps: 30 });
       const want = new Uint8Array(expected.bytes);
-      // Give the threads time to start and paint ahead.
+      // Give the thread time to start and paint ahead.
       let frame = 1;
       for (; frame < 400 && source.stats.shown < 10; frame++) {
         await new Promise((done) => setTimeout(done, 20));
         source.fill(frame, null, out);
       }
       expect(source.stats.shown).toBeGreaterThanOrEqual(10);
-      expected.draw(101, frame - 1, null, want);
+      const shownKey = Math.floor((frame - 1) / source.step) * source.step;
+      expected.draw(101, shownKey, null, want);
       expect(out).toEqual(want);
+      // Intermediate frame in the same cadence bucket can be reused without rewriting `out`.
+      const bucketBase = shownKey + source.step;
+      let ready = false;
+      for (let attempt = 0; attempt < 50 && !ready; attempt++) {
+        await new Promise((done) => setTimeout(done, 20));
+        source.fill(bucketBase, null, out, false);
+        expected.draw(101, bucketBase, null, want);
+        ready = out.every((byte, idx) => byte === want[idx]);
+      }
+      expect(ready).toBe(true);
+      const sentinel = new Uint8Array(source.bytes).fill(42);
+      expect(source.fill(bucketBase + 1, null, sentinel, true)).toBe(false);
+      expect(sentinel[0]).toBe(42);
+      // Without reuse, the cached YUV buffer is copied into `out`.
+      expect(source.fill(bucketBase + 2, null, sentinel, false)).toBe(true);
+      expect(sentinel).toEqual(want);
       // A new dead-time period: new seed, starts over from ink.
-      source.fill(0, null, out);
+      expect(source.fill(0, null, out, true)).toBe(true);
       expect(out).toEqual(inkFrame(OUTPUT));
-      for (let index = 1; index < 400 && source.stats.shown < 20; index++) {
+      for (let index = 1; index < 400 && source.stats.shown < 25; index++) {
         await new Promise((done) => setTimeout(done, 20));
         source.fill(index, null, out);
         frame = index;
       }
-      expected.draw(202, frame, null, want);
+      expected.draw(202, Math.floor(frame / source.step) * source.step, null, want);
       expect(out).toEqual(want);
     } finally {
       source.close();

@@ -48,7 +48,7 @@ export function recordHeartbeat(row: CameraRow, heartbeat: CameraHeartbeat, now:
  * publish (the camera only, while the stream runs), and what is on air and next.
  */
 export function cameraState(
-  row: Pick<StreamRow, 'camera' | 'state' | 'inputs' | 'onAirMatchId'>,
+  row: Pick<StreamRow, 'camera' | 'state' | 'inputs' | 'onAirMatchId' | 'videoProfile'>,
   phone: { deviceId: string; epoch: number },
   context: {
     store: MatchStore;
@@ -62,6 +62,8 @@ export function cameraState(
   const running = row.state === 'starting' || row.state === 'live';
   const onAir = row.onAirMatchId ? context.store.get(row.onAirMatchId) : undefined;
   const next = context.store.nextMatch(row.onAirMatchId);
+  const maxVideoHeight =
+    running && row.videoProfile ? (row.videoProfile === '720p30' ? 720 : 1080) : undefined;
   return {
     role: camera ? 'camera' : 'moved',
     movedTo: camera ? null : (row.camera?.deviceName ?? null),
@@ -74,6 +76,7 @@ export function cameraState(
     teamName: context.teamName,
     stream: context.stream,
     preview: context.preview,
+    ...(maxVideoHeight !== undefined ? { maxVideoHeight } : {}),
     serverTime: new Date(context.now).toISOString(),
   };
 }

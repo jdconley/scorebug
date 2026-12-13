@@ -34,7 +34,7 @@ export function durableContainer(
     get running() {
       return container.running;
     },
-    async start(env) {
+    async start(env, options) {
       const exports = host.exports as Exports;
       const image = container.images.base;
       if (!image) throw new Error('container_image_missing');
@@ -45,7 +45,8 @@ export function durableContainer(
         exports.WorkerApi!({ props: { teamId: team() } }),
       );
       stopping = false;
-      container.start({ image, instance: 'standard-4', enableInternet: true, env });
+      const instance = options?.instance ?? 'standard-4';
+      container.start({ image, instance, enableInternet: true, env });
       await container.setInactivityTimeout(CONTAINER_TIMEOUT_MS);
       const exited = container.monitor().then(
         () => {

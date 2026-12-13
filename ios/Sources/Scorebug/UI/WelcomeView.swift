@@ -8,6 +8,7 @@ import UIKit
 /// someone who already has teams, or wants to keep them.
 struct WelcomeView: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     let camera: CameraModel
     @StateObject private var home = HomeModel()
     @State private var sheet: Sheet?
@@ -31,7 +32,7 @@ struct WelcomeView: View {
                     .presentationDetents([.medium, .large])
             case .join: JoinSheet(app: app)
             case .signIn: SignInSheet(app: app).presentationDetents([.medium, .large])
-            case .settings: SettingsView(app: app, camera: camera)
+            case .settings: SettingsView(app: app, store: store, camera: camera)
             case .developer: DeveloperServerSheet(app: app)
             }
         }

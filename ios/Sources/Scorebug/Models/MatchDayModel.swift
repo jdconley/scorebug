@@ -19,9 +19,19 @@ import ScorebugCore
         case guest(MatchSession)
     }
 
+    enum PaywallPrompt: Equatable, Identifiable {
+        case subscribe
+        case upgradeToPro
+        var id: Self { self }
+    }
+
     /// Non-ended matches in play order, then those that ended in the last day.
     @Published private(set) var matches: [MatchSnapshot] = []
     @Published private(set) var stream: TeamStreamView? { didSet { board?.stream = stream } }
+    /// The team's streaming plan; nil on older servers or before the first schedule read.
+    @Published private(set) var plan: TeamPlanView?
+    /// Set when an owner tries to start a stream that requires a subscription or Pro upgrade.
+    @Published var paywallPrompt: PaywallPrompt?
     /// The format a new match starts from: the latest match's rules.
     @Published private(set) var defaultRules: MatchRules?
     /// The match picked by hand; nil follows the one on air, else the next.
@@ -278,14 +288,15 @@ import ScorebugCore
         guard issued.map({ $0 == localChanges }) ?? true else { return false }
         let shown = await withLocalWork(schedule.matches, stream: schedule.stream, also: also, syncing: issued != nil)
         guard issued.map({ $0 == localChanges }) ?? true else { return false }
-        apply(shown, defaultRules: schedule.defaultRules, serverTime: schedule.serverTime, serverOffset: offset)
+        apply(shown, defaultRules: schedule.defaultRules, plan: schedule.plan, serverTime: schedule.serverTime, serverOffset: offset)
         return true
     }
 
     private func apply(_ shown: (matches: [MatchSnapshot], stream: TeamStreamView?), defaultRules: MatchRules?,
-                       serverTime: Date?, serverOffset: TimeInterval?) {
+                       plan: TeamPlanView? = nil, serverTime: Date?, serverOffset: TimeInterval?) {
         matches = shown.matches
         stream = shown.stream
+        if let plan { self.plan = plan }
         self.serverTime = serverTime
         self.serverOffset = serverOffset
         self.defaultRules = defaultRules
@@ -504,12 +515,22 @@ import ScorebugCore
     // MARK: Stream
 
     /// Any member. Needs no camera and no YouTube channel.
-    func startStream() async {
+    func startStream(videoProfile: StreamVideoProfile? = nil) async {
         await run { access, team in
             do {
-                self.stream = try await team.startStream(token: access.token)
+                self.stream = try await team.startStream(videoProfile: videoProfile, token: access.token)
             } catch let refusal as StreamRefusal {
                 if refusal.code == "stream_live" { await self.reload(access, team); return }
+                if refusal.requiresSubscription {
+                    if self.isOwner { self.paywallPrompt = .subscribe }
+                    else { self.problem = "Ask your team owner to enable streaming." }
+                    return
+                }
+                if refusal.requiresUpgrade {
+                    if self.isOwner { self.paywallPrompt = .upgradeToPro }
+                    else { self.problem = "Ask your team owner to upgrade to Team Pro for 1080p streaming." }
+                    return
+                }
                 self.problem = self.message(refusal)
             }
         }
@@ -539,11 +560,17 @@ import ScorebugCore
     }
 
     private func message(_ refusal: StreamRefusal) -> String {
+        if refusal.isStreamLimitReached {
+            return "Your plan allows one live stream at a time. End your other team's stream first."
+        }
+        if refusal.isTeamLimitReached {
+            return "Your plan covers up to 3 active teams. Manage plans or add another owner to stream more teams."
+        }
         switch refusal.code {
-        case "busy": "Scorebug is busy. Try again in a minute."
-        case "youtube_needs_reconnect": isOwner ? "YouTube needs reconnecting." : "Ask your team owner to reconnect YouTube."
-        case "youtube_live_disabled": "This YouTube channel can't stream yet."
-        default: "Couldn't start the stream. Try again."
+        case "busy": return "Scorebug is busy. Try again in a minute."
+        case "youtube_needs_reconnect": return isOwner ? "YouTube needs reconnecting." : "Ask your team owner to reconnect YouTube."
+        case "youtube_live_disabled": return "This YouTube channel can't stream yet."
+        default: return "Couldn't start the stream. Try again."
         }
     }
 

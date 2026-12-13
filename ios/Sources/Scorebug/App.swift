@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct ScorebugApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var app: AppModel
+    @StateObject private var store = StoreModel()
     @StateObject private var film: FilmModel
     @StateObject private var camera: CameraModel
     @StateObject private var streaming: CameraStreamModel
@@ -86,7 +87,7 @@ struct ScorebugApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(app: app, film: film, camera: camera, streaming: streaming, watch: watch)
+            RootView(app: app, store: store, film: film, camera: camera, streaming: streaming, watch: watch)
                 .preferredColorScheme(.dark)
                 .tint(Theme.text)
                 .onAppear {

@@ -4,6 +4,7 @@ import UIKit
 
 struct RootView: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var film: FilmModel
     let camera: CameraModel
     @ObservedObject var streaming: CameraStreamModel
@@ -12,7 +13,7 @@ struct RootView: View {
     var body: some View {
         AgeBoundary(app: app) {
             if app.isAdult {
-                withLinks.modifier(EngineMonitors(film: film, camera: camera, streaming: streaming))
+                withLinks.modifier(EngineMonitors(app: app, store: store, film: film, camera: camera, streaming: streaming))
             } else {
                 withLinks
             }
@@ -31,9 +32,9 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch app.route {
         case .welcome:
-            WelcomeView(app: app, camera: camera)
+            WelcomeView(app: app, store: store, camera: camera)
         case .home:
-            HomeView(app: app, film: film, camera: camera)
+            HomeView(app: app, store: store, film: film, camera: camera)
         case .scorer(let access):
             ScorerScreen(app: app, source: .team(access, teamName: teamName(access), role: role(access)), watch: watch)
                 .id("scorer|\(access.teamId)")
@@ -53,8 +54,10 @@ struct RootView: View {
     private func role(_ access: TeamAccess) -> TeamRole { app.teams.first { $0.id == access.teamId }?.role ?? .member }
 }
 
-/// Recording health, stream control and stream health polling while the app is active.
+/// Recording health, stream control, stream health polling and adult StoreKit updates while active.
 private struct EngineMonitors: ViewModifier {
+    @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var film: FilmModel
     @ObservedObject var camera: CameraModel
     @ObservedObject var streaming: CameraStreamModel
@@ -62,6 +65,8 @@ private struct EngineMonitors: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .task(id: app.account?.token) { store.startObserving(app: app) }
+            .onDisappear { store.stopObserving() }
             .task(id: scenePhase) { await monitorRecording() }
             .task(id: scenePhase) { await monitorStreamingControl() }
             .task(id: scenePhase) { await monitorStreamingHealth() }

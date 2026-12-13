@@ -2,7 +2,11 @@
 // Secrets (set with `wrangler secret put`, never committed):
 //   GOOGLE_CLIENT_SECRET, SERVER_SECRET (>= 32 characters),
 //   ADMIN_EMAILS (comma-separated; a secret so no address is committed to this public repo),
-//   STREAM_API_TOKEN (Stream:Edit on the account below).
+//   STREAM_API_TOKEN (Stream:Edit on the account below),
+//   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET (optional; enables web checkout on scorebug.live),
+//   STRIPE_PRICE_HD_MONTHLY, STRIPE_PRICE_HD_YEARLY, STRIPE_PRICE_PRO_MONTHLY,
+//   STRIPE_PRICE_PRO_YEARLY, STRIPE_PRICE_CLUB_HD_5, STRIPE_PRICE_CLUB_PRO_5,
+//   STRIPE_PRICE_CLUB_PRO_10 (optional Stripe Price IDs mapped to plan keys).
 // Local `wrangler dev` reads them, and a localhost PUBLIC_URL, from .dev.vars.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -35,8 +39,18 @@
     "SCORE_DELAY_MS": "7000",
     // 720p30 is the fallback if 1080p30 ever runs out of CPU.
     "VIDEO_PROFILE": "1080p30",
+    // Enforce Team Streaming plans (trial, HD, Pro, comp) on stream start.
+    "BILLING_ENFORCED": "true",
     // The Sign in with Apple Services ID for scorebug.live's web sign-in. Empty hides Apple there.
     "APPLE_WEB_SERVICES_ID": "live.scorebug.web",
+    // Public Stripe Price IDs for web checkout on scorebug.live/pricing (Conley Chaos LLC live).
+    "STRIPE_PRICE_HD_MONTHLY": "price_1Um5mr9oPEi3Nguvz7yMlVjo",
+    "STRIPE_PRICE_HD_YEARLY": "price_1Um5mr9oPEi3NguvzYz3vxcv",
+    "STRIPE_PRICE_PRO_MONTHLY": "price_1Um5ms9oPEi3NguvEa0SzJi8",
+    "STRIPE_PRICE_PRO_YEARLY": "price_1Um5mt9oPEi3Nguvxvwlfhex",
+    "STRIPE_PRICE_CLUB_HD_5": "price_1Um5mu9oPEi3NguvtMzIHkMc",
+    "STRIPE_PRICE_CLUB_PRO_5": "price_1Um5mv9oPEi3NguvIdx1PUGg",
+    "STRIPE_PRICE_CLUB_PRO_10": "price_1Um5mw9oPEi3Nguvj7v26cCJ",
   },
   "d1_databases": [
     {

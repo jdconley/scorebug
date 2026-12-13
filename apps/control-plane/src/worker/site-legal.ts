@@ -50,6 +50,12 @@ export const privacyBody = (contact: string) => html`
       ID and name and the OAuth tokens Google issues for it. Refresh tokens are stored encrypted.
     </li>
     <li>
+      <strong>Subscriptions.</strong> If you purchase an optional Team Streaming plan through Apple,
+      we store verified App Store transaction identifiers, product ID, subscription status, and
+      renewal or expiration dates to provide streaming access. We do not receive your payment card
+      or billing details from Apple.
+    </li>
+    <li>
       <strong>Safety reports.</strong> A report through the team page records the team, reason and
       time. It does not ask for the viewer’s name, email or footage. We clear reports after review
       or team deletion. Our daily cleanup removes reports older than 30 days. If you email us, we
@@ -129,7 +135,9 @@ export const privacyBody = (contact: string) => html`
       teams with other people you're removed, and if you were the only owner, the longest-standing
       eligible adult becomes owner. Without a successor, the team pauses. Deleting an approving
       adult account withdraws its permissions. Teen accounts remain available for deletion.
-      Recordings on your iPhone stay there until you delete them.
+      Recordings on your iPhone stay there until you delete them. Deleting your Scorebug account
+      unlinks any subscription record from your account; to stop auto-renewal, cancel in Apple
+      Subscriptions.
     </li>
     <li>
       Remove Scorebug's access to your Google account and YouTube channel at any time at
@@ -184,10 +192,22 @@ export const termsBody = (contact: string) => html`
     under the MIT license; these terms are about the hosted service.
   </p>
 
-  <h2>A free service</h2>
+  <h2>Free features and Team Streaming subscriptions</h2>
   <p>
-    Scorebug is free. It may change, break, or stop at any time, including in the middle of a match.
-    It's provided "as is" and "as available", without warranties of any kind, express or implied,
+    Scoring, team schedules, local match recording to Photos, and watching shared team links in a
+    browser are free. Every team also includes one free trial stream. Ongoing live streaming
+    requires an optional auto-renewing Team Streaming subscription—HD (720p) or Pro (1080p)—billed
+    monthly or yearly through Apple’s App Store.
+  </p>
+  <p>
+    Payment is charged to your Apple Account at confirmation of purchase. Subscriptions renew
+    automatically unless cancelled at least 24 hours before the end of the current period. You can
+    manage or cancel your subscription at any time in Apple Subscriptions in your device settings.
+    Billing and refunds are handled by Apple under App Store terms.
+  </p>
+  <p>
+    Scorebug may change, break, or stop at any time, including in the middle of a match. It's
+    provided "as is" and "as available", without warranties of any kind, express or implied,
     including fitness for a particular purpose. Don't rely on it for anything you can't afford to
     miss.
   </p>

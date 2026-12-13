@@ -222,9 +222,16 @@ extension MatchHTTPClient {
         // MARK: Stream
 
         /// Any member. A refused start throws `StreamRefusal` with the server's code.
-        public func startStream(token: String) async throws -> TeamStreamView {
+        public func startStream(videoProfile: StreamVideoProfile? = nil, token: String) async throws -> TeamStreamView {
+            struct Request: Encodable { let videoProfile: StreamVideoProfile }
+            let body: Data
+            if let videoProfile {
+                body = try JSONEncoder().encode(Request(videoProfile: videoProfile))
+            } else {
+                body = Self.empty
+            }
             do {
-                let envelope: StreamEnvelope = try await send(["stream", "start"], method: "POST", token: token, body: Self.empty)
+                let envelope: StreamEnvelope = try await send(["stream", "start"], method: "POST", token: token, body: body)
                 return envelope.stream
             } catch MatchClientError.http(status: 409, code: let code?) {
                 throw StreamRefusal(code: code)

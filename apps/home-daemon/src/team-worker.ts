@@ -40,7 +40,11 @@ export type WorkerCompositor = {
 
 /** Makes the three media parts of a stream; FFmpeg in production, fakes in tests. */
 export type MediaFactory = {
-  camera(options: { url: () => string | null; size: MediaSize }): WorkerCamera;
+  camera(options: {
+    url: () => string | null;
+    size: MediaSize;
+    active?: () => boolean;
+  }): WorkerCamera;
   encoder(options: { publishUrl: string; size: MediaSize; bitrateKbps: number }): WorkerEncoder;
   compositor(options: {
     size: OverlaySize;
@@ -101,6 +105,7 @@ type Run = {
   streamId: string;
   publishUrl: string;
   cameraUrl: string | null;
+  latestScene: TeamScene;
   scenes: Delayed<TeamScene>;
   camera: WorkerCamera;
   encoder: WorkerEncoder;
@@ -210,12 +215,21 @@ export class TeamWorker {
     if (!state) return;
     const current = this.run ?? this.startRun(state);
     current.cameraUrl = state.cameraUrl;
+    current.latestScene = state.scene;
     current.scenes.push(state.scene, JSON.stringify(state.scene));
   }
 
   private startRun(state: WorkerTeamState): Run {
     const size = this.size;
-    const camera = this.media.camera({ url: () => run.cameraUrl, size });
+    const camera = this.media.camera({
+      url: () => run.cameraUrl,
+      size,
+      active: () =>
+        run.latestScene.kind === 'match' ||
+        run.latestScene.showCamera ||
+        run.shown.scene.kind === 'match' ||
+        run.shown.scene.showCamera,
+    });
     const encoder = this.media.encoder({
       publishUrl: state.publishUrl,
       size,
@@ -233,6 +247,7 @@ export class TeamWorker {
       streamId: state.streamId,
       publishUrl: state.publishUrl,
       cameraUrl: state.cameraUrl,
+      latestScene: state.scene,
       scenes: new Delayed<TeamScene>(this.scoreDelayMs, () => Date.now()),
       camera,
       encoder,

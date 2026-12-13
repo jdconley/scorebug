@@ -115,6 +115,21 @@ import XCTest
         XCTAssertEqual(publishers.count, 2)
     }
 
+    func testMaxVideoHeightCapsLadderTo720pEvenWithCleanHeadroom() async throws {
+        await server.setMaxVideoHeight(720)
+        let model = makeModel()
+        await goLive(model, captureContext())
+        XCTAssertEqual(model.quality, .p720)
+
+        // Feed >65s of clean headroom (normally enough for 720p -> 1080p promotion).
+        for _ in 0..<140 {
+            now += 0.5
+            await tick(model, bufferMs: 40, retransmits: 0, drops: 0)
+        }
+        XCTAssertEqual(model.quality, .p720, "maxVideoHeight=720 must cap QualityLadder at 720p")
+        XCTAssertTrue(publishers.last?.appliedProfiles.isEmpty == true)
+    }
+
     /// A role this build doesn't know is not the camera: it never publishes, and isn't "moved".
     func testAnUnknownRoleNeverPublishes() async throws {
         let model = makeModel()
@@ -644,6 +659,7 @@ actor CameraTestServer {
     private var onAir: CameraState.OnAir?
     private var offline = false
     private var roleOverride: String?
+    private var maxVideoHeight: Int?
     private var failingHeartbeats = 0
     private var previewFPS: Int?
     private var holdingFrames = false
@@ -660,6 +676,7 @@ actor CameraTestServer {
     func setStreamRunning(_ value: Bool) { streamRunning = value }
     func setOffline(_ value: Bool) { offline = value }
     func setRoleOverride(_ role: String?) { roleOverride = role }
+    func setMaxVideoHeight(_ height: Int?) { maxVideoHeight = height }
     /// The next `count` heartbeats are received, then answered 503.
     func failHeartbeats(_ count: Int) { failingHeartbeats = count }
     func setOnAir(_ matchId: String?, title: String = "") {
@@ -703,7 +720,8 @@ actor CameraTestServer {
         let state = CameraState(role: isCamera ? .camera : .moved, movedTo: isCamera ? nil : camera?.deviceName,
             epoch: camera?.epoch ?? 0, publishURL: isCamera && streamRunning ? Self.publishURL : nil,
             onAir: onAir, next: nil, teamName: "Wildcats", stream: stream,
-            preview: isCamera ? previewFPS.map(PreviewRequest.init) : nil, serverTime: Date())
+            preview: isCamera ? previewFPS.map(PreviewRequest.init) : nil, serverTime: Date(),
+            maxVideoHeight: maxVideoHeight)
         var data = try JSONEncoder().encode(state)
         if let roleOverride {
             var object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
