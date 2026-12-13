@@ -1,3 +1,4 @@
+import type { TeamPlanView, VideoProfileName } from './billing.js';
 import type { MatchRules, MatchSnapshot } from './matches.js';
 import type { ScorebugOverlay } from './scorebug.js';
 
@@ -44,12 +45,15 @@ export type TeamStreamView = {
   youtube: StreamYouTube | null;
   /** A still of the live video (360 px high); null unless the stream is live. */
   posterUrl: string | null;
+  /** The active stream's video profile, when starting or live. */
+  videoProfile?: VideoProfileName;
 };
 
 export type ScheduleResponse = {
   matches: MatchSnapshot[];
   stream: TeamStreamView;
   defaultRules: MatchRules | null;
+  plan?: TeamPlanView;
   serverTime: string;
 };
 
@@ -88,6 +92,8 @@ export type CameraState = {
   stream: TeamStreamView;
   /** Set while a team device asked for a preview in the last 10 s: upload a frame at this rate. */
   preview: { fps: 1 | 2 } | null;
+  /** Maximum video height (720 or 1080) for the active stream, when running. */
+  maxVideoHeight?: number;
   serverTime: string;
 };
 

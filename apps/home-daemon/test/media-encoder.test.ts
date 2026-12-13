@@ -33,7 +33,7 @@ describe('buildEncoderArgs', () => {
     );
     expect(joined).toContain('-probesize 32 -analyzeduration 0 -f s16le -ar 48000 -ac 2 -i pipe:3');
     expect(joined).toContain(
-      '-c:v libx264 -preset veryfast -tune zerolatency -b:v 6000k -maxrate 6000k -bufsize 12000k -g 60 -pix_fmt yuv420p',
+      '-c:v libx264 -preset veryfast -tune zerolatency -crf 23 -maxrate 6000k -bufsize 12000k -g 60 -pix_fmt yuv420p',
     );
     expect(joined).toContain(
       '-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv',

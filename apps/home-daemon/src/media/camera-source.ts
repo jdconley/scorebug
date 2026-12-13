@@ -32,6 +32,8 @@ export function buildDecoderArgs({
 const FRAME_FRESH_MS = CAMERA_DELAY_MS + 500;
 const MAX_HOLD_MS = 10_000;
 const RESTART_MS = 1000;
+/** Max backoff when no camera is publishing during dead time (between matches, camera hidden). */
+const IDLE_RESTART_MAX_MS = 4000;
 const URL_CHECK_MS = 250;
 
 /**
@@ -42,6 +44,7 @@ const URL_CHECK_MS = 250;
  */
 export class CameraSource {
   private readonly url: () => string | null;
+  private readonly active: () => boolean;
   private readonly size: MediaSize;
   private readonly ffmpegPath: string;
   private readonly spawn: Spawn | undefined;
@@ -54,6 +57,8 @@ export class CameraSource {
   /** The URL being decoded, or retried after the decoder exited. */
   private decoderUrl: string | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private retryIdle = false;
+  private emptyRetries = 0;
   private watch: ReturnType<typeof setInterval> | undefined;
 
   private assembling: Buffer;
@@ -66,12 +71,15 @@ export class CameraSource {
   constructor(options: {
     url: () => string | null;
     size: MediaSize;
+    /** Whether the camera is currently needed (match or showCamera); false allows retry backoff. */
+    active?: () => boolean;
     ffmpegPath?: string;
     spawn?: Spawn;
     now?: () => number;
     log?: Logger;
   }) {
     this.url = options.url;
+    this.active = options.active ?? (() => true);
     this.size = options.size;
     this.ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
     this.spawn = options.spawn;
@@ -111,6 +119,8 @@ export class CameraSource {
     clearInterval(this.watch);
     clearTimeout(this.retry);
     this.retry = undefined;
+    this.retryIdle = false;
+    this.emptyRetries = 0;
     const decoder = this.decoder;
     this.detach();
     this.decoderUrl = null;
@@ -134,13 +144,25 @@ export class CameraSource {
 
   private checkUrl(): void {
     const url = this.url();
-    if (url === this.decoderUrl) return;
-    const old = this.decoder;
-    this.detach();
-    void old?.stop();
-    clearTimeout(this.retry);
-    this.retry = undefined;
-    this.launch();
+    if (url !== this.decoderUrl) {
+      const old = this.decoder;
+      this.detach();
+      void old?.stop();
+      clearTimeout(this.retry);
+      this.retry = undefined;
+      this.retryIdle = false;
+      this.emptyRetries = 0;
+      this.launch();
+      return;
+    }
+    // Wake immediately from a slow dead-time backoff when a match starts or showCamera turns on.
+    if (this.retry && this.retryIdle && this.active()) {
+      clearTimeout(this.retry);
+      this.retry = undefined;
+      this.retryIdle = false;
+      this.emptyRetries = 0;
+      this.launch();
+    }
   }
 
   private launch(): void {
@@ -177,13 +199,21 @@ export class CameraSource {
       // Drain already primed frames before the retry. URL changes and stop still flush immediately.
       this.decoder = undefined;
       if (!this.running) return;
+      if (frames > 0) this.emptyRetries = 0;
+      else this.emptyRetries++;
+      const isActive = this.active();
+      const restartMs = isActive
+        ? RESTART_MS
+        : Math.min(IDLE_RESTART_MAX_MS, RESTART_MS * 2 ** Math.max(0, this.emptyRetries - 1));
       const drainMs = this.buffer.draining ? (1000 * this.buffer.buffered) / this.size.fps : 0;
+      this.retryIdle = !isActive && restartMs > RESTART_MS;
       this.retry = setTimeout(
         () => {
           this.retry = undefined;
+          this.retryIdle = false;
           this.launch();
         },
-        Math.max(RESTART_MS, drainMs),
+        Math.max(restartMs, drainMs),
       );
     });
   }

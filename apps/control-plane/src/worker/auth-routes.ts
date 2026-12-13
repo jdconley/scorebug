@@ -5,8 +5,10 @@ import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { deleteAccount } from './account.js';
 import type { DeleteGoogleCallback } from './account-delete.js';
+import type { BillingGoogleCallback } from './web-billing.js';
 import { AttestationError, type DeviceAttestation } from './app-attest.js';
 import { AppleSignInError, type AppleSignIn } from './apple.js';
+import { personEntitlement } from './billing.js';
 import { issueSession, linkIdentity } from './link.js';
 import { APPLE_REFRESH_TOKEN, seal } from './secret-box.js';
 import type { Person, VerifiedIdentity } from './directory.js';
@@ -86,6 +88,7 @@ export function authRoutes(
   youtube?: YouTubeCallback,
   agent?: AgentCallback,
   deleteAccountGoogle?: DeleteGoogleCallback,
+  billingGoogle?: BillingGoogleCallback,
 ) {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => (await limited(c, c.env.AUTH_LIMIT, 'auth')) ?? next());
@@ -216,11 +219,17 @@ export function authRoutes(
       return deleteAccountGoogle
         ? deleteAccountGoogle(c, verified)
         : c.json({ error: 'invalid_request' }, 400);
-    if (verified?.purpose === 'delete_apple') return c.json({ error: 'invalid_request' }, 400);
-    if (!verified && signedStatePurpose(c.env.SERVER_SECRET, rawState) === 'delete')
+    if (verified?.purpose === 'billing')
+      return billingGoogle ? billingGoogle(c, verified) : c.json({ error: 'invalid_request' }, 400);
+    if (verified?.purpose === 'delete_apple' || verified?.purpose === 'billing_apple')
+      return c.json({ error: 'invalid_request' }, 400);
+    const expiredPurpose = !verified ? signedStatePurpose(c.env.SERVER_SECRET, rawState) : null;
+    if (expiredPurpose === 'delete')
       return deleteAccountGoogle
         ? deleteAccountGoogle(c, null)
         : c.json({ error: 'invalid_request' }, 400);
+    if (expiredPurpose === 'billing')
+      return billingGoogle ? billingGoogle(c, null) : c.json({ error: 'invalid_request' }, 400);
     const state = verified;
     const toApp = (status: SignInOutcome['status'], ticket?: string) => {
       const query = new URLSearchParams({ status });
@@ -312,9 +321,10 @@ export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
   app.route('/', ageRoutes());
   app.get('/', async (c) => {
     const person = c.var.person;
-    const [teams, identities] = await Promise.all([
+    const [teams, identities, entitlement] = await Promise.all([
       eligible(person) ? c.var.directory.teamsFor(person.id) : [],
       c.var.directory.identities(person.id),
+      personEntitlement(c.env.DB, person.id, c.var.directory.now()),
     ]);
     return c.json({
       person,
@@ -327,6 +337,7 @@ export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
         slug,
         role,
       })),
+      entitlement,
       serverTime: serverTime(),
     });
   });

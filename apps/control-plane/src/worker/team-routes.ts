@@ -7,6 +7,7 @@ import { safeLabel, teamColor, teamName, teamShortName } from '../routes/matches
 import { defaultShortName } from '../scoring.js';
 import { validSlug } from './slug.js';
 import { requirePerson } from './auth-routes.js';
+import { isBillingEnforced, resolveTeamPlan } from './billing.js';
 import type { Team, TeamRole } from './directory.js';
 import type { PersonEnv } from './env.js';
 import { invalid, limited, readJson, serverTime } from './http.js';
@@ -79,10 +80,11 @@ export function teamRoutes() {
     const dir = c.var.directory;
     const team = c.var.team;
     const owner = c.var.role === 'owner';
-    const [members, invites, youtube] = await Promise.all([
+    const [members, invites, youtube, plan] = await Promise.all([
       dir.members(team.id),
       owner ? dir.teamInvites(team.id) : Promise.resolve(undefined),
       channels(c, dir.now).teamConnection(team.id),
+      resolveTeamPlan(c.env.DB, team.id, dir.now(), isBillingEnforced(c.env)),
     ]);
     return c.json({
       team,
@@ -90,6 +92,7 @@ export function teamRoutes() {
       members:
         c.var.person.access === 'teen' ? members.map((m) => ({ ...m, email: null })) : members,
       youtube: teamYouTubeView(youtube),
+      plan,
       ...(invites ? { invites } : {}),
       serverTime: serverTime(),
     });

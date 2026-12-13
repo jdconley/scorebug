@@ -8,6 +8,7 @@ import SwiftUI
 /// stream) is in the details sheet the status row opens, which also opens the camera.
 struct StreamCard: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var day: MatchDayModel
     let team: TeamMembership
     /// Outer nil: not read yet. Inner nil: no channel set.
@@ -19,6 +20,7 @@ struct StreamCard: View {
     @State private var details = false
     @State private var sharing = false
     @State private var watching = false
+    @State private var selectedProfile: StreamVideoProfile = .fullHD1080
 
     private var stream: TeamStreamView? { day.stream }
     private var state: StreamState { stream?.state ?? .off }
@@ -57,10 +59,18 @@ struct StreamCard: View {
             }
         }
         .sheet(isPresented: $details) {
-            StreamDetailsSheet(day: day, team: team, channel: channel, beginCamera: beginCamera)
+            StreamDetailsSheet(app: app, store: store, day: day, team: team, channel: channel, beginCamera: beginCamera)
         }
         .sheet(isPresented: $sharing) {
             WatchLinkSheet(app: app, team: team, base: base, canEdit: team.isOwner)
+        }
+        .sheet(item: Binding(
+            get: { app.isAdult ? day.paywallPrompt : nil },
+            set: { day.paywallPrompt = $0 }
+        )) { prompt in
+            PaywallView(app: app, store: store, highlightPro: prompt == .upgradeToPro) {
+                Task { await day.refresh() }
+            }
         }
         .fullScreenCover(isPresented: $watching) {
             WatchStreamView(url: team.watchPlayerURL(base: base), link: team.watchURL(base: base), title: team.name)
@@ -84,6 +94,14 @@ struct StreamCard: View {
             if running, let endsAt = stream?.endsAt {
                 EndsText(endsAt: endsAt, endingSoon: stream?.endingSoon == true)
                     .minimumScaleFactor(0.8)
+            } else if app.isAdult, let badge = planBadge {
+                Text(badge)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 8).frame(height: 24)
+                    .background(Theme.raised, in: Capsule())
+                    .lineLimit(1)
+                    .accessibilityIdentifier("schedule.planBadge")
             }
             if stream != nil && app.isAdult {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
@@ -143,7 +161,18 @@ struct StreamCard: View {
         }
     }
 
-    /// A YouTube problem worth seeing before the gym, then Start stream.
+    private var planBadge: String? {
+        guard let plan = day.plan else { return nil }
+        switch plan.tier {
+        case .pro: return "Pro · 1080p"
+        case .hd: return "HD · 720p"
+        case .trial: return "Free trial"
+        case .free: return plan.trialAvailable ? "Free trial" : "Free"
+        case .unknown: return nil
+        }
+    }
+
+    /// A YouTube problem worth seeing before the gym, plan status, quality picker for Pro owners, then Start stream.
     @ViewBuilder private var startRows: some View {
         if let note = ChannelText.note(channel, team: team) {
             Label(note, systemImage: "exclamationmark.triangle.fill")
@@ -151,13 +180,63 @@ struct StreamCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("home.channelNote")
         }
-        Button { Task { await day.startStream() } } label: {
+        if let plan = day.plan {
+            if plan.tier == .trial || (plan.tier == .free && plan.trialAvailable) {
+                Label("1 free 720p trial stream", systemImage: "sparkles")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.secondary)
+                    .accessibilityIdentifier("schedule.trialNotice")
+            } else if !plan.canStream {
+                Text(team.isOwner ? "Subscribe to start live streaming for your team." : "Ask your team owner to enable streaming.")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("schedule.subscriptionNotice")
+            } else if plan.tier == .pro && day.isOwner {
+                HStack(spacing: 8) {
+                    Text("Stream quality")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                    Spacer()
+                    qualityPill(.hd720)
+                    qualityPill(.fullHD1080)
+                }
+                .accessibilityIdentifier("schedule.qualityPicker")
+            }
+        }
+        Button { handleStartStream() } label: {
             if day.busy { ProgressView().tint(.white) } else { Label("Start stream", systemImage: "dot.radiowaves.left.and.right") }
         }
         .buttonStyle(BigButtonStyle(kind: .live, height: 54))
         .disabled(day.busy || state == .unknown)
         .padding(.top, 2)
         .accessibilityIdentifier("schedule.startStream")
+    }
+
+    private func qualityPill(_ profile: StreamVideoProfile) -> some View {
+        let selected = selectedProfile == profile
+        return Button { selectedProfile = profile } label: {
+            Text(profile.shortLabel)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(selected ? Theme.ground : Theme.muted)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(selected ? Theme.text : Theme.raised, in: Capsule())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("schedule.quality.\(profile.shortLabel)")
+    }
+
+    private func handleStartStream() {
+        if let plan = day.plan, !plan.canStream {
+            if team.isOwner {
+                day.paywallPrompt = .subscribe
+            } else {
+                day.problem = "Ask your team owner to enable streaming."
+            }
+            return
+        }
+        let requested: StreamVideoProfile? = (day.plan?.tier == .pro && day.isOwner) ? selectedProfile : nil
+        Task { await day.startStream(videoProfile: requested) }
     }
 }
 
@@ -253,12 +332,15 @@ private struct PosterImage: View {
 /// Everything about the stream: how it's doing, the camera (with Open camera / Take over camera),
 /// YouTube, what shows between matches, and (owners) Extend and End stream.
 private struct StreamDetailsSheet: View {
+    @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var day: MatchDayModel
     let team: TeamMembership
     let channel: TeamYouTube??
     let beginCamera: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirmEnd = false
+    @State private var showingPaywall = false
     /// Another phone is the camera now, while Take over camera asks before switching.
     @State private var takingOver: String?
 
@@ -272,6 +354,9 @@ private struct StreamDetailsSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     status
                     cameraCard
+                    if app.isAdult, let plan = day.plan {
+                        planCard(plan)
+                    }
                     group {
                         DetailRow(symbol: "play.rectangle.fill", title: "Also on YouTube",
                                   value: ChannelText.name(channel, team: team),
@@ -315,9 +400,53 @@ private struct StreamDetailsSheet: View {
                 dismiss()
                 beginCamera()
             })
+            .sheet(isPresented: Binding(get: { app.isAdult && showingPaywall }, set: { showingPaywall = $0 })) {
+                PaywallView(app: app, store: store, highlightPro: day.plan?.tier == .hd) {
+                    Task { await day.refresh() }
+                }
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func planCard(_ plan: TeamPlanView) -> some View {
+        group {
+            DetailRow(symbol: "dot.radiowaves.left.and.right", title: "Streaming plan",
+                      value: Self.planLabel(plan, activeProfile: running ? stream?.videoProfile : nil),
+                      valueColor: plan.canStream ? Theme.text : Theme.warn)
+            if day.isOwner && plan.tier != .pro {
+                Divider().overlay(Theme.line)
+                Button { showingPaywall = true } label: {
+                    HStack {
+                        Text(plan.tier == .hd ? "Upgrade to Team Pro (1080p)" : "View streaming plans")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.ok)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+                    }
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("streamDetails.upgradePlan")
+            }
+        }
+    }
+
+    private static func planLabel(_ plan: TeamPlanView, activeProfile: StreamVideoProfile?) -> String {
+        let base: String
+        switch plan.tier {
+        case .pro: base = "Pro · 1080p"
+        case .hd: base = "HD · 720p"
+        case .trial: base = "1 free 720p trial stream"
+        case .free: base = plan.trialAvailable ? "1 free 720p trial stream" : "Free"
+        case .unknown: base = "Streaming"
+        }
+        if let activeProfile, plan.tier == .pro, activeProfile == .hd720 {
+            return "Pro (720p active)"
+        }
+        return base
     }
 
     // MARK: Parts

@@ -1,0 +1,205 @@
+{
+  "appPolicies" : {
+    "eula" : "",
+    "policies" : [
+      {
+        "locale" : "en_US",
+        "policyText" : "",
+        "policyURL" : "https://scorebug.live/privacy"
+      }
+    ]
+  },
+  "identifier" : "A3F2B7C1-9D4E-48F1-B6A2-1C8E5D7F9A01",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+
+  ],
+  "settings" : {
+    "_applicationInternalID" : "6835267544",
+    "_developerTeamID" : "B222J9J7B8",
+    "_failTransactionsEnabled" : false,
+    "_lastSynchronizedDate" : 787305600.0,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : [
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Load Products"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Purchase"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Verification"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Store Sync"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Subscription Status"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Transaction"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Manage Subscriptions Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Refund Request Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Offer Code Redeem Sheet"
+      }
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "22698598",
+      "localizations" : [
+        {
+          "customAppName" : "Scorebug Live",
+          "locale" : "en_US",
+          "name" : "Scorebug Team Streaming"
+        }
+      ],
+      "name" : "Scorebug Team Streaming",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "9.99",
+          "familyShareable" : false,
+          "groupNumber" : 2,
+          "internalID" : "6846628247",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "720p HD live streaming with scoreboard overlay for your whole team. Families watch free.",
+              "displayName" : "Team HD (Monthly)",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "live.scorebug.app.team.hd.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Team HD Monthly",
+          "subscriptionGroupID" : "22698598",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : [
+
+          ]
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "69.99",
+          "familyShareable" : false,
+          "groupNumber" : 2,
+          "internalID" : "6846628023",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "720p HD live streaming with scoreboard overlay for your whole team, billed annually. Families watch free.",
+              "displayName" : "Team HD (Yearly)",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "live.scorebug.app.team.hd.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Team HD Yearly",
+          "subscriptionGroupID" : "22698598",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : [
+
+          ]
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "19.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6846628117",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "1080p Full HD live streaming with scoreboard overlay for your whole team. Families watch free.",
+              "displayName" : "Team Pro (Monthly)",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "live.scorebug.app.team.pro.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Team Pro Monthly",
+          "subscriptionGroupID" : "22698598",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : [
+
+          ]
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "129.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6846628223",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "1080p Full HD live streaming with scoreboard overlay for your whole team, billed annually. Families watch free.",
+              "displayName" : "Team Pro (Yearly)",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "live.scorebug.app.team.pro.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Team Pro Yearly",
+          "subscriptionGroupID" : "22698598",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : [
+
+          ]
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

@@ -149,6 +149,52 @@ describe('CameraSource with a fake decoder', () => {
     expect(children[1]!.args).toContain('rtmps://camera');
   });
 
+  it('backs off empty retries up to 4 s during dead time and wakes at once when active', async () => {
+    let active = false;
+    const { spawn, children } = fakeSpawn();
+    camera = new CameraSource({
+      url: () => 'rtmps://camera',
+      active: () => active,
+      size,
+      spawn,
+      now,
+    });
+    camera.start();
+    expect(children).toHaveLength(1);
+    // 1st empty exit -> 1 s retry
+    children[0]!.exit(1);
+    await settle();
+    vi.advanceTimersByTime(999);
+    expect(children).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(children).toHaveLength(2);
+    // 2nd empty exit -> 2 s retry
+    children[1]!.exit(1);
+    await settle();
+    vi.advanceTimersByTime(1999);
+    expect(children).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(children).toHaveLength(3);
+    // 3rd empty exit -> 4 s retry
+    children[2]!.exit(1);
+    await settle();
+    vi.advanceTimersByTime(3999);
+    expect(children).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(children).toHaveLength(4);
+    // 4th empty exit -> capped at 4 s, then active flips true -> wakes on next 250 ms check
+    children[3]!.exit(1);
+    await settle();
+    active = true;
+    vi.advanceTimersByTime(250);
+    expect(children).toHaveLength(5);
+    // While active, empty retry stays fast (1 s)
+    children[4]!.exit(1);
+    await settle();
+    vi.advanceTimersByTime(1000);
+    expect(children).toHaveLength(6);
+  });
+
   it('restarts at once when the url changes', async () => {
     let url = 'rtmps://camera/one';
     const { spawn, children } = fakeSpawn();

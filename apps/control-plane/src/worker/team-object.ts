@@ -3,7 +3,12 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { normalizeInviteCode, type MatchSnapshot, type Teams } from '@scorebug/protocol';
+import {
+  normalizeInviteCode,
+  type MatchSnapshot,
+  type Teams,
+  type VideoProfileName,
+} from '@scorebug/protocol';
 import { MatchStore } from '../matches-store.js';
 import { RedeemGuard } from '../rate-limit.js';
 import { inviteRedeemRoutes } from '../routes/invites.js';
@@ -25,6 +30,10 @@ export const TEAM_HEADER = 'x-scorebug-team';
 export const MATCH_CODE_PURPOSE = 'route-code';
 /** Set by the Worker from Cloudflare's client location: the broadcast title's date. */
 export const TIMEZONE_HEADER = 'x-scorebug-timezone';
+/** Set only by the Worker on /stream/start: resolved video profile, stream cap and trial flag. */
+export const STREAM_PROFILE_HEADER = 'x-scorebug-video-profile';
+export const STREAM_MAX_MS_HEADER = 'x-scorebug-max-stream-ms';
+export const STREAM_TRIAL_HEADER = 'x-scorebug-trial';
 
 /**
  * Trusted member access. The object is reachable only through the Worker, which overwrites
@@ -117,7 +126,20 @@ function streamRoutes(stream: TeamStream, access: MatchAccess): Hono {
     await next();
   });
   app.post('/start', async (c) => {
-    const result = await stream.start(c.req.header(TIMEZONE_HEADER) ?? null);
+    const rawProfile = c.req.header(STREAM_PROFILE_HEADER);
+    const videoProfile: VideoProfileName | undefined =
+      rawProfile === '720p30' || rawProfile === '1080p30' ? rawProfile : undefined;
+    const rawMaxMs = c.req.header(STREAM_MAX_MS_HEADER);
+    const parsedMaxMs = rawMaxMs ? Number.parseInt(rawMaxMs, 10) : Number.NaN;
+    const maxStreamMs =
+      Number.isSafeInteger(parsedMaxMs) && parsedMaxMs > 0 ? parsedMaxMs : undefined;
+    const trial = c.req.header(STREAM_TRIAL_HEADER) === '1';
+    const result = await stream.start({
+      timeZone: c.req.header(TIMEZONE_HEADER) ?? null,
+      ...(videoProfile ? { videoProfile } : {}),
+      ...(maxStreamMs !== undefined ? { maxStreamMs } : {}),
+      ...(trial ? { trial } : {}),
+    });
     return result.ok ? c.json(current()) : c.json({ error: result.error }, 409);
   });
   app.post('/end', owner, async (c) => {

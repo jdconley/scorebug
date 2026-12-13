@@ -45,6 +45,18 @@ export interface Env {
   SCORE_DELAY_MS: string;
   /** The team stream container's video profile: 1080p30, or 720p30 as the fallback. */
   VIDEO_PROFILE: string;
+  /** When "true", enforce Team Streaming plans (trial, HD, Pro, comp) on stream start. */
+  BILLING_ENFORCED?: string;
+  /** Optional Stripe secrets and Price IDs for web checkout & Customer Portal on scorebug.live. */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_HD_MONTHLY?: string;
+  STRIPE_PRICE_HD_YEARLY?: string;
+  STRIPE_PRICE_PRO_MONTHLY?: string;
+  STRIPE_PRICE_PRO_YEARLY?: string;
+  STRIPE_PRICE_CLUB_HD_5?: string;
+  STRIPE_PRICE_CLUB_PRO_5?: string;
+  STRIPE_PRICE_CLUB_PRO_10?: string;
 }
 
 export type AppEnv = { Bindings: Env; Variables: { directory: Directory } };

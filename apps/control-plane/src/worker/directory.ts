@@ -46,6 +46,10 @@ type PersonRow = {
   age_band: 'adult' | 'teen' | null;
   guardian_id: string | null;
   suspended_at: number | null;
+  comp_until?: number | null;
+  max_concurrent_streams?: number | null;
+  max_teams?: number | null;
+  stripe_customer_id?: string | null;
   id: string;
   email: string | null;
   name: string | null;
@@ -53,6 +57,9 @@ type PersonRow = {
 };
 type TeamRow = {
   paused_at?: number | null;
+  comp_until?: number | null;
+  trial_used_at?: number | null;
+  last_streamed_at?: number | null;
   id: string;
   name: string;
   short_name: string;
@@ -251,6 +258,35 @@ export class Directory {
         .bind(intoId, fromId),
       db.prepare('DELETE FROM youtube_grants WHERE person_id=?').bind(fromId),
       db.prepare('UPDATE team_invites SET created_by=? WHERE created_by=?').bind(intoId, fromId),
+      db.prepare('UPDATE subscriptions SET person_id=? WHERE person_id=?').bind(intoId, fromId),
+      db
+        .prepare('UPDATE stripe_subscriptions SET person_id=? WHERE person_id=?')
+        .bind(intoId, fromId),
+      db
+        .prepare(
+          `UPDATE people SET
+            comp_until=CASE
+              WHEN comp_until IS NULL THEN (SELECT comp_until FROM people WHERE id=?1)
+              WHEN (SELECT comp_until FROM people WHERE id=?1) IS NULL THEN comp_until
+              WHEN comp_until >= (SELECT comp_until FROM people WHERE id=?1) THEN comp_until
+              ELSE (SELECT comp_until FROM people WHERE id=?1)
+            END,
+            max_concurrent_streams=CASE
+              WHEN max_concurrent_streams IS NULL THEN (SELECT max_concurrent_streams FROM people WHERE id=?1)
+              WHEN (SELECT max_concurrent_streams FROM people WHERE id=?1) IS NULL THEN max_concurrent_streams
+              WHEN max_concurrent_streams >= (SELECT max_concurrent_streams FROM people WHERE id=?1) THEN max_concurrent_streams
+              ELSE (SELECT max_concurrent_streams FROM people WHERE id=?1)
+            END,
+            max_teams=CASE
+              WHEN max_teams IS NULL THEN (SELECT max_teams FROM people WHERE id=?1)
+              WHEN (SELECT max_teams FROM people WHERE id=?1) IS NULL THEN max_teams
+              WHEN max_teams >= (SELECT max_teams FROM people WHERE id=?1) THEN max_teams
+              ELSE (SELECT max_teams FROM people WHERE id=?1)
+            END,
+            stripe_customer_id=coalesce(stripe_customer_id, (SELECT stripe_customer_id FROM people WHERE id=?1))
+          WHERE id=?2`,
+        )
+        .bind(fromId, intoId),
       db.prepare('DELETE FROM sessions WHERE person_id=?').bind(fromId),
       db.prepare('DELETE FROM people WHERE id=?').bind(fromId),
     ]);
@@ -624,13 +660,22 @@ export class Directory {
           AND i.subject=json_extract(auth_tickets.identity,'$.subject'))`,
         )
         .bind(id),
+      db.prepare('UPDATE subscriptions SET person_id=NULL WHERE person_id=?').bind(id),
+      db.prepare('UPDATE stripe_subscriptions SET person_id=NULL WHERE person_id=?').bind(id),
       db.prepare('DELETE FROM identities WHERE person_id=?').bind(id),
       db.prepare('DELETE FROM sessions WHERE person_id=?').bind(id),
       db.prepare('DELETE FROM people WHERE id=?').bind(id),
     ]);
   }
 
-  async teamsWithCounts(): Promise<(Team & { members: number; owners: number })[]> {
+  async teamsWithCounts(): Promise<
+    (Team & {
+      members: number;
+      owners: number;
+      compUntil: number | null;
+      trialUsedAt: number | null;
+    })[]
+  > {
     const { results } = await this.db
       .prepare(
         `SELECT teams.*, COUNT(memberships.person_id) AS members,
@@ -644,6 +689,8 @@ export class Directory {
         ...teamView(await this.withSlug(row)),
         members: row.members,
         owners: row.owners,
+        compUntil: row.comp_until ?? null,
+        trialUsedAt: row.trial_used_at ?? null,
       })),
     );
   }

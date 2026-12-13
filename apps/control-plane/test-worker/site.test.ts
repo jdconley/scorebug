@@ -28,7 +28,9 @@ const BETA_WORDS = /beta|invite-only|request access|testflight/i;
 describe('home page', () => {
   it('says what Scorebug is and links to the policies', async () => {
     const { body } = await htmlPage('/');
-    expect(body).toContain('Scorebug is free');
+    expect(body).toContain('Scorebug is free to download');
+    expect(body).toContain('Team Streaming');
+    expect(body).toContain('Apple');
     expect(body).toContain('Scorebug Live · Volleyball streaming and scoring');
     expect(body).toContain('Share one watch link');
     expect(body).toMatch(/YouTube and\s+Apple Watch are optional/);
@@ -144,7 +146,8 @@ describe('terms of service', () => {
   it('covers the free service, the right to stream, YouTube terms, use and termination', async () => {
     const { body } = await htmlPage('/terms');
     expect(body).toContain('Terms of service');
-    expect(body).toContain('Scorebug is free.');
+    expect(body).toContain('Free features and Team Streaming subscriptions');
+    expect(body).toContain('Apple Subscriptions');
     expect(body).toMatch(/may change, break, or stop/);
     expect(body).toMatch(/post the new version on this page/);
     expect(body).not.toMatch(BETA_WORDS);

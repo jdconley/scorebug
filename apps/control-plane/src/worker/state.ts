@@ -23,6 +23,18 @@ export type OAuthState =
       exp: number;
     }
   | {
+      /** Web billing sign-in via Google (web-billing.ts). */
+      challenge: string;
+      purpose: 'billing';
+      exp: number;
+    }
+  | {
+      /** Web billing sign-in via Apple (web-billing.ts). */
+      challenge: string;
+      purpose: 'billing_apple';
+      exp: number;
+    }
+  | {
       /** A YouTube channel connection started by this signed-in person. The grant it
        * returns is claimed only by that person's own session (see youtube-routes.ts). */
       purpose: 'youtube';
@@ -74,6 +86,8 @@ export function signedStatePurpose(secret: string, raw: string): OAuthState['pur
     purpose === 'admin' ||
     purpose === 'delete' ||
     purpose === 'delete_apple' ||
+    purpose === 'billing' ||
+    purpose === 'billing_apple' ||
     purpose === 'youtube' ||
     purpose === 'agent'
   )
@@ -105,7 +119,9 @@ export function verifyState(secret: string, raw: string, now: number): OAuthStat
     (s.purpose !== 'app' &&
       s.purpose !== 'admin' &&
       s.purpose !== 'delete' &&
-      s.purpose !== 'delete_apple') ||
+      s.purpose !== 'delete_apple' &&
+      s.purpose !== 'billing' &&
+      s.purpose !== 'billing_apple') ||
     typeof s.exp !== 'number' ||
     s.exp <= now
   )

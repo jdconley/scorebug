@@ -1,17 +1,32 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
-import { normalizeInviteCode } from '@scorebug/protocol';
+import { z } from 'zod';
+import { normalizeInviteCode, VIDEO_PROFILES, type VideoProfileName } from '@scorebug/protocol';
 import { eligible } from './age-access.js';
 import { requirePerson } from './auth-routes.js';
+import {
+  checkSubscriberLimits,
+  defaultVideoProfile,
+  isBillingEnforced,
+  PERSONAL_MAX_CONCURRENT_STREAMS,
+  PERSONAL_MAX_TEAMS,
+  resolveTeamPlan,
+  resolveTeamPlanAccess,
+  TRIAL_MAX_STREAM_MS,
+} from './billing.js';
 import type { AppEnv, Env, PersonEnv } from './env.js';
-import { bearerToken, invalid, limited } from './http.js';
+import { bearerToken, invalid, limited, readJson } from './http.js';
 import { routeCodeHash } from './state.js';
 import {
   MATCH_CODE_PURPOSE,
   MEMBER_HEADER,
   ROLE_HEADER,
+  STREAM_MAX_MS_HEADER,
+  STREAM_PROFILE_HEADER,
+  STREAM_TRIAL_HEADER,
   TEAM_HEADER,
   TIMEZONE_HEADER,
 } from './team-object.js';
+import { MAX_STREAM_MS } from './team-stream.js';
 import { requireMember, type TeamEnv, type TeamRole } from './team-routes.js';
 
 const MATCH_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -32,7 +47,13 @@ async function forward(
   env: Env,
   teamId: string,
   from: Request | null,
-  init: { member: Member | null; method?: string; path?: string; body?: BodyInit },
+  init: {
+    member: Member | null;
+    method?: string;
+    path?: string;
+    body?: BodyInit;
+    headers?: Record<string, string>;
+  },
 ): Promise<Response> {
   const url = new URL(from?.url ?? TEAM_OBJECT_ORIGIN);
   if (init.path !== undefined) url.pathname = init.path;
@@ -41,11 +62,17 @@ async function forward(
   headers.delete('x-scorebug-session');
   headers.delete(MEMBER_HEADER);
   headers.delete(ROLE_HEADER);
+  headers.delete(STREAM_PROFILE_HEADER);
+  headers.delete(STREAM_MAX_MS_HEADER);
+  headers.delete(STREAM_TRIAL_HEADER);
   if (init.member) {
     headers.set(MEMBER_HEADER, init.member.id);
     headers.set(ROLE_HEADER, init.member.role);
   }
   headers.set(TEAM_HEADER, teamId);
+  if (init.headers) {
+    for (const [k, v] of Object.entries(init.headers)) headers.set(k, v);
+  }
   // Cloudflare's guess from the client IP; the team object dates broadcast titles with it.
   headers.delete(TIMEZONE_HEADER);
   const timeZone = (from as { cf?: { timezone?: unknown } } | null)?.cf?.timezone;
@@ -244,6 +271,12 @@ export function matchForwardingRoutes() {
   return app;
 }
 
+const startStreamBody = z
+  .object({
+    videoProfile: z.enum(VIDEO_PROFILES).optional(),
+  })
+  .strict();
+
 /**
  * The schedule, the team stream and the camera, mounted before /v1/teams. The team object
  * enforces owner-only routes from ROLE_HEADER.
@@ -256,12 +289,70 @@ export function teamStreamRoutes() {
     team.all(`/v1/teams/:teamId${path}`, ...signedInMember, async (c) => {
       if (c.req.method !== 'GET' && c.var.person.access !== 'adult')
         return c.json({ error: 'adult_required' }, 403);
-      return teamMatches(c.env, c.var.directory.now).request(c.var.team.id, memberOf(c), {
-        method: c.req.method,
-        path: matchesPath,
-        from: c.req.raw,
-      });
+      const response = await teamMatches(c.env, c.var.directory.now).request(
+        c.var.team.id,
+        memberOf(c),
+        {
+          method: c.req.method,
+          path: matchesPath,
+          from: c.req.raw,
+        },
+      );
+      if (path === '/schedule' && c.req.method === 'GET' && response.status === 200) {
+        const body = (await response.json()) as Record<string, unknown>;
+        const plan = await resolveTeamPlan(
+          c.env.DB,
+          c.var.team.id,
+          c.var.directory.now(),
+          isBillingEnforced(c.env),
+        );
+        return c.json({ ...body, plan });
+      }
+      return response;
     });
+  team.post('/v1/teams/:teamId/stream/start', ...signedInMember, async (c) => {
+    if (c.var.person.access !== 'adult') return c.json({ error: 'adult_required' }, 403);
+    const input = await readJson(c, startStreamBody, true);
+    if (!input) return invalid(c);
+    const teamId = c.var.team.id;
+    let videoProfile: VideoProfileName;
+    let maxStreamMs: number;
+    let trial = false;
+    if (isBillingEnforced(c.env)) {
+      const now = c.var.directory.now();
+      const { plan, coveringOwnerId } = await resolveTeamPlanAccess(c.env.DB, teamId, now, true);
+      if (plan.tier === 'free') return c.json({ error: 'subscription_required' }, 409);
+      if (input.videoProfile === '1080p30' && plan.maxVideoProfile !== '1080p30')
+        return c.json({ error: 'upgrade_required' }, 409);
+      if (plan.source === 'subscription' && coveringOwnerId) {
+        const refusal = await checkSubscriberLimits(
+          c.env.DB,
+          coveringOwnerId,
+          teamId,
+          plan.maxConcurrentStreams ?? PERSONAL_MAX_CONCURRENT_STREAMS,
+          plan.maxTeams ?? PERSONAL_MAX_TEAMS,
+          now,
+        );
+        if (refusal) return c.json({ error: refusal }, 409);
+      }
+      videoProfile = input.videoProfile ?? plan.maxVideoProfile!;
+      maxStreamMs = plan.tier === 'trial' ? TRIAL_MAX_STREAM_MS : MAX_STREAM_MS;
+      trial = plan.tier === 'trial';
+    } else {
+      videoProfile = input.videoProfile ?? defaultVideoProfile(c.env);
+      maxStreamMs = MAX_STREAM_MS;
+    }
+    return forward(c.env, teamId, c.req.raw, {
+      path: '/v1/stream/start',
+      member: memberOf(c),
+      body: '',
+      headers: {
+        [STREAM_PROFILE_HEADER]: videoProfile,
+        [STREAM_MAX_MS_HEADER]: String(maxStreamMs),
+        ...(trial ? { [STREAM_TRIAL_HEADER]: '1' } : {}),
+      },
+    });
+  });
   for (const path of ['/stream', '/stream/*', '/camera', '/camera/*'])
     team.all(`/v1/teams/:teamId${path}`, ...signedInMember, async (c) => {
       const teamId = c.var.team.id;

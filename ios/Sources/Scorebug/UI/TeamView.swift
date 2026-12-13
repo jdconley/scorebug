@@ -1,4 +1,5 @@
 import ScorebugCore
+import StoreKit
 import SwiftUI
 import UIKit
 
@@ -7,6 +8,7 @@ import UIKit
 /// with a link, revoke invites and remove members). Anyone can leave.
 struct TeamView: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @StateObject private var model: TeamModel
     let left: () -> Void
     @State private var renaming = false
@@ -16,9 +18,12 @@ struct TeamView: View {
     @State private var revoking: TeamInvite?
     @State private var confirmLeave = false
     @State private var linkSheet: LinkSheet?
+    @State private var showingPaywall = false
+    @State private var managingSubscriptions = false
 
-    init(app: AppModel, teamId: String, left: @escaping () -> Void) {
+    init(app: AppModel, store: StoreModel, teamId: String, left: @escaping () -> Void) {
         self.app = app
+        self.store = store
         self.left = left
         _model = StateObject(wrappedValue: TeamModel(teamId: teamId))
     }
@@ -34,6 +39,9 @@ struct TeamView: View {
                     Text(error).font(.callout).foregroundStyle(Theme.warn).accessibilityIdentifier("team.error")
                 }
                 if let team { watchLinkSection(team) }
+                if app.isAdult, let plan = model.detail?.plan {
+                    streamingPlanSection(plan)
+                }
                 if app.isAdult && model.detail != nil { ChannelSection(app: app, model: model) }
                 peopleSection
                 if let team {
@@ -81,6 +89,23 @@ struct TeamView: View {
                 WatchLinkSheet(app: app, team: team, base: app.server.url, canEdit: team.isOwner, startEditing: sheet == .change)
             }
         }
+        .sheet(isPresented: Binding(get: { app.isAdult && showingPaywall }, set: { showingPaywall = $0 })) {
+            PaywallView(app: app, store: store, highlightPro: model.detail?.plan?.tier == .hd) {
+                Task { await model.load(app) }
+            }
+        }
+        .manageSubscriptionsSheet(isPresented: Binding(
+            get: { app.isAdult && managingSubscriptions },
+            set: { managingSubscriptions = $0 }
+        ))
+        .onChange(of: managingSubscriptions) { _, open in
+            if !open && app.isAdult {
+                Task {
+                    await app.refreshMe()
+                    await model.load(app)
+                }
+            }
+        }
         .task { await model.load(app) }
         .refreshable { await model.load(app) }
     }
@@ -97,7 +122,17 @@ struct TeamView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).font(Theme.score(32)).lineLimit(2).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
-                Text(roleLine).font(.subheadline).foregroundStyle(Theme.secondary)
+                HStack(spacing: 8) {
+                    Text(roleLine).font(.subheadline).foregroundStyle(Theme.secondary)
+                    if app.isAdult, let plan = model.detail?.plan {
+                        Text(Self.planBadge(plan))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(plan.canStream ? Theme.ok : Theme.muted)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(plan.canStream ? Theme.ok.opacity(0.14) : Theme.raised, in: Capsule())
+                            .accessibilityIdentifier("team.planBadge")
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
@@ -153,6 +188,89 @@ struct TeamView: View {
             }
             .padding(16)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    /// Adult-only team streaming plan badge and upgrade CTA for owners.
+    private func streamingPlanSection(_ plan: TeamPlanView) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Streaming plan")
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    StatusDot(color: plan.canStream ? Theme.ok : Theme.secondary)
+                    Text(Self.planTitle(plan))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Text(plan.maxVideoProfile.shortLabel)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Theme.raised, in: Capsule())
+                }
+                Text(streamingPlanSubtitle(plan))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.isOwner {
+                    if plan.tier != .pro {
+                        Button { showingPaywall = true } label: {
+                            Label(plan.canStream && plan.tier == .hd ? "Upgrade to Team Pro (1080p)" : "Upgrade streaming plan",
+                                  systemImage: "sparkles")
+                        }
+                        .buttonStyle(BigButtonStyle(kind: plan.canStream ? .raised : .primary, height: 48))
+                        .accessibilityIdentifier("team.plan.upgrade")
+                    } else if app.me?.entitlement?.isAppleManaged == true {
+                        Button { managingSubscriptions = true } label: {
+                            Text("Manage subscription")
+                        }
+                        .buttonStyle(BigButtonStyle(kind: .raised, height: 46))
+                        .accessibilityIdentifier("team.plan.manage")
+                    }
+                }
+            }
+            .padding(16)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private static func planBadge(_ plan: TeamPlanView) -> String {
+        switch plan.tier {
+        case .pro: "Pro · 1080p"
+        case .hd: "HD · 720p"
+        case .trial: "Trial · 720p"
+        case .free: plan.trialAvailable ? "1 free trial" : "Free"
+        case .unknown: "Streaming"
+        }
+    }
+
+    private static func planTitle(_ plan: TeamPlanView) -> String {
+        switch plan.tier {
+        case .pro: "Team Pro"
+        case .hd: "Team HD"
+        case .trial: "Free Trial"
+        case .free: plan.trialAvailable ? "1 free 720p trial stream" : "Free"
+        case .unknown: "Streaming Plan"
+        }
+    }
+
+    private func streamingPlanSubtitle(_ plan: TeamPlanView) -> String {
+        switch plan.tier {
+        case .pro:
+            return "1080p Full HD cloud live streaming is active for everyone on this team. Families watch free."
+        case .hd:
+            return "720p HD cloud live streaming is active for everyone on this team. Families watch free."
+        case .trial:
+            return "1 free 720p trial stream is included so you can test live streaming on match day."
+        case .free:
+            if plan.trialAvailable {
+                return "1 free 720p trial stream is available. Local match recording and scoring are always free."
+            }
+            return model.isOwner
+                ? "Subscribe to keep streaming live to your team's watch link and YouTube. Families watch free."
+                : "Ask your team owner to enable live streaming for this team."
+        case .unknown:
+            return "Local match recording and scoring are always free."
         }
     }
 

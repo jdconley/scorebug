@@ -779,6 +779,67 @@ import XCTest
         XCTAssertEqual(day.stream?.state, .live)
     }
 
+    func testSubscriptionAndUpgradeRefusalsPromptOwnersAndNotifyMembers() async throws {
+        let plan = TeamPlanView(tier: .free, canStream: false, maxVideoProfile: .hd720, trialAvailable: false)
+        await server.set(plan: plan, for: "t1")
+        let ownerDay = makeDay()
+        let memberDay = makeMemberDay()
+        await ownerDay.refresh()
+        await memberDay.refresh()
+        XCTAssertEqual(ownerDay.plan, plan)
+        XCTAssertEqual(memberDay.plan, plan)
+
+        // subscription_required: owner gets paywall prompt, member gets plain message.
+        await server.set(refuseStreamStart: "subscription_required")
+        await ownerDay.startStream()
+        XCTAssertEqual(ownerDay.paywallPrompt, .subscribe)
+        XCTAssertNil(ownerDay.problem)
+
+        await server.set(refuseStreamStart: "subscription_required")
+        await memberDay.startStream()
+        XCTAssertNil(memberDay.paywallPrompt)
+        XCTAssertEqual(memberDay.problem, "Ask your team owner to enable streaming.")
+
+        // upgrade_required: owner gets upgrade paywall prompt, member gets plain message.
+        await server.set(refuseStreamStart: "upgrade_required")
+        await ownerDay.startStream(videoProfile: .fullHD1080)
+        XCTAssertEqual(ownerDay.paywallPrompt, .upgradeToPro)
+        XCTAssertNil(ownerDay.problem)
+
+        await server.set(refuseStreamStart: "upgrade_required")
+        await memberDay.startStream(videoProfile: .fullHD1080)
+        XCTAssertNil(memberDay.paywallPrompt)
+        XCTAssertEqual(memberDay.problem, "Ask your team owner to upgrade to Team Pro for 1080p streaming.")
+
+        // Requested videoProfile reaches the server.
+        let requested = await server.requestedVideoProfiles
+        XCTAssertEqual(requested.suffix(2), ["1080p30", "1080p30"])
+    }
+
+    func testStreamAndTeamLimitRefusalsShowClearPlainEnglishMessages() async {
+        let ownerDay = makeDay()
+        let memberDay = makeMemberDay()
+
+        await server.set(refuseStreamStart: "stream_limit_reached")
+        await ownerDay.startStream()
+        XCTAssertNil(ownerDay.paywallPrompt)
+        XCTAssertEqual(ownerDay.problem, "Your plan allows one live stream at a time. End your other team's stream first.")
+
+        await server.set(refuseStreamStart: "team_limit_reached")
+        await memberDay.startStream()
+        XCTAssertNil(memberDay.paywallPrompt)
+        XCTAssertEqual(memberDay.problem, "Your plan covers up to 3 active teams. Manage plans or add another owner to stream more teams.")
+
+        XCTAssertEqual(
+            FriendlyError.message(code: "stream_limit_reached", status: 409),
+            "Your plan allows one live stream at a time. End your other team's stream first."
+        )
+        XCTAssertEqual(
+            FriendlyError.message(code: "team_limit_reached", status: 409),
+            "Your plan covers up to 3 active teams. Manage plans or add another owner to stream more teams."
+        )
+    }
+
     // MARK: Guest
 
     func testGuestSourceShowsOneMatchAndTheStream() async throws {

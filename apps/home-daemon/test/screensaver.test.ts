@@ -157,14 +157,14 @@ describe('frames', () => {
     for (let index = 3; index < frame.length; index += 4) expect(frame[index]).toBe(255);
   });
 
-  it('renders at most 540 lines, always even', () => {
+  it('renders half-resolution (exact 2×) for 720p/1080p and full size at or below 540p', () => {
     expect(screensaverRenderSize({ width: 1920, height: 1080 })).toEqual({
       width: 960,
       height: 540,
     });
     expect(screensaverRenderSize({ width: 1280, height: 720 })).toEqual({
-      width: 960,
-      height: 540,
+      width: 640,
+      height: 360,
     });
     expect(screensaverRenderSize({ width: 960, height: 540 })).toEqual({ width: 960, height: 540 });
     expect(screensaverRenderSize({ width: 426, height: 240 })).toEqual({ width: 426, height: 240 });

@@ -9,22 +9,24 @@ TRY SCORING AND RECORDING
 3. With the stream off, tap Camera. Allow camera and microphone access, turn the device to landscape and dismiss the tutorial. Press the red shutter. Tap the left or right side to add a point. The menu includes Invite scorer for a second device, End set and End match.
 4. Press the shutter again and confirm Stop recording. Allow Photos access to save the video. Leave the camera and open Recordings on the schedule.
 
-TRY LIVE STREAMING
+TRY LIVE STREAMING & SUBSCRIPTIONS (SANDBOX)
 Point the camera at a test scene you have permission to share. The team page is unlisted. Anyone with its link can watch, including on a second device in a browser.
-1. On the schedule, tap the share button next to the watch link to copy it. Tap Start stream, then Open camera and press the shutter.
-2. Open the link in a browser to see the stream. The scoreboard appears during an active match. Between matches viewers see a break screen by default.
-3. Stop recording and leave the camera. On the schedule, tap the stream status, then End stream and confirm. Stopping the camera alone leaves the team stream running.
+1. Every new team includes 1 free 720p trial stream so live streaming works immediately without a purchase.
+2. On the schedule, tap the share button next to the watch link to copy it. Tap Start stream, then Open camera and press the shutter.
+3. Open the link in a browser to see the stream. The scoreboard appears during an active match. Between matches viewers see a break screen by default.
+4. Stop recording and leave the camera. On the schedule, tap the stream status, then End stream and confirm. Stopping the camera alone leaves the team stream running.
+5. Optional Team Streaming subscriptions (Team HD 720p & Team Pro 1080p, Monthly/Yearly; group "Scorebug Team Streaming") are adult (18+) only via Settings → Streaming plan, Team → Streaming plan, or after the free trial. Use Sandbox to test purchasing, upgrading, Restore Purchases, and Manage Subscriptions (StoreKit 2 JWS syncs to server).
 
 AGE AND SAFETY
 • Under 13 cannot use the app. Families can watch the team link in a browser with adult supervision.
 • A parent or legal guardian signs in with Apple or Google, opens Account or Settings → Parent permissions, reads the notice and approves a single-use code. An eligible teen (13–17) enters it on a separate device within 15 minutes. Use test accounts and devices appropriate to the age group.
-• Approved teens can join teams and score scheduled matches. They cannot create teams, edit schedules, film, start streams, connect YouTube or authorize agents. The parent can refresh the approvals list and withdraw access. Account deletion remains available.
+• Approved teens can join teams and score. They cannot create teams, edit schedules, film, stream, connect YouTube, authorize agents, or see/buy subscriptions (paywalls and StoreKit flows are hidden for 13–17). Parents can refresh and withdraw approvals. Account deletion remains available.
 • To flag content, open a live player and tap the flag, or use Report a concern on Team or the watch page. Reports go to a moderation queue. Admins can hide teams, stop streams and suspend accounts.
 
 OPTIONAL FEATURES
 • Apple Watch scoring needs a paired iPhone nearby with the scorer or camera open.
 • Sign in with Apple or Google from Welcome or Settings to keep teams across devices.
 • A team owner can connect a live-enabled YouTube channel from Team. This also broadcasts publicly to YouTube. Disconnect it in Settings.
-• Settings includes Support, Privacy policy, Terms of service and Delete account. Deleting the account leaves saved videos in Photos.
+• Settings includes Streaming plan (18+ only: Restore Purchases & Manage Subscriptions), Support, Privacy, Terms and Delete account (keeps Photos videos; reminds that Apple subscriptions are managed in Apple Account settings).
 
 Support is available at https://scorebug.live/support.

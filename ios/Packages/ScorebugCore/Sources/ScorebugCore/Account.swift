@@ -104,9 +104,12 @@ public struct Me: Codable, Equatable, Sendable {
     public var person: Person
     public var identities: [LinkedIdentity]
     public var teams: [TeamMembership]
+    /// Present on servers that support Team Streaming subscriptions.
+    public var entitlement: EntitlementView?
 
-    public init(person: Person, identities: [LinkedIdentity] = [], teams: [TeamMembership]) {
-        self.person = person; self.identities = identities; self.teams = teams
+    public init(person: Person, identities: [LinkedIdentity] = [], teams: [TeamMembership],
+                entitlement: EntitlementView? = nil) {
+        self.person = person; self.identities = identities; self.teams = teams; self.entitlement = entitlement
     }
 
     /// Only this phone's device account: nothing to sign back in with elsewhere.
@@ -170,9 +173,13 @@ public struct TeamDetail: Codable, Equatable, Sendable {
     public var invites: [TeamInvite]?
     /// The team's YouTube channel; nil when none is set (Go Live is off, recording still works).
     public var youtube: TeamYouTube?
+    /// The team's streaming plan; nil on older servers.
+    public var plan: TeamPlanView?
 
-    public init(team: Team, role: TeamRole, members: [TeamMember], invites: [TeamInvite]?, youtube: TeamYouTube? = nil) {
-        self.team = team; self.role = role; self.members = members; self.invites = invites; self.youtube = youtube
+    public init(team: Team, role: TeamRole, members: [TeamMember], invites: [TeamInvite]?,
+                youtube: TeamYouTube? = nil, plan: TeamPlanView? = nil) {
+        self.team = team; self.role = role; self.members = members; self.invites = invites
+        self.youtube = youtube; self.plan = plan
     }
 }
 
@@ -218,6 +225,19 @@ extension KeyedDecodingContainer {
     func decodeServerDateIfPresent(forKey key: Key) throws -> Date? {
         guard contains(key), try !decodeNil(forKey: key) else { return nil }
         return try decodeServerDate(forKey: key)
+    }
+
+    /// Missing or null is nil; decodes an ISO 8601 string or epoch milliseconds.
+    func decodeFlexibleDateIfPresent(forKey key: Key) throws -> Date? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        if let text = try? decode(String.self, forKey: key) {
+            guard let date = ServerDate.parse(text) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Not an ISO 8601 date")
+            }
+            return date
+        }
+        let ms = try decode(Double.self, forKey: key)
+        return Date(timeIntervalSince1970: ms / 1000.0)
     }
 }
 

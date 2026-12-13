@@ -9,11 +9,13 @@ afterEach(() => {
 class FakeRuntimeContainer {
   running = false;
   readonly signals: number[] = [];
+  readonly startCalls: Record<string, unknown>[] = [];
   destroys = 0;
   exitOnSigterm = true;
   private exit?: { resolve: () => void; reject: (error: Error) => void };
   readonly images = { base: 'scorebug/worker:test' };
-  start() {
+  start(options: Record<string, unknown>) {
+    this.startCalls.push(options);
     this.running = true;
   }
   monitor(): Promise<void> {
@@ -100,4 +102,25 @@ it('a crash is logged as one and brings the alarm forward', async () => {
   // Stopping a container that already exited does nothing.
   await stream.stop();
   expect(container.signals).toEqual([]);
+});
+
+it('threads the requested container instance size and defaults to standard-4', async () => {
+  const container = new FakeRuntimeContainer();
+  const { value, waits } = host(container);
+  const stream = durableContainer(value, () => 'team-1')!;
+  await stream.start({ VIDEO_PROFILE: '720p30' }, { instance: 'standard-3' });
+  expect(container.startCalls[0]).toMatchObject({
+    instance: 'standard-3',
+    env: { VIDEO_PROFILE: '720p30' },
+  });
+  await stream.stop();
+  await Promise.all(waits);
+
+  await stream.start({ VIDEO_PROFILE: '1080p30' });
+  expect(container.startCalls[1]).toMatchObject({
+    instance: 'standard-4',
+    env: { VIDEO_PROFILE: '1080p30' },
+  });
+  await stream.stop();
+  await Promise.all(waits);
 });

@@ -5,6 +5,7 @@ import SwiftUI
 /// match day (scoring and the camera). One team at a time; the team name switches teams.
 struct HomeView: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var film: FilmModel
     let camera: CameraModel
     @StateObject private var home = HomeModel()
@@ -16,8 +17,9 @@ struct HomeView: View {
 
     enum Destination: Hashable { case team(String), recordings }
 
-    init(app: AppModel, film: FilmModel, camera: CameraModel) {
+    init(app: AppModel, store: StoreModel, film: FilmModel, camera: CameraModel) {
         self.app = app
+        self.store = store
         self.film = film
         self.camera = camera
         _teamID = State(initialValue: app.preferences.scheduleTeamId)
@@ -27,7 +29,7 @@ struct HomeView: View {
         NavigationStack(path: $path) {
             Group {
                 if let team = currentTeam, let access = app.access(teamId: team.id) {
-                    ScheduleView(app: app, film: film, home: home, team: team, access: access, actions: actions)
+                    ScheduleView(app: app, store: store, film: film, home: home, team: team, access: access, actions: actions)
                         .id(team.id)
                 } else {
                     VStack(spacing: 16) {
@@ -44,14 +46,14 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Destination.self) { destination in
                 switch destination {
-                case .team(let id): TeamView(app: app, teamId: id) { path = NavigationPath() }
+                case .team(let id): TeamView(app: app, store: store, teamId: id) { path = NavigationPath() }
                 case .recordings: RecordingsView(film: film, preferences: app.preferences)
                 }
             }
         }
         .sheet(isPresented: $joining) { JoinSheet(app: app) }
         .sheet(isPresented: $settings, onDismiss: { Task { await home.refresh(app) } }) {
-            SettingsView(app: app, camera: camera)
+            SettingsView(app: app, store: store, camera: camera)
         }
         .sheet(isPresented: $creatingTeam) {
             CreateTeamSheet(home: home, app: app) { id in show(id); path.append(Destination.team(id)) }
@@ -111,6 +113,7 @@ struct ScheduleActions {
 /// stay at the bottom edge.
 private struct ScheduleView: View {
     @ObservedObject var app: AppModel
+    @ObservedObject var store: StoreModel
     @ObservedObject var film: FilmModel
     @ObservedObject var home: HomeModel
     let team: TeamMembership
@@ -123,8 +126,9 @@ private struct ScheduleView: View {
     @State private var takingOver: String?
     @State private var editMode: EditMode = .inactive
 
-    init(app: AppModel, film: FilmModel, home: HomeModel, team: TeamMembership, access: TeamAccess, actions: ScheduleActions) {
+    init(app: AppModel, store: StoreModel, film: FilmModel, home: HomeModel, team: TeamMembership, access: TeamAccess, actions: ScheduleActions) {
         self.app = app
+        self.store = store
         self.film = film
         self.home = home
         self.team = team
@@ -138,7 +142,7 @@ private struct ScheduleView: View {
             Group {
                 ScheduleHeader(team: team, actions: actions)
                     .padding(.bottom, 6)
-                StreamCard(app: app, day: day, team: team, channel: home.channels[team.id],
+                StreamCard(app: app, store: store, day: day, team: team, channel: home.channels[team.id],
                            openCamera: openCamera, beginCamera: { app.begin(.camera(access)) })
                 if let problem = day.problem ?? home.error ?? app.error {
                     ProblemLine(text: problem)

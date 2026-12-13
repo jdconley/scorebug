@@ -6,12 +6,14 @@ import type {
   StreamStatsReport,
   TeamCamera,
   TeamStreamView,
+  VideoProfileName,
   WorkerStatusReport,
   WorkerTeamState,
 } from '@scorebug/protocol';
 import type { MatchChange, MatchStore } from '../matches-store.js';
 import type { SqlDb } from '../sql.js';
 import { streamHealth } from '../stream-health.js';
+import { containerInstanceForProfile, defaultVideoProfile } from './billing.js';
 import { Channels } from './channels.js';
 import type { Env } from './env.js';
 import type { MediaAdapters, StreamContainer } from './media-adapters.js';
@@ -49,7 +51,9 @@ export type StartRefusal =
   | 'stream_unavailable'
   | 'youtube_needs_reconnect'
   | 'youtube_live_disabled'
-  | 'youtube_unavailable';
+  | 'youtube_unavailable'
+  | 'stream_limit_reached'
+  | 'team_limit_reached';
 export type StartResult = { ok: true } | { ok: false; error: StartRefusal };
 /** Why a stream ended: its owner ended it, it hit the cap, or its team was deleted. */
 export type EndReason = 'owner' | 'time_limit' | 'team_deleted';
@@ -68,12 +72,21 @@ type StreamBroadcast = {
   channelThumbnail: string | null;
 };
 
+export type StreamStartOptions = {
+  timeZone: string | null;
+  videoProfile?: VideoProfileName;
+  maxStreamMs?: number;
+  trial?: boolean;
+};
+
 /** The team's one stream row. Times are epoch milliseconds. */
 export type StreamRow = {
   streamId: string | null;
   state: StreamState;
   startedAt: number | null;
   endsAt: number | null;
+  /** The active stream's video profile, kept across crash restarts. */
+  videoProfile: VideoProfileName | null;
   /** The team's current match; kept while the stream is off, for rollover and naming. */
   onAirMatchId: string | null;
   showCamera: boolean;
@@ -104,6 +117,7 @@ const OFF: Pick<
   | 'state'
   | 'startedAt'
   | 'endsAt'
+  | 'videoProfile'
   | 'broadcast'
   | 'outputUid'
   | 'stats'
@@ -114,6 +128,7 @@ const OFF: Pick<
   state: 'off',
   startedAt: null,
   endsAt: null,
+  videoProfile: null,
   broadcast: null,
   outputUid: null,
   stats: null,
@@ -191,7 +206,10 @@ export class TeamStream {
 
   private load(): StreamRow {
     const row = this.deps.sql.get<{ data: string }>('SELECT data FROM team_stream WHERE id=1');
-    if (row) return JSON.parse(row.data) as StreamRow;
+    if (row) {
+      const parsed = JSON.parse(row.data) as StreamRow;
+      return { ...parsed, videoProfile: parsed.videoProfile ?? null };
+    }
     return {
       ...OFF,
       onAirMatchId: null,
@@ -264,6 +282,7 @@ export class TeamStream {
         row.state === 'live' && row.inputs.view?.playbackUrl
           ? posterUrl(row.inputs.view.playbackUrl, 360)
           : null,
+      ...(running && row.videoProfile ? { videoProfile: row.videoProfile } : {}),
     };
   }
 
@@ -409,13 +428,17 @@ export class TeamStream {
    * makes the stream's broadcast and the live output that feeds it. A refusal undoes
    * everything it made.
    */
-  start(timeZone: string | null): Promise<StartResult> {
-    return this.lock.run(() => this.startNow(timeZone));
+  start(options: StreamStartOptions | string | null): Promise<StartResult> {
+    const normalized: StreamStartOptions =
+      typeof options === 'string' || options === null ? { timeZone: options } : options;
+    return this.lock.run(() => this.startNow(normalized));
   }
 
-  private async startNow(timeZone: string | null): Promise<StartResult> {
+  private async startNow(options: StreamStartOptions): Promise<StartResult> {
     if (this.load().state !== 'off') return { ok: false, error: 'stream_live' };
     if (!this.deps.container) return { ok: false, error: 'container_unavailable' };
+    const videoProfile = options.videoProfile ?? defaultVideoProfile(this.deps.env);
+    const maxStreamMs = options.maxStreamMs ?? MAX_STREAM_MS;
     const undo: (() => Promise<void>)[] = [];
     const unwind = async () => {
       for (const step of undo.reverse())
@@ -446,7 +469,7 @@ export class TeamStream {
       const store = this.deps.store;
       const onAir = this.load().onAirMatchId;
       const match = (onAir ? store.get(onAir) : undefined) ?? store.nextMatch(onAir);
-      const title = broadcastTitle(teamName, match?.tournament, timeZone, now);
+      const title = broadcastTitle(teamName, match?.tournament, options.timeZone, now);
       const youtube = await this.openBroadcast(title, now);
       if ('refusal' in youtube) return await refuse(youtube.refusal);
       let outputUid: string | null = null;
@@ -469,12 +492,24 @@ export class TeamStream {
       if (!(await this.channels.claimSlot(streamId, this.team, this.cap)))
         return await refuse('busy');
       undo.push(() => this.channels.releaseSlot(streamId));
+      if (options.trial) {
+        await this.deps.env.DB.prepare(
+          'UPDATE teams SET trial_used_at=coalesce(trial_used_at,?), last_streamed_at=? WHERE id=?',
+        )
+          .bind(now, now, this.team)
+          .run();
+      } else {
+        await this.deps.env.DB.prepare('UPDATE teams SET last_streamed_at=? WHERE id=?')
+          .bind(now, this.team)
+          .run();
+      }
       this.update((row) => {
         Object.assign(row, OFF, {
           streamId,
           state: 'starting',
           startedAt: now,
-          endsAt: now + MAX_STREAM_MS,
+          endsAt: now + maxStreamMs,
+          videoProfile,
           teamName,
           broadcast: youtube.broadcast,
           outputUid,
@@ -484,7 +519,12 @@ export class TeamStream {
       undo.length = 0;
       this.deps.setAlarm(now + ALARM_MS);
       await this.startContainer();
-      console.log('team_stream_started', streamId, youtube.broadcast ? 'youtube' : 'view_only');
+      console.log(
+        'team_stream_started',
+        streamId,
+        videoProfile,
+        youtube.broadcast ? 'youtube' : 'view_only',
+      );
       return { ok: true };
     } catch (error) {
       await unwind();
@@ -571,12 +611,12 @@ export class TeamStream {
     }
   }
 
-  private containerEnv(): Record<string, string> {
+  private containerEnv(videoProfile: VideoProfileName): Record<string, string> {
     const env = this.deps.env;
     return {
       CONTROL_PLANE_URL: 'http://api.internal/',
       HOME_TOKEN: WORKER_TOKEN,
-      VIDEO_PROFILE: env.VIDEO_PROFILE || '1080p30',
+      VIDEO_PROFILE: videoProfile,
       SCORE_DELAY_MS: env.SCORE_DELAY_MS || '7000',
       LOG_LEVEL: 'info',
     };
@@ -585,8 +625,11 @@ export class TeamStream {
   private async startContainer(): Promise<void> {
     const container = this.deps.container;
     if (!container || container.running) return;
+    const videoProfile = this.load().videoProfile ?? defaultVideoProfile(this.deps.env);
     try {
-      await container.start(this.containerEnv());
+      await container.start(this.containerEnv(videoProfile), {
+        instance: containerInstanceForProfile(videoProfile),
+      });
     } catch (error) {
       // The alarm tries again; the row says it should be running.
       console.error('container_start_failed', String(error));

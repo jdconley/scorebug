@@ -3,6 +3,8 @@ import { appleAttestation, type DeviceAttestation } from '../src/worker/app-atte
 import { appleSignIn } from '../src/worker/apple.js';
 import { createWorkerApp } from '../src/worker/app.js';
 import type { Env } from '../src/worker/env.js';
+import type { StoreKitVerifier } from '../src/worker/storekit.js';
+import type { StripeClient } from '../src/worker/stripe.js';
 import { base64, sha256, testAttestationCA } from './fake-attest.js';
 import { FakeApple, TEST_SIGN_IN_KEY, TEST_SIGN_IN_KEY_ID } from './fake-apple.js';
 import { FakeGoogle } from './fake-google.js';
@@ -38,11 +40,13 @@ export const testAttestation: DeviceAttestation = {
 };
 
 /** `env` overrides apply to the Worker's bindings, e.g. `{ APPLE_WEB_SERVICES_ID: '…' }`. */
-export function harness(opts: { env?: Partial<Env> } = {}) {
+export function harness(
+  opts: { env?: Partial<Env>; storekitVerifier?: StoreKitVerifier; stripe?: StripeClient } = {},
+) {
   const google = new FakeGoogle();
   const clock = { now: Date.now() };
   const apple = new FakeApple();
-  const workerEnv = { ...env, ...opts.env };
+  const workerEnv = { ...env, BILLING_ENFORCED: 'false', ...opts.env };
   const appleEnv = {
     ...workerEnv,
     APPLE_SIGN_IN_KEY: TEST_SIGN_IN_KEY,
@@ -53,6 +57,8 @@ export function harness(opts: { env?: Partial<Env> } = {}) {
     google,
     attestation: testAttestation,
     apple: appleSignIn(appleEnv, apple.fetch),
+    ...(opts.storekitVerifier ? { storekitVerifier: opts.storekitVerifier } : {}),
+    ...(opts.stripe ? { stripe: opts.stripe } : {}),
     now: () => clock.now,
   });
   const ip = freshIp();

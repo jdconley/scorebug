@@ -505,7 +505,9 @@ function sameShape(actual: unknown, expected: unknown, path = '$'): void {
   }
   const a = actual as Json;
   const e = expected as Json;
-  expect(Object.keys(a).sort(), path).toEqual(Object.keys(e).sort());
+  const OPTIONAL_ADDITIVE_KEYS = new Set(['videoProfile', 'maxVideoHeight', 'plan']);
+  const actualKeys = Object.keys(a).filter((k) => k in e || !OPTIONAL_ADDITIVE_KEYS.has(k));
+  expect(actualKeys.sort(), path).toEqual(Object.keys(e).sort());
   for (const key of Object.keys(e)) sameShape(a[key], e[key], `${path}.${key}`);
 }
 

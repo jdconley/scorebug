@@ -3,6 +3,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import { isAdmin, type AdminCallback } from './auth-routes.js';
+import { isBillingEnforced, personEntitlement, resolveTeamPlan } from './billing.js';
 import { ADMIN_DEVICE_NAME, type Person } from './directory.js';
 import type { AppEnv } from './env.js';
 import { randomToken, sha256Base64url } from './state.js';
@@ -14,7 +15,7 @@ const ADMIN_MAX_AGE_S = 12 * 60 * 60;
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy':
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'Cache-Control': 'no-store',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
@@ -172,6 +173,34 @@ export function adminRoutes() {
         .bind(action === 'suspend' ? dir.now() : null, person)
         .run();
       if (action === 'suspend') await c.env.TEAM.getByName(teamId).stopForReview(teamId);
+    } else if (action === 'comp') {
+      await db
+        .prepare('UPDATE teams SET comp_until=? WHERE id=?')
+        .bind(dir.now() + 365 * 24 * 60 * 60 * 1000, teamId)
+        .run();
+    } else if (action === 'clear_comp') {
+      await db.prepare('UPDATE teams SET comp_until=NULL WHERE id=?').bind(teamId).run();
+    } else return refused(c, 'Invalid action.');
+    return c.redirect('/admin', 303);
+  });
+
+  app.post('/people/:personId', async (c) => {
+    const admin = await adminPerson(c);
+    if (!admin || c.req.header('origin') !== new URL(c.env.PUBLIC_URL).origin)
+      return refused(c, 'Administrator access required.');
+    const personId = c.req.param('personId');
+    const dir = c.var.directory;
+    const person = await dir.person(personId);
+    if (!person) return c.notFound();
+    const { action } = await c.req.parseBody();
+    const db = c.env.DB;
+    if (action === 'comp_user') {
+      await db
+        .prepare('UPDATE people SET comp_until=? WHERE id=?')
+        .bind(dir.now() + 365 * 24 * 60 * 60 * 1000, personId)
+        .run();
+    } else if (action === 'clear_user_comp') {
+      await db.prepare('UPDATE people SET comp_until=NULL WHERE id=?').bind(personId).run();
     } else return refused(c, 'Invalid action.');
     return c.redirect('/admin', 303);
   });
@@ -192,6 +221,16 @@ export function adminRoutes() {
       return c.redirect(`/v1/auth/google/start?${query}`, 302);
     }
     const teams = await c.var.directory.teamsWithCounts();
+    const now = c.var.directory.now();
+    const enforced = isBillingEnforced(c.env);
+    const plans = new Map(
+      await Promise.all(
+        teams.map(
+          async (team) =>
+            [team.id, await resolveTeamPlan(c.env.DB, team.id, now, enforced)] as const,
+        ),
+      ),
+    );
     const { results: reports } = await c.env.DB.prepare(
       'SELECT team_id,reason,reported_at FROM safety_reports ORDER BY reported_at',
     ).all<{ team_id: string; reason: string; reported_at: number }>();
@@ -205,7 +244,44 @@ export function adminRoutes() {
       suspended_at: number | null;
       role: string;
     }>();
+    const { results: people } = await c.env.DB.prepare(
+      `SELECT p.id, p.name, p.email, p.age_band, p.suspended_at, p.comp_until,
+        (SELECT COUNT(*) FROM memberships m WHERE m.person_id=p.id AND m.role='owner') AS owned_teams
+      FROM people p ORDER BY p.created_at DESC, p.id`,
+    ).all<{
+      id: string;
+      name: string | null;
+      email: string | null;
+      age_band: string | null;
+      suspended_at: number | null;
+      comp_until: number | null;
+      owned_teams: number;
+    }>();
+    const entitlements = new Map(
+      await Promise.all(
+        people.map(async (p) => [p.id, await personEntitlement(c.env.DB, p.id, now)] as const),
+      ),
+    );
     const date = (iso: string) => iso.slice(0, 10);
+    const planLabel = (teamId: string) => {
+      const plan = plans.get(teamId);
+      if (!plan) return 'Free';
+      if (plan.source === 'comp')
+        return `Pro (Comp until ${plan.compUntil ? date(plan.compUntil) : '—'})`;
+      if (plan.source === 'subscription')
+        return `${plan.tier === 'pro' ? 'Pro' : 'HD'} (${plan.planKey ?? 'Sub'})`;
+      if (plan.source === 'trial') return 'Trial available';
+      return 'Free (trial used)';
+    };
+    const userPlanLabel = (personId: string) => {
+      const ent = entitlements.get(personId);
+      if (!ent || !ent.active) return 'Free';
+      if (ent.source === 'comp')
+        return `Pro (User comp until ${ent.expiresAt ? date(ent.expiresAt) : '—'})`;
+      const source = ent.source === 'stripe' ? 'Stripe' : 'Apple';
+      const tier = ent.tier === 'pro' ? 'Pro' : 'HD';
+      return `${tier} (${source}${ent.planKey ? ` · ${ent.planKey}` : ''})`;
+    };
     return respond(
       c,
       200,
@@ -229,6 +305,7 @@ export function adminRoutes() {
                         <th>Short name</th>
                         <th>Members</th>
                         <th>Owners</th>
+                        <th>Plan</th>
                         <th>Created</th>
                         <th>Safety</th>
                       </tr>
@@ -241,6 +318,7 @@ export function adminRoutes() {
                             <td>${team.shortName}</td>
                             <td>${team.members}</td>
                             <td>${team.owners}</td>
+                            <td>${planLabel(team.id)}</td>
                             <td>${date(team.createdAt)}</td>
                             <td id="team-${team.id}">
                               <details>
@@ -254,6 +332,14 @@ export function adminRoutes() {
                                   <button name="action" value="resolve">
                                     Clear reviewed reports
                                   </button>
+                                  <button name="action" value="comp">Comp 1 year</button>
+                                  ${
+                                    team.compUntil
+                                      ? html`<button name="action" value="clear_comp">
+                                          Clear comp
+                                        </button>`
+                                      : ''
+                                  }
                                 </form>
                                 ${members
                                   .filter((m) => m.team_id === team.id)
@@ -271,6 +357,47 @@ export function adminRoutes() {
                                       </form>`,
                                   )}
                               </details>
+                            </td>
+                          </tr>`,
+                      )}
+                    </tbody>
+                  </table>`
+            }
+          </section>
+          <section>
+            <h2>People (${people.length})</h2>
+            ${
+              people.length === 0
+                ? html`<p class="empty">No people yet.</p>`
+                : html`<table>
+                    <thead>
+                      <tr>
+                        <th>Person</th>
+                        <th>Owned teams</th>
+                        <th>Plan</th>
+                        <th>Comp</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${people.map(
+                        (p) =>
+                          html`<tr>
+                            <td>
+                              ${p.name ?? p.email ?? p.id}${p.email && p.name ? ` · ${p.email}` : ''}
+                            </td>
+                            <td>${p.owned_teams}</td>
+                            <td>${userPlanLabel(p.id)}</td>
+                            <td>
+                              <form method="post" action="/admin/people/${p.id}">
+                                <button name="action" value="comp_user">Comp user 1 yr</button>
+                                ${
+                                  p.comp_until
+                                    ? html`<button name="action" value="clear_user_comp">
+                                        Clear user comp
+                                      </button>`
+                                    : ''
+                                }
+                              </form>
                             </td>
                           </tr>`,
                       )}

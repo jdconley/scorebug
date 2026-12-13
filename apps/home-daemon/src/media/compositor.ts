@@ -52,6 +52,8 @@ export class Compositor {
   private next = 0;
   /** Frames into the current dead-time period, or -1 while the camera is shown. */
   private deadFrame = -1;
+  /** Overlay layer already blended onto `this.frame` during the current dead-time period. */
+  private lastDeadLayer: OverlayLayer | undefined;
   private failing = false;
   private tickFailing = false;
   /** Frames handed to the encoder since start. */
@@ -91,6 +93,7 @@ export class Compositor {
     this.startedAt = this.now();
     this.next = 0;
     this.deadFrame = -1;
+    this.lastDeadLayer = undefined;
     this.tick();
   }
 
@@ -148,19 +151,29 @@ export class Compositor {
       if (picture) {
         picture.copy(frame);
         this.deadFrame = -1;
+        this.lastDeadLayer = undefined;
         if (live && plan.audio === 'camera') audio = live.audio;
+        blend(frame, this.size, layer);
       } else {
         this.deadFrame++;
         const { width, height } = this.size;
         const overlay = layer.bounds;
-        this.background({ width, height, fps: this.fps, frame: this.deadFrame, overlay }, frame);
+        const reuse = this.deadFrame > 0 && this.lastDeadLayer === layer;
+        const updated = this.background(
+          { width, height, fps: this.fps, frame: this.deadFrame, overlay, reuse },
+          frame,
+        );
+        if (updated !== false || !reuse) {
+          blend(frame, this.size, layer);
+        }
+        this.lastDeadLayer = layer;
       }
-      blend(frame, this.size, layer);
       this.failing = false;
     } catch (error) {
       // A broken background or layer must not stop the output: send black until it recovers.
       if (!this.failing) this.log?.error('compositor_frame_failed', { error: String(error) });
       this.failing = true;
+      this.lastDeadLayer = undefined;
       const luma = this.size.width * this.size.height;
       frame.fill(16, 0, luma);
       frame.fill(128, luma);

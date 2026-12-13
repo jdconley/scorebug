@@ -24,6 +24,8 @@ it('applies the D1 schema', async () => {
     'people',
     'safety_reports',
     'sessions',
+    'stripe_subscriptions',
+    'subscriptions',
     'team_invites',
     'team_links',
     'teams',

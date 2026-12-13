@@ -28,15 +28,24 @@ export const FADE_SECONDS = 0.8;
 
 /**
  * Riffs render at a reduced size and are upscaled during the yuv420p
- * conversion: the art is soft light on ink, so 540 lines holds up after the
- * encode and keeps a frame to a few milliseconds of one core. At 1080p that is
- * exactly the chroma size and half the luma; smaller outputs render at full
- * size.
+ * conversion: the art is soft light on ink, so half-resolution holds up after
+ * the encode and keeps a frame to a few milliseconds of one core. For 720p and
+ * 1080p, exact half-resolution (640×360 and 960×540) equals the chroma size
+ * (zero-copy identity) and hits the packed 2× fast path in PlaneScaler for
+ * luma; smaller outputs (<=540 lines) render at full size.
  */
 export function screensaverRenderSize(output: { width: number; height: number }): {
   width: number;
   height: number;
 } {
+  if (
+    output.height > 540 &&
+    output.height <= 1080 &&
+    output.width % 4 === 0 &&
+    output.height % 4 === 0
+  ) {
+    return { width: output.width / 2, height: output.height / 2 };
+  }
   const height = Math.min(output.height, 540);
   const width = 2 * Math.round((output.width * height) / output.height / 2);
   return { width, height: 2 * Math.round(height / 2) };

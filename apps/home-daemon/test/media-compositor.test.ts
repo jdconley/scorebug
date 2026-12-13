@@ -320,4 +320,55 @@ describe('Compositor', () => {
     expect(encoder.writes).toHaveLength(3);
     expect(encoder.writes[0]!.frame[0]).toBe(16);
   });
+
+  it('reuses the composed dead-time frame when background and overlay layer are unchanged', () => {
+    const clock = fakeClock();
+    const encoder = fakeEncoder();
+    const layerA: OverlayLayer = {
+      bounds: { x: 2, y: 2, width: 2, height: 2 },
+      y: new Uint8Array([200, 200, 200, 200]),
+      alpha: new Uint8Array([255, 255, 255, 255]),
+      u: new Uint8Array([128]),
+      v: new Uint8Array([128]),
+      chromaAlpha: new Uint8Array([255]),
+    };
+    const layerB: OverlayLayer = {
+      ...layerA,
+      y: new Uint8Array([100, 100, 100, 100]),
+    };
+    let currentLayer = layerA;
+    const seenReuse: (boolean | undefined)[] = [];
+    let fills = 0;
+    const compositor = new Compositor({
+      size,
+      fps: 30,
+      camera: fakeCamera(false),
+      encoder,
+      background: (context, out) => {
+        seenReuse.push(context.reuse);
+        // Simulate 6 fps cadence: paint on frames 0 and 5, skip intermediate when reuse is allowed.
+        const key = Math.floor(context.frame / 5) * 5;
+        if (context.reuse && context.frame !== key) return false;
+        fills++;
+        out.fill(key === 0 ? 40 : 60);
+        return true;
+      },
+      plan: () => between,
+      layer: () => currentLayer,
+      now: clock.now,
+      schedule: clock.schedule,
+    });
+    compositor.start(); // frame 0: paint 40 + blend layerA (200)
+    clock.advance(40); // frame 1: reuse
+    clock.advance(30); // frame 2: reuse
+    currentLayer = layerB;
+    clock.advance(35); // frame 3: layer changed -> reuse=false -> repaint 40 + blend layerB (100)
+    clock.advance(35); // frame 4: reuse with layerB
+    clock.advance(35); // frame 5: new bucket -> paint 60 + blend layerB (100)
+    compositor.stop();
+    expect(seenReuse).toEqual([false, true, true, false, true, true]);
+    expect(fills).toBe(3); // frames 0, 3, 5
+    expect(encoder.writes.map((w) => w.frame[0])).toEqual([40, 40, 40, 40, 40, 60]);
+    expect(encoder.writes.map((w) => w.frame[2 * 64 + 2])).toEqual([200, 200, 200, 100, 100, 100]);
+  });
 });

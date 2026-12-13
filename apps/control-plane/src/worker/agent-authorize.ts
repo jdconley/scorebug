@@ -14,6 +14,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { Hono, type Context } from 'hono';
 import type { DeleteAppleCallback } from './account-delete.js';
+import type { BillingAppleCallback } from './web-billing.js';
 import { AGENT_SCOPES, agentLimit, agentOAuth, type AgentProps } from './agent-oauth.js';
 import { consentPage, errorPage, noAccountPage, render, type ErrorKind } from './agent-pages.js';
 import { AppleSignInError, type AppleSignIn } from './apple.js';
@@ -141,6 +142,7 @@ export function agentAuthorizeRoutes(
   google: GoogleOAuth,
   apple: AppleSignIn,
   deleteAccountApple?: DeleteAppleCallback,
+  billingApple?: BillingAppleCallback,
 ) {
   const app = new Hono<AppEnv>();
 
@@ -215,12 +217,10 @@ export function agentAuthorizeRoutes(
     const verified = verifyState(c.env.SERVER_SECRET, rawState, c.var.directory.now());
     if (verified?.purpose === 'delete_apple' && deleteAccountApple)
       return deleteAccountApple(c, verified);
-    if (
-      !verified &&
-      deleteAccountApple &&
-      signedStatePurpose(c.env.SERVER_SECRET, rawState) === 'delete_apple'
-    )
-      return deleteAccountApple(c, null);
+    if (verified?.purpose === 'billing_apple' && billingApple) return billingApple(c, verified);
+    const expiredPurpose = !verified ? signedStatePurpose(c.env.SERVER_SECRET, rawState) : null;
+    if (expiredPurpose === 'delete_apple' && deleteAccountApple) return deleteAccountApple(c, null);
+    if (expiredPurpose === 'billing_apple' && billingApple) return billingApple(c, null);
     let resumed: ResumedUpstream<Upstream>;
     try {
       resumed = await agentOAuth(c.env).helpers.finishUpstream<Upstream>(c.req.raw);
