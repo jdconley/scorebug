@@ -85,8 +85,6 @@ struct WatchRootView: View {
     @ViewBuilder private var liveContent: some View {
         if let state = link.state, !state.ended, let prompt = state.prompt {
             WatchSetPointView(link: link, state: state, prompt: prompt)
-        } else if let state = link.state, !state.ended, state.asksToSwap {
-            WatchSwapView(link: link, state: state)
         } else if hasActiveDay {
             // Horizontal page TabView (verticalPage + NavigationStack crashes on watchOS 27.0).
             // No page dots: the bottom status line on Score is the affordance to Stream.

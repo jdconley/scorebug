@@ -65,28 +65,26 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertNotNil(flow.prompt, "a different set point than the one declined")
     }
 
-    func testSetEndAsksToSwapUnlessMatchIsDecided() {
+    func testSetEndDoesNotPromptToSwitchSides() {
         var flow = SetPointFlow()
         flow.observe(makeSnapshot(home: 25, away: 20, pending: .home))
         XCTAssertFalse(flow.asksToSwap)
         let first = MatchSetResult(set: 1, home: 25, away: 20, winner: .home, overrideReason: nil)
         flow.observe(makeSnapshot(set: 2, homeSets: 1, completed: [first]))
         XCTAssertNil(flow.prompt)
-        XCTAssertTrue(flow.asksToSwap)
-        flow.answerSwap()
-        XCTAssertFalse(flow.asksToSwap)
+        XCTAssertFalse(flow.asksToSwap, "switching sides is manual via More, never an automatic prompt")
 
         let second = MatchSetResult(set: 2, home: 25, away: 23, winner: .home, overrideReason: nil)
         flow.observe(makeSnapshot(home: 25, away: 23, set: 2, homeSets: 2, completed: [first, second]))
-        XCTAssertFalse(flow.asksToSwap, "no side switch once the match is decided")
+        XCTAssertFalse(flow.asksToSwap)
     }
 
-    func testUndoingASetEndClearsTheSwapQuestion() {
+    func testUndoingASetEndRestoresTheSetPointPrompt() {
         var flow = SetPointFlow()
         let first = MatchSetResult(set: 1, home: 25, away: 20, winner: .home, overrideReason: nil)
         flow.observe(makeSnapshot(home: 25, away: 20, pending: .home))
         flow.observe(makeSnapshot(set: 2, homeSets: 1, completed: [first]))
-        XCTAssertTrue(flow.asksToSwap)
+        XCTAssertFalse(flow.asksToSwap)
         flow.observe(makeSnapshot(home: 25, away: 20, pending: .home))
         XCTAssertFalse(flow.asksToSwap)
         XCTAssertNotNil(flow.prompt)

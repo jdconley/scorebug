@@ -3,8 +3,8 @@ import SwiftUI
 import WatchKit
 
 /// Match menu sheet opened from the Score page's ••• button.
-/// Lists: Take over (when another device is scoring), Switch sides, End set N (with confirm),
-/// End match (with confirm), and Change match.
+/// Lists: Take over (when another device is scoring), End set N (with confirm),
+/// Change match, Switch sides, and End match (with confirm).
 struct WatchMatchMenuView: View {
     @ObservedObject var link: WatchLink
     @State private var confirmsEndSet = false
@@ -22,11 +22,6 @@ struct WatchMatchMenuView: View {
                         }
                     }
 
-                    row("Switch sides", icon: "arrow.left.arrow.right") {
-                        link.send(.swapSides, haptic: .click)
-                        dismiss()
-                    }
-
                     let leader = leaderInfo(state)
                     row("End set \(state.set)", icon: "checkmark",
                         detail: leader.map { "\($0.team.shortName) \($0.hi)–\($0.lo)" } ?? "Tied") {
@@ -34,21 +29,26 @@ struct WatchMatchMenuView: View {
                     }
                     .disabled(leader == nil || !state.canScore)
 
-                    row("End match", icon: "flag.checkered",
-                        detail: "Sets \(state.left.sets)–\(state.right.sets)",
-                        tint: WatchTheme.poor) {
-                        confirmsEndMatch = true
-                    }
-
                     if !link.matches.isEmpty {
                         let others = link.matches.filter { $0.id != state.matchId }.count
                         NavigationLink {
                             WatchMatchPickerView(link: link, isSheet: true, onStarted: { dismiss() })
                         } label: {
                             rowFace("Change match", icon: "list.bullet",
-                                    detail: others > 0 ? "\(others) more today" : "Schedule",
+                                    detail: others > 0 ? "\(others) more" : "Schedule",
                                     tint: .white)
                         }
+                    }
+
+                    row("Switch sides", icon: "arrow.left.arrow.right") {
+                        link.send(.swapSides, haptic: .click)
+                        dismiss()
+                    }
+
+                    row("End match", icon: "flag.checkered",
+                        detail: "Sets \(state.left.sets)–\(state.right.sets)",
+                        tint: WatchTheme.poor) {
+                        confirmsEndMatch = true
                     }
                 }
             }

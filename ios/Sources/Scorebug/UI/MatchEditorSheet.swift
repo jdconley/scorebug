@@ -1,21 +1,30 @@
 import ScorebugCore
 import SwiftUI
 
-/// Adds a match to the team's day, starts one now, or changes an upcoming one. Uses the
-/// Schedule's own day model, so the schedule updates as soon as the sheet closes.
+/// Compact match entry sheet for both tournament pool play (batching several matches ahead of time)
+/// and bracket/rankings play (adding or starting one match at a time), plus editing an upcoming match.
 struct MatchEditorSheet: View {
     @ObservedObject var app: AppModel
     @ObservedObject var day: MatchDayModel
     let team: TeamMembership
     let access: TeamAccess
-    /// Nil adds a new match.
+    /// Nil adds one or more new matches.
     let editing: MatchSnapshot?
-    @State private var draft: NewMatchDraft
-    @State private var time: Date?
-    @State private var court: String
-    @State private var tournament: String
+
+    @State private var batch: MatchBatch
+    @State private var showDetails = false
     @State private var confirmDelete = false
+    @FocusState private var focused: Field?
     @Environment(\.dismiss) private var dismiss
+
+    fileprivate enum Field: Hashable {
+        case name(String)
+        case short(String)
+        case court
+        case tournament
+        case team1Name
+        case team1Short
+    }
 
     init(app: AppModel, day: MatchDayModel, team: TeamMembership, access: TeamAccess, editing: MatchSnapshot?) {
         self.app = app
@@ -24,50 +33,105 @@ struct MatchEditorSheet: View {
         self.access = access
         self.editing = editing
         if let editing {
-            _draft = State(initialValue: NewMatchDraft(editing))
-            _time = State(initialValue: editing.scheduledAt)
-            _court = State(initialValue: editing.court ?? "")
-            _tournament = State(initialValue: editing.tournament ?? "")
+            _batch = State(initialValue: .editing(editing))
         } else {
-            _draft = State(initialValue: .next(for: team.team, last: app.preferences.lastDraft, defaultRules: day.defaultRules))
-            _time = State(initialValue: nil)
-            _court = State(initialValue: "")
-            // A tournament usually runs all day: start from the latest match's.
-            let latest = day.matches.filter { $0.tournament != nil }.max { $0.createdAt < $1.createdAt }
-            _tournament = State(initialValue: latest?.tournament ?? "")
+            _batch = State(initialValue: .initial(
+                for: team.team,
+                last: app.preferences.lastDraft,
+                matches: day.matches,
+                defaultRules: day.defaultRules
+            ))
         }
+    }
+
+    private var isBatch: Bool { editing == nil && batch.entries.count > 1 }
+
+    private var title: String {
+        if editing != nil { return "Edit match" }
+        return isBatch ? "Add matches" : "New match"
+    }
+
+    private var primaryLabel: String {
+        if editing != nil { return "Save changes" }
+        return isBatch ? "Add \(batch.entries.count) matches" : "Add to schedule"
+    }
+
+    private var toolbarLabel: String {
+        if editing != nil { return "Save" }
+        return isBatch ? "Add \(batch.entries.count)" : "Add"
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    TeamEditor(slot: .team1, team: $draft.team1)
-                    TeamEditor(slot: .team2, team: $draft.team2)
-                    whenAndWhere
-                    VStack(alignment: .leading, spacing: 10) {
-                        SectionLabel("Format")
-                        SegmentedChoice(options: MatchFormat.allCases, selection: $draft.format) { $0.label }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        dayCard
+                        ForEach(Array(batch.entries.enumerated()), id: \.element.id) { index, entry in
+                            OpponentEntryCard(
+                                index: index,
+                                entry: binding(for: entry.id),
+                                canRemove: editing == nil && batch.entries.count > 1,
+                                defaultTime: { MatchBatch.defaultTime(on: batch.day) },
+                                onRemove: {
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        batch.removeEntry(id: entry.id)
+                                    }
+                                },
+                                focused: $focused
+                            )
+                            .id(entry.id)
+                        }
+                        if editing == nil {
+                            Button {
+                                let newID = batch.addEntry()
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    proxy.scrollTo(newID, anchor: .center)
+                                }
+                                focused = .name(newID)
+                            } label: {
+                                Label("Add another match", systemImage: "plus.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.text)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(Theme.line, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(day.busy)
+                            .accessibilityIdentifier("newMatch.addAnother")
+                        }
+                        if let error = day.problem {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(Theme.warn)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("newMatch.error")
+                        }
+                        actions
                     }
-                    if editing == nil { stylePicker }
-                    if let error = day.problem {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout.weight(.medium)).foregroundStyle(Theme.warn)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("newMatch.error")
-                    }
-                    actions
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: 560)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 28)
-                .frame(maxWidth: 560).frame(maxWidth: .infinity)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(Color(hex: "#111418").ignoresSafeArea())
-            .navigationTitle(editing == nil ? "New match" : "Edit match")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { day.problem = nil; dismiss() }.foregroundStyle(Theme.secondary)
+                    Button("Cancel") { day.problem = nil; dismiss() }
+                        .foregroundStyle(Theme.secondary)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(toolbarLabel) { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!batch.isValid || day.busy)
+                        .accessibilityIdentifier("newMatch.toolbarSave")
                 }
             }
             .confirmationDialog("Delete this match?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -77,115 +141,215 @@ struct MatchEditorSheet: View {
             }
         }
         .interactiveDismissDisabled(day.busy)
-    }
-
-    // MARK: When and where
-
-    private var whenAndWhere: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("When and where")
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text("Time").foregroundStyle(Theme.muted).fixedSize()
-                    Spacer(minLength: 4)
-                    if let time {
-                        Menu {
-                            Button("Today") { self.time = Self.moving(time, toDaysFromToday: 0) }
-                            Button("Tomorrow") { self.time = Self.moving(time, toDaysFromToday: 1) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(MatchRow.day(time) ?? "Today")
-                                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
-                            }
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                            .padding(.horizontal, 12).frame(minHeight: 34)
-                            // The same fill as the system time chip beside it.
-                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                            .frame(minHeight: 44)
-                        }
-                        .accessibilityLabel("Day, \(MatchRow.day(time) ?? "Today")")
-                        .accessibilityIdentifier("newMatch.day")
-                        DatePicker("Time", selection: Binding(get: { time }, set: { self.time = $0 }),
-                                   displayedComponents: [.hourAndMinute])
-                            .labelsHidden()
-                            .accessibilityIdentifier("newMatch.time")
-                        Button { self.time = nil } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 20)).foregroundStyle(Theme.secondary)
-                                .frame(width: 32, height: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("No set time")
-                        .accessibilityIdentifier("newMatch.clearTime")
-                    } else {
-                        Button { self.time = Self.nextHalfHour() } label: { Label("Add time", systemImage: "clock") }
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("newMatch.addTime")
-                    }
-                }
-                .frame(minHeight: 52)
-                Theme.line.frame(height: 1)
-                field("Court", placeholder: "Court 3", text: $court, id: "newMatch.court")
-                Theme.line.frame(height: 1)
-                field("Tournament", placeholder: "Optional", text: $tournament, id: "newMatch.tournament")
+        .onAppear {
+            if editing == nil, let first = batch.entries.first {
+                focused = .name(first.id)
             }
-            .padding(.horizontal, 14)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
-    private func field(_ title: String, placeholder: String, text: Binding<String>, id: String) -> some View {
+    // MARK: Shared tournament day bar
+
+    private var dayCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(Theme.teamColor(batch.team1.color))
+                    .frame(width: 4, height: 22)
+                    .accessibilityHidden(true)
+                Text(batch.team1.shortName.isEmpty ? "TEAM 1" : batch.team1.shortName)
+                    .font(Theme.score(20))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                dayMenu
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { showDetails.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Details")
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                            .rotationEffect(.degrees(showDetails ? 180 : 0))
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(Theme.surface, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showDetails ? "Hide day details" : "Edit day details")
+                .accessibilityIdentifier("newMatch.details")
+            }
+            Text(daySummary)
+                .font(.caption)
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .padding(.top, 4)
+
+            if showDetails {
+                Theme.line.frame(height: 1).padding(.vertical, 10)
+                expandedDetails
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var dayMenu: some View {
+        Menu {
+            ForEach(MatchBatch.quickDays(), id: \.self) { option in
+                Button {
+                    batch.day = option
+                } label: {
+                    if Calendar.current.isDate(option, inSameDayAs: batch.day) {
+                        Label(MatchBatch.dayLabel(option), systemImage: "checkmark")
+                    } else {
+                        Text(MatchBatch.dayLabel(option))
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(MatchBatch.dayLabel(batch.day))
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 30)
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        }
+        .accessibilityLabel("Day, \(MatchBatch.dayLabel(batch.day))")
+        .accessibilityIdentifier("newMatch.day")
+    }
+
+    private var daySummary: String {
+        var parts: [String] = []
+        let court = batch.court.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tournament = batch.tournament.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !court.isEmpty { parts.append(court) }
+        if !tournament.isEmpty { parts.append(tournament) }
+        parts.append(batch.format == .bestOf3 ? "Best of 3" : "Best of 5")
+        if editing == nil { parts.append(batch.style.label) }
+        if court.isEmpty && tournament.isEmpty { parts.append("Tap Details for court & tournament") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var expandedDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("Date").font(.subheadline).foregroundStyle(Theme.muted).frame(width: 86, alignment: .leading)
+                    Spacer(minLength: 4)
+                    DatePicker("Date", selection: $batch.day, displayedComponents: [.date])
+                        .labelsHidden()
+                        .accessibilityIdentifier("newMatch.date")
+                }
+                .frame(minHeight: 42)
+                Theme.line.frame(height: 1)
+                detailField("Court", placeholder: "Court 3", text: $batch.court, focus: .court, id: "newMatch.court")
+                Theme.line.frame(height: 1)
+                detailField("Tournament", placeholder: "Optional", text: $batch.tournament, focus: .tournament, id: "newMatch.tournament")
+            }
+            .padding(.horizontal, 10)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLabel("Format")
+                SegmentedChoice(options: MatchFormat.allCases, selection: $batch.format) { $0.label }
+            }
+
+            if editing == nil {
+                stylePicker
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLabel("Your team")
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(Theme.teamColor(batch.team1.color))
+                            .frame(width: 4, height: 22)
+                            .accessibilityHidden(true)
+                        TextField("Team name", text: Binding(
+                            get: { batch.team1.name },
+                            set: { batch.team1.setName($0) }
+                        ))
+                        .font(.system(size: 16))
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($focused, equals: .team1Name)
+                        .accessibilityLabel("Team 1 name")
+                        .accessibilityIdentifier("newMatch.team1.name")
+                        Theme.line.frame(width: 1, height: 20)
+                        TextField("SHORT", text: Binding(
+                            get: { batch.team1.shortName },
+                            set: { batch.team1.setShortName($0) }
+                        ))
+                        .font(Theme.score(19))
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.center)
+                        .frame(width: 76)
+                        .focused($focused, equals: .team1Short)
+                        .accessibilityLabel("Team 1 short name, up to 8 characters")
+                        .accessibilityIdentifier("newMatch.team1.short")
+                    }
+                    .frame(minHeight: 40)
+                    Theme.line.frame(height: 1)
+                    CompactSwatchStrip(selectedHex: $batch.team1.color)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    private func detailField(_ title: String, placeholder: String, text: Binding<String>, focus: Field, id: String) -> some View {
         HStack(spacing: 10) {
-            Text(title).foregroundStyle(Theme.muted).frame(width: 96, alignment: .leading)
+            Text(title).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 86, alignment: .leading)
             TextField(placeholder, text: text)
+                .font(.subheadline)
                 .textInputAutocapitalization(.words)
                 .submitLabel(.done)
+                .focused($focused, equals: focus)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier(id)
         }
-        .frame(minHeight: 52)
-    }
-
-    /// The same time of day, today or a later day.
-    static func moving(_ time: Date, toDaysFromToday days: Int) -> Date {
-        let calendar = Calendar.current
-        let clock = calendar.dateComponents([.hour, .minute], from: time)
-        let day = calendar.date(byAdding: .day, value: days, to: calendar.startOfDay(for: .now)) ?? .now
-        return calendar.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0, second: 0, of: day) ?? time
-    }
-
-    /// The next :00 or :30, a sensible first guess for a match time.
-    static func nextHalfHour(after now: Date = .now) -> Date {
-        let calendar = Calendar.current
-        let minute = calendar.component(.minute, from: now)
-        let start = calendar.date(bySetting: .second, value: 0, of: now) ?? now
-        return calendar.date(byAdding: .minute, value: minute < 30 ? 30 - minute : 60 - minute, to: start) ?? now
+        .frame(minHeight: 42)
     }
 
     // MARK: Style
 
     private var stylePicker: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             SectionLabel("Scoreboard style")
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                let opponentColor = batch.entries.first?.opponent.color ?? TeamPalette.team2Default
                 ForEach(ScorebugStyle.allCases, id: \.self) { style in
-                    Button { draft.style = style } label: {
-                        VStack(spacing: 8) {
-                            ScorebugPreview(style: style, team1: draft.team1.color, team2: draft.team2.color)
-                                .frame(height: 54)
-                            Text(style.label).font(.footnote.weight(.semibold))
-                                .foregroundStyle(draft.style == style ? Theme.text : Theme.secondary)
-                                .lineLimit(1).minimumScaleFactor(0.8)
+                    Button { batch.style = style } label: {
+                        VStack(spacing: 6) {
+                            ScorebugPreview(style: style, team1: batch.team1.color, team2: opponentColor)
+                                .frame(height: 44)
+                            Text(style.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(batch.style == style ? Theme.text : Theme.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
-                        .padding(8)
+                        .padding(6)
                         .frame(maxWidth: .infinity)
-                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(draft.style == style ? Theme.text : .clear, lineWidth: 2))
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(batch.style == style ? Theme.text : .clear, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(style.label)
-                    .accessibilityAddTraits(draft.style == style ? .isSelected : [])
+                    .accessibilityAddTraits(batch.style == style ? .isSelected : [])
                 }
             }
         }
@@ -194,50 +358,86 @@ struct MatchEditorSheet: View {
     // MARK: Actions
 
     private var actions: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if editing == nil {
-                Button { addToSchedule() } label: {
-                    if day.busy { ProgressView().tint(Theme.ground) } else { Label("Add to schedule", systemImage: "calendar.badge.plus") }
+                Button { save() } label: {
+                    if day.busy {
+                        ProgressView().tint(Theme.ground)
+                    } else {
+                        Label(primaryLabel, systemImage: "calendar.badge.plus")
+                    }
                 }
-                .buttonStyle(BigButtonStyle())
-                .disabled(!draft.isValid || day.busy)
+                .buttonStyle(BigButtonStyle(height: 54))
+                .disabled(!batch.isValid || day.busy)
                 .accessibilityIdentifier("newMatch.schedule")
-                Button { startNow() } label: { Label("Start now", systemImage: "play.fill") }
-                    .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
-                    .disabled(!draft.isValid || day.busy)
-                    .accessibilityHint("Scores it on this phone and puts it on air")
-                    .accessibilityIdentifier("newMatch.start")
+
+                if batch.entries.count == 1 {
+                    Button { startNow() } label: { Label("Start now", systemImage: "play.fill") }
+                        .buttonStyle(BigButtonStyle(kind: .surface, height: 50))
+                        .disabled(!batch.isValid || day.busy)
+                        .accessibilityHint("Scores it on this phone and puts it on air")
+                        .accessibilityIdentifier("newMatch.start")
+                }
             } else {
-                Button { addToSchedule() } label: {
+                Button { save() } label: {
                     if day.busy { ProgressView().tint(Theme.ground) } else { Text("Save changes") }
                 }
-                .buttonStyle(BigButtonStyle())
-                .disabled(!draft.isValid || day.busy)
+                .buttonStyle(BigButtonStyle(height: 54))
+                .disabled(!batch.isValid || day.busy)
                 .accessibilityIdentifier("newMatch.save")
+
                 Button(role: .destructive) { confirmDelete = true } label: { Text("Delete match") }
-                    .buttonStyle(BigButtonStyle(kind: .destructive, height: 52))
+                    .buttonStyle(BigButtonStyle(kind: .destructive, height: 50))
                     .disabled(day.busy)
                     .accessibilityIdentifier("newMatch.delete")
             }
-            if !draft.isValid, let issue = draft.issues.first {
-                Text(issue.message).font(.footnote).foregroundStyle(Theme.secondary)
+            if !batch.isValid, let issue = batch.firstIssue {
+                Text(issue).font(.footnote).foregroundStyle(Theme.secondary)
             }
         }
-        .padding(.top, 6)
+        .padding(.top, 4)
     }
 
-    private func addToSchedule() {
+    private func binding(for id: String) -> Binding<BatchMatchEntry> {
+        Binding(
+            get: { batch.entries.first { $0.id == id } ?? BatchMatchEntry(id: id, opponent: TeamDraft(color: TeamPalette.team2Default), time: nil) },
+            set: { updated in
+                if let index = batch.entries.firstIndex(where: { $0.id == id }) {
+                    batch.entries[index] = updated
+                }
+            }
+        )
+    }
+
+    private func save() {
+        focused = nil
         Task {
-            guard await day.save(draft, scheduledAt: time, court: court, tournament: tournament, editing: editing?.id) else { return }
-            if editing == nil { app.preferences.lastDraft = draft }
-            dismiss()
+            if let editing {
+                guard let item = batch.scheduledDrafts().first else { return }
+                guard await day.save(item.draft, scheduledAt: item.scheduledAt, court: item.court,
+                                     tournament: item.tournament, editing: editing.id) else { return }
+                dismiss()
+            } else {
+                let items = batch.scheduledDrafts()
+                let saved = await day.saveBatch(items)
+                if let lastSaved = items.last(where: { saved.contains($0.id) }) {
+                    app.preferences.lastDraft = lastSaved.draft
+                }
+                if saved.count == items.count {
+                    dismiss()
+                } else if !saved.isEmpty {
+                    batch.removeSaved(saved)
+                }
+            }
         }
     }
 
     private func startNow() {
+        focused = nil
+        guard let item = batch.scheduledDrafts().first else { return }
         Task {
-            guard await day.newMatchNow(draft, court: court, tournament: tournament) else { return }
-            app.preferences.lastDraft = draft
+            guard await day.newMatchNow(item.draft, court: item.court, tournament: item.tournament) else { return }
+            app.preferences.lastDraft = item.draft
             dismiss()
             app.begin(.scorer(access))
         }
@@ -252,60 +452,146 @@ struct MatchEditorSheet: View {
     }
 }
 
+// MARK: Compact Opponent Card
+
+private struct OpponentEntryCard: View {
+    let index: Int
+    @Binding var entry: BatchMatchEntry
+    let canRemove: Bool
+    let defaultTime: () -> Date
+    let onRemove: () -> Void
+    @FocusState.Binding var focused: MatchEditorSheet.Field?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(Theme.teamColor(entry.opponent.color))
+                    .frame(width: 5, height: 26)
+                    .accessibilityHidden(true)
+                TextField("Opponent name", text: Binding(
+                    get: { entry.opponent.name },
+                    set: { entry.opponent.setName($0) }
+                ))
+                .font(.system(size: 16, weight: .medium))
+                .textInputAutocapitalization(.words)
+                .submitLabel(.done)
+                .focused($focused, equals: .name(entry.id))
+                .accessibilityLabel(index == 0 ? "Team 2 name" : "Match \(index + 1) opponent name")
+                .accessibilityIdentifier(index == 0 ? "newMatch.team2.name" : "newMatch.entry.\(index).name")
+
+                Theme.line.frame(width: 1, height: 22)
+
+                TextField("SHORT", text: Binding(
+                    get: { entry.opponent.shortName },
+                    set: { entry.opponent.setShortName($0) }
+                ))
+                .font(Theme.score(20))
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .multilineTextAlignment(.center)
+                .frame(width: 78)
+                .focused($focused, equals: .short(entry.id))
+                .accessibilityLabel(index == 0 ? "Team 2 short name, up to 8 characters" : "Match \(index + 1) short name, up to 8 characters")
+                .accessibilityIdentifier(index == 0 ? "newMatch.team2.short" : "newMatch.entry.\(index).short")
+
+                if canRemove {
+                    Button(action: onRemove) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.secondary)
+                            .frame(width: 28, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove match \(index + 1)")
+                    .accessibilityIdentifier("newMatch.entry.\(index).remove")
+                }
+            }
+            .frame(minHeight: 40)
+
+            Theme.line.frame(height: 1)
+
+            CompactSwatchStrip(selectedHex: $entry.opponent.color)
+
+            Theme.line.frame(height: 1)
+
+            HStack(spacing: 8) {
+                Image(systemName: "clock")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.secondary)
+                Text("Time")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 4)
+                if let time = entry.time {
+                    DatePicker("Time", selection: Binding(
+                        get: { time },
+                        set: { entry.time = $0 }
+                    ), displayedComponents: [.hourAndMinute])
+                    .labelsHidden()
+                    .accessibilityIdentifier(index == 0 ? "newMatch.time" : "newMatch.entry.\(index).time")
+
+                    Button { entry.time = nil } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.secondary)
+                            .frame(width: 28, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("No set time")
+                    .accessibilityIdentifier(index == 0 ? "newMatch.clearTime" : "newMatch.entry.\(index).clearTime")
+                } else {
+                    Button { entry.time = defaultTime() } label: {
+                        Text("Any time · Add")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add time")
+                    .accessibilityIdentifier(index == 0 ? "newMatch.addTime" : "newMatch.entry.\(index).addTime")
+                }
+            }
+            .frame(minHeight: 38)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+private struct CompactSwatchStrip: View {
+    @Binding var selectedHex: String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(TeamPalette.swatches) { swatch in
+                let selected = selectedHex.lowercased() == swatch.hex
+                Button { selectedHex = swatch.hex } label: {
+                    Circle()
+                        .fill(Color(hex: swatch.hex))
+                        .frame(width: 22, height: 22)
+                        .overlay(Circle().stroke(Theme.line, lineWidth: 1))
+                        .overlay(Circle().stroke(Theme.text, lineWidth: selected ? 2.5 : 0).padding(-3))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(swatch.name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
 extension NewMatchDraft {
     /// An upcoming match as the editor shows it.
     init(_ match: MatchSnapshot) {
         func team(_ info: MatchTeam) -> TeamDraft { TeamDraft(name: info.name, shortName: info.shortName, color: info.color.lowercased()) }
         self.init(team1: team(match.teams.home), team2: team(match.teams.away),
                   format: MatchFormat(rules: match.rules), style: match.scorebugStyle)
-    }
-}
-
-private struct TeamEditor: View {
-    let slot: TeamSlot
-    @Binding var team: TeamDraft
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(slot.label)
-            HStack(spacing: 10) {
-                Circle().fill(Theme.teamColor(team.color)).frame(width: 22, height: 22).accessibilityHidden(true)
-                TextField("Team name", text: Binding(get: { team.name }, set: { team.setName($0) }))
-                    .font(.system(size: 17))
-                    .textInputAutocapitalization(.words)
-                    .submitLabel(.next)
-                    .accessibilityLabel("\(slot.label) name")
-                    .accessibilityIdentifier("newMatch.\(slot.rawValue).name")
-            }
-            .fieldStyle()
-            HStack(spacing: 10) {
-                Text("Short name").font(.subheadline).foregroundStyle(Theme.secondary)
-                TextField("SHORT", text: Binding(get: { team.shortName }, set: { team.setShortName($0) }))
-                    .font(Theme.score(22))
-                    .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                    .accessibilityLabel("\(slot.label) short name, up to 8 characters")
-                    .accessibilityIdentifier("newMatch.\(slot.rawValue).short")
-                Text("\(team.shortName.count)/8").font(.caption).monospacedDigit().foregroundStyle(Theme.secondary)
-            }
-            .padding(.horizontal, 14).frame(minHeight: 44)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(TeamPalette.swatches) { swatch in
-                        Button { team.color = swatch.hex } label: {
-                            Circle().fill(Color(hex: swatch.hex)).frame(width: 32, height: 32)
-                                .overlay(Circle().stroke(Theme.line, lineWidth: 1))
-                                .overlay(Circle().stroke(Theme.text, lineWidth: team.color.lowercased() == swatch.hex ? 3 : 0).padding(-4))
-                                .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(swatch.name)
-                        .accessibilityAddTraits(team.color.lowercased() == swatch.hex ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 2)
-            }
-        }
     }
 }
 

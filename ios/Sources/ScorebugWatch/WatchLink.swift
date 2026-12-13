@@ -128,8 +128,7 @@ import UniformTypeIdentifiers
 
     private func playTransitionHaptics(from previous: WatchRemote.State?, to next: WatchRemote.State?) {
         guard let next, !next.ended else { return }
-        let promptArrived = (previous?.prompt == nil && next.prompt != nil)
-            || (previous?.asksToSwap == false && next.asksToSwap)
+        let promptArrived = previous?.prompt == nil && next.prompt != nil
         if promptArrived {
             WKInterfaceDevice.current().play(.notification)
             return

@@ -60,14 +60,14 @@ public struct SetPointPrompt: Equatable, Sendable {
     public var key: String { "\(set):\(winnerPoints):\(loserPoints):\(winner.rawValue)" }
 }
 
-/// Set point → confirm → "Teams switching sides?" as a small state machine shared
-/// by the phone screens and the Watch mirror.
+/// Set point → confirm as a small state machine shared by the phone screens and the Watch mirror.
+/// Teams rarely switch sides between sets, so side-switching is a manual "More" menu action
+/// rather than an automatic between-set prompt.
 public struct SetPointFlow: Equatable, Sendable {
     public private(set) var prompt: SetPointPrompt?
-    /// Shown after a set ends (here or on another device) while the match continues.
+    /// Kept for Watch wire compatibility; never triggered automatically between sets.
     public private(set) var asksToSwap = false
     private var declinedKey: String?
-    private var completedSets: Int?
 
     public init() {}
 
@@ -76,13 +76,6 @@ public struct SetPointFlow: Equatable, Sendable {
         let candidate = SetPointPrompt(snapshot: snapshot)
         if let candidate, candidate.key != declinedKey { prompt = candidate } else { prompt = nil }
         if candidate == nil { declinedKey = nil }
-        let count = snapshot.completedSets.count
-        if let previous = completedSets, count > previous, snapshot.status == .active, !Self.isDecided(snapshot) {
-            asksToSwap = true
-        }
-        if let previous = completedSets, count < previous { asksToSwap = false } // a set end was undone
-        if snapshot.status == .ended { asksToSwap = false }
-        completedSets = count
     }
 
     /// "Keep playing": hide this set point until the score changes.

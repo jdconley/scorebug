@@ -227,38 +227,6 @@ struct SetPointCard: View {
     }
 }
 
-/// After a set ends: teams usually change ends, so the tap halves should too.
-struct SwapSidesCard: View {
-    @ObservedObject var board: ScoreboardModel
-    var body: some View {
-        let left = board.team(on: .left), right = board.team(on: .right)
-        VStack(spacing: 16) {
-            Text("Teams switching sides?").font(.title3.weight(.bold)).accessibilityAddTraits(.isHeader)
-            HStack(spacing: 14) {
-                TeamChip(team: board.info(right), size: 22)
-                Image(systemName: "arrow.left.arrow.right").foregroundStyle(Theme.secondary)
-                TeamChip(team: board.info(left), size: 22, trailingBar: true)
-            }
-            Text("Set \(board.snapshot?.score.set ?? 2) starts with \(board.info(right)?.shortName ?? "") on the left.")
-                .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                Button("Keep sides") { board.answerSwap(false) }
-                    .buttonStyle(BigButtonStyle(kind: .surface, height: 48))
-                    .accessibilityIdentifier("swap.no")
-                Button("Yes, switch") { board.answerSwap(true) }
-                    .buttonStyle(BigButtonStyle(height: 48))
-                    .accessibilityIdentifier("swap.yes")
-            }
-        }
-        .padding(22)
-        .frame(maxWidth: 400)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-    }
-}
-
 /// Final result card shown when the match ends.
 struct MatchOverCard: View {
     @ObservedObject var board: ScoreboardModel

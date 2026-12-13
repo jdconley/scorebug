@@ -104,7 +104,7 @@ struct ScorerScreen: View {
         .padding(.top, 8)
     }
 
-    /// End set and End match while scoring, and the team's watch link.
+    /// Swap sides, End set and End match while scoring, and the team's watch link.
     @ViewBuilder private var menu: some View {
         let board = day.board.flatMap { $0.isActive ? $0 : nil }
         #if DEBUG
@@ -115,6 +115,8 @@ struct ScorerScreen: View {
         if board != nil || team != nil || hasDebug {
             Menu {
                 if let board {
+                    Button { board.swapSides() } label: { Label("Switch sides", systemImage: "arrow.left.arrow.right") }
+                        .accessibilityIdentifier("scorer.swap")
                     Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
                         .disabled(!board.canEndSet)
                         .accessibilityIdentifier("scorer.endSet")
@@ -455,7 +457,7 @@ private struct EmptyScorer: View {
 
 // MARK: Scoring
 
-/// A started match: sticky discard notice, take over, the halves, Undo and Swap sides.
+/// A started match: sticky discard notice, take over, the halves, and Undo.
 private struct ScoringBoard: View {
     @ObservedObject var board: ScoreboardModel
     /// The match just ended here: keep it shown until Done.
@@ -483,23 +485,17 @@ private struct ScoringBoard: View {
             }
             .frame(maxHeight: .infinity)
             .accessibilityHint("Left and right as the court is filmed")
-            HStack(spacing: 10) {
-                Button { board.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-                    .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
-                    .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1) }
-                    .disabled(!board.canUndo)
-                    .accessibilityIdentifier("score.undo")
-                Button { board.swapSides() } label: { Label("Swap sides", systemImage: "arrow.left.arrow.right") }
-                    .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
-                    .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1) }
-                    .accessibilityIdentifier("scorer.swap")
-            }
+            Button { board.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                .buttonStyle(BigButtonStyle(kind: .surface, height: 52))
+                .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1) }
+                .disabled(!board.canUndo)
+                .accessibilityIdentifier("score.undo")
         }
         .onChange(of: board.isEnded) { _, isEnded in if isEnded { ended() } }
     }
 }
 
-/// Set point, switching sides and the final, over the whole screen.
+/// Set point and the final, over the whole screen.
 private struct BoardPrompts: View {
     @ObservedObject var board: ScoreboardModel
     let done: () -> Void
@@ -520,9 +516,6 @@ private struct BoardPrompts: View {
         } else if let prompt = board.flow.prompt {
             scrim
             SetPointCard(board: board, prompt: prompt).padding(20)
-        } else if board.flow.asksToSwap {
-            scrim
-            SwapSidesCard(board: board).padding(20)
         }
     }
 

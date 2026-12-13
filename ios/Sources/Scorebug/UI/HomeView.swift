@@ -143,19 +143,23 @@ private struct ScheduleView: View {
                 if let problem = day.problem ?? home.error ?? app.error {
                     ProblemLine(text: problem)
                 }
-                todayHeader.padding(.top, 14)
-                if day.matches.isEmpty {
-                    if app.isAdult { EmptyDay(loaded: day.stream != nil) { add() } }
-                    else if day.stream != nil {
-                        Text("An adult on your team can add a match. Once it’s scheduled, tap Score to get started.")
-                            .foregroundStyle(Theme.muted)
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                    sectionHeader(section, isFirst: index == 0)
+                        .padding(.top, index == 0 ? 14 : 18)
+                    if section.isEmpty {
+                        if app.isAdult {
+                            EmptyDay(loaded: day.stream != nil, hasOtherDays: !day.matches.isEmpty) { add() }
+                        } else if day.stream != nil {
+                            Text("An adult on your team can add a match. Once it’s scheduled, tap Score to get started.")
+                                .foregroundStyle(Theme.muted)
+                        }
                     }
+                    ForEach(section.playing, id: \.id) { row($0) }
+                    ForEach(section.timed, id: \.id) { row($0) }
+                    ForEach(section.untimed, id: \.id) { row($0) }
+                        .onMove(perform: move)
+                    ForEach(section.ended, id: \.id) { row($0) }
                 }
-                ForEach(playing, id: \.id) { row($0) }
-                ForEach(timed, id: \.id) { row($0) }
-                ForEach(untimed, id: \.id) { row($0) }
-                    .onMove(perform: move)
-                ForEach(ended, id: \.id) { row($0) }
                 if app.isAdult {
                     Button(action: actions.recordings) { RowLabel(title: "Recordings", detail: recordingCount) }
                         .buttonStyle(.plain)
@@ -193,23 +197,21 @@ private struct ScheduleView: View {
 
     // MARK: Matches
 
-    /// Started, not ended: the one on air first.
-    private var playing: [MatchSnapshot] {
-        let active = day.matches.filter { $0.status == .active }
-        return active.filter { day.onAir?.id == $0.id } + active.filter { day.onAir?.id != $0.id }
+    private var sections: [ScheduleSection] {
+        ScheduleGrouping.sections(for: day.matches, onAirId: day.onAir?.id)
     }
-    private var upcoming: [MatchSnapshot] { day.matches.filter { $0.status == .upcoming } }
-    /// Upcoming with a time: the server keeps them in time order.
-    private var timed: [MatchSnapshot] { upcoming.filter { $0.scheduledAt != nil } }
-    /// Upcoming at any time: their order is the team's to set, after the timed ones.
-    private var untimed: [MatchSnapshot] { upcoming.filter { $0.scheduledAt == nil } }
-    private var ended: [MatchSnapshot] { day.matches.filter { $0.status == .ended } }
 
-    private var todayHeader: some View {
+    /// Upcoming at any time: their order is the team's to set, inside Today.
+    private var untimed: [MatchSnapshot] {
+        day.matches.filter { $0.status == .upcoming && $0.scheduledAt == nil }
+    }
+
+    private func sectionHeader(_ section: ScheduleSection, isFirst: Bool) -> some View {
         HStack(spacing: 8) {
-            SectionLabel("Today")
+            SectionLabel(section.title)
+                .accessibilityIdentifier("schedule.section.\(section.id)")
             Spacer()
-            if app.isAdult && untimed.count > 1 {
+            if app.isAdult, section.isToday, untimed.count > 1 {
                 Button(editMode.isEditing ? "Done" : "Reorder") {
                     withAnimation { editMode = editMode.isEditing ? .inactive : .active }
                 }
@@ -218,9 +220,9 @@ private struct ScheduleView: View {
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("schedule.reorder")
             }
-            if app.isAdult && !day.matches.isEmpty {
+            if app.isAdult, isFirst, !section.isEmpty {
                 Button { add() } label: {
-                    Label("Add match", systemImage: "plus")
+                    Label("Add matches", systemImage: "plus")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                         .padding(.horizontal, 14).frame(minHeight: 36)
                         .background(Theme.raised, in: Capsule())
@@ -399,17 +401,18 @@ private struct ProblemLine: View {
 /// No matches today: one clear way to add the first.
 private struct EmptyDay: View {
     let loaded: Bool
+    var hasOtherDays = false
     let add: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if loaded {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("No matches yet").font(.headline).foregroundStyle(Theme.text)
+                    Text(hasOtherDays ? "No matches today" : "No matches yet").font(.headline).foregroundStyle(Theme.text)
                     Text("Add the day's matches, or start one now.")
                         .font(.subheadline).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Button(action: add) { Label("Add match", systemImage: "plus") }
+                Button(action: add) { Label("Add matches", systemImage: "plus") }
                     .buttonStyle(BigButtonStyle(height: 50))
                     .accessibilityIdentifier("schedule.addMatch")
             } else {
