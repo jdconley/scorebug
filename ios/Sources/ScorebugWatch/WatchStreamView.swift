@@ -73,7 +73,7 @@ struct WatchStreamView: View {
     }
 
     private var emptyPreviewText: String {
-        if link.connection == .phoneAway { return "iPhone away" }
+        if link.showsPhoneAway { return "iPhone away" }
         if !canWatchCamera { return "No camera access" }
         return "No picture yet"
     }
@@ -135,8 +135,8 @@ struct WatchStreamView: View {
     }
 
     private var phoneSyncText: String {
-        if link.connection == .phoneAway { return "Out of reach" }
-        guard let state = link.state else { return "Connected" }
+        if link.showsPhoneAway { return "Out of reach" }
+        guard let state = link.state, link.showsLinkIssues else { return "Connected" }
         if state.connection != .online {
             return state.queuedCount > 0 ? "Offline · \(state.queuedCount) waiting" : "Offline"
         }
@@ -145,8 +145,8 @@ struct WatchStreamView: View {
     }
 
     private var phoneSyncColor: Color {
-        if link.connection == .phoneAway { return WatchTheme.poor }
-        if let state = link.state, state.connection != .online || state.queuedCount > 0 {
+        if link.showsPhoneAway { return WatchTheme.poor }
+        if link.showsLinkIssues, let state = link.state, state.connection != .online || state.queuedCount > 0 {
             return WatchTheme.fair
         }
         return .white

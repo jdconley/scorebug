@@ -12,7 +12,7 @@ struct ScorebugWatchApp: App {
             WatchRootView(link: link)
                 .onAppear { link.activate() }
                 .task { await link.keepFresh() }
-                .onChange(of: phase) { _, phase in if phase == .active { link.refresh() } }
+                .onChange(of: phase, initial: true) { _, phase in link.setActive(phase == .active) }
         }
     }
 }
@@ -145,19 +145,19 @@ struct WatchIdleView: View {
     }
 
     private var icon: String {
-        if link.connection == .phoneAway { return "iphone.slash" }
+        if link.showsPhoneAway { return "iphone.slash" }
         return ended ? "flag.checkered" : "iphone"
     }
 
     private var heading: String {
-        if link.connection == .phoneAway { return "iPhone away" }
+        if link.showsPhoneAway { return "iPhone away" }
         if link.state?.ended == true { return "Match over" }
         if link.hasDay { return "No matches left" }
         return "No match open"
     }
 
     private var detail: String {
-        if link.connection == .phoneAway {
+        if link.showsPhoneAway {
             return "Keep your iPhone nearby with Scorebug open."
         }
         if link.hasDay {
