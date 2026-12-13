@@ -23,19 +23,25 @@ struct StreamCard: View {
     private var stream: TeamStreamView? { day.stream }
     private var state: StreamState { stream?.state ?? .off }
     private var running: Bool { state == .starting || state == .live }
-    private var base: URL { app.server.url }
+    private var base: URL {
+        #if DEBUG && targetEnvironment(simulator)
+        // Show the public watch-link format in store captures. API calls stay on the local Worker.
+        if ProcessInfo.processInfo.arguments.contains("-ScorebugStoreLinks") { return ScorebugService.url }
+        #endif
+        return app.server.url
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button { details = true } label: { statusRow }
                 .buttonStyle(.borderless)
-                .disabled(stream == nil)
+                .disabled(stream == nil || !app.isAdult)
                 .accessibilityHint("Stream details")
                 .accessibilityIdentifier("schedule.streamState")
             WatchRow(team: team, base: base, live: state == .live, poster: stream?.posterURL,
                      open: { if state == .live { watching = true } else { sharing = true } },
                      share: { sharing = true })
-            if stream != nil {
+            if stream != nil && app.isAdult {
                 switch state {
                 case .starting, .live: cameraRow
                 case .off, .unknown: startRows
@@ -79,7 +85,7 @@ struct StreamCard: View {
                 EndsText(endsAt: endsAt, endingSoon: stream?.endingSoon == true)
                     .minimumScaleFactor(0.8)
             }
-            if stream != nil {
+            if stream != nil && app.isAdult {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
                     .accessibilityHidden(true)
             }
@@ -101,7 +107,7 @@ struct StreamCard: View {
                     Text(camera.deviceName)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.text)
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle)
                 }
                 .frame(minHeight: 44).contentShape(Rectangle())
             }

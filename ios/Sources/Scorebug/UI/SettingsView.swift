@@ -31,7 +31,16 @@ struct SettingsView: View {
                     }
                     if app.canSignOut { signInWith } else { keepTeams }
                     if !app.youtubeConnections.isEmpty { youtubeChannels }
-                    teamTools
+                    if app.isAdult {
+                        teamTools
+                        NavigationLink { GuardianApprovals(app: app) } label: {
+                            SettingsRow(symbol: "person.2.badge.gearshape", title: "Parent permissions")
+                        }
+                        .buttonStyle(.plain).card().accessibilityIdentifier("settings.guardian")
+                    } else {
+                        footnote("Ages 13–17 · You can join teams and score. Only adults can manage teams, film or go live.")
+                    }
+                    about
                     if app.canSignOut { signOut }
                     deleteAccount
                     #if DEBUG
@@ -46,7 +55,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { app.error = nil }
-            .task { await app.refreshYouTubeConnections() }
+            .task { if app.isAdult { await app.refreshYouTubeConnections() } }
             .alert("Your name", isPresented: $renaming) {
                 TextField("Name", text: $draftName).textInputAutocapitalization(.words)
                 Button("Save") { Task { await app.rename(draftName) } }
@@ -207,8 +216,7 @@ struct SettingsView: View {
 
     static let disconnectYouTubeMessage = """
         Scorebug stops any live broadcast on this channel, revokes its access to YouTube, and \
-        deletes the stored connection. Teams using this channel won't go live until you connect a \
-        channel again.
+        deletes the stored connection. Teams can still stream to their watch links without YouTube.
         """
 
     private var teamTools: some View {
@@ -228,6 +236,32 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .card()
         }
+    }
+
+    private var about: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Scorebug Live")
+            VStack(spacing: 0) {
+                serviceLink("Support", path: "support", symbol: "questionmark.circle")
+                Divider().overlay(Theme.line).padding(.leading, 58)
+                serviceLink("Privacy policy", path: "privacy", symbol: "hand.raised")
+                Divider().overlay(Theme.line).padding(.leading, 58)
+                serviceLink("Terms of service", path: "terms", symbol: "doc.text")
+            }
+            .card()
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                footnote("Version \(version) (\(build))")
+            }
+        }
+    }
+
+    private func serviceLink(_ title: String, path: String, symbol: String) -> some View {
+        Link(destination: ScorebugService.url.appendingPathComponent(path)) {
+            SettingsRow(symbol: symbol, title: title)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings.\(path)")
     }
 
     private var signOut: some View {
@@ -292,7 +326,7 @@ struct SettingsView: View {
         channel connections and Scorebug's access to them. A match streaming to your channel stops.
 
         Teams only you are on are deleted with their matches. You leave teams with other people; \
-        if you're the only owner, the longest-standing member becomes owner.
+        if you're the only owner, the longest-standing eligible adult becomes owner. Teams without a successor are paused. Deleting a parent account withdraws its permissions.
 
         Recordings stay on this iPhone.
         """

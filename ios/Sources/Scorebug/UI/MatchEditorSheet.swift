@@ -166,7 +166,7 @@ struct MatchEditorSheet: View {
 
     private var stylePicker: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("Scorebug on the stream")
+            SectionLabel("Scoreboard style")
             HStack(spacing: 10) {
                 ForEach(ScorebugStyle.allCases, id: \.self) { style in
                     Button { draft.style = style } label: {

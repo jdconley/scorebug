@@ -27,6 +27,15 @@ xcodebuild -project "$ios/Scorebug.xcodeproj" -scheme Scorebug -configuration Re
   -destination 'generic/platform=iOS' -archivePath "$out/Scorebug.xcarchive" \
   DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$build" \
   "${auth[@]}" archive
+
+# A successful compile alone doesn't verify what was actually signed.
+app="$out/Scorebug.xcarchive/Products/Applications/Scorebug.app"
+codesign -d --entitlements - --xml "$app" >"$out/signed-entitlements.plist"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.declared-age-range' "$out/signed-entitlements.plist")" != "true" ]]; then
+  echo "Missing Declared Age Range in the signed iOS app. Check the App ID and provisioning profile before upload." >&2
+  exit 1
+fi
+
 xcodebuild -exportArchive -archivePath "$out/Scorebug.xcarchive" \
   -exportOptionsPlist "$here/ExportOptions.plist" -exportPath "$out/export" "${auth[@]}"
 

@@ -33,6 +33,14 @@ public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
 
     private let endpoint: ScoringEndpoint
     private let transport: Transport
+    private var sessionToken: String?
+
+    /// Scoring needs both the scoped credential and current account approval.
+    public func scoringSession(_ token: String?) -> Self {
+        var copy = self
+        copy.sessionToken = token
+        return copy
+    }
 
     // Reuse one owned session across clients. Waiting lets the first
     // LAN request survive the privacy prompt; the resource timeout also bounds
@@ -81,10 +89,10 @@ public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
 
     // MARK: Match join codes (docs/api.md)
 
-    /// Unauthenticated. Returns a per-match score credential; send `take_over` before scoring.
+    /// Returns a per-match score credential; send `take_over` before scoring.
     public func redeemInvite(code: String, deviceId: String) async throws -> InviteRedeemed {
         struct Request: Encodable { let code: String; let deviceId: String }
-        return try await send(root: ["invites"], path: ["redeem"], method: "POST", token: nil,
+        return try await send(root: ["invites"], path: ["redeem"], method: "POST", token: sessionToken,
                               body: JSONEncoder().encode(Request(code: code, deviceId: deviceId)))
     }
 
@@ -134,6 +142,7 @@ public struct MatchHTTPClient: MatchScoringClient, ScoringStateClient {
         request.httpMethod = method
         request.httpBody = body
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if root == ["matches"], let sessionToken { request.setValue(sessionToken, forHTTPHeaderField: "X-Scorebug-Session") }
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if body != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }

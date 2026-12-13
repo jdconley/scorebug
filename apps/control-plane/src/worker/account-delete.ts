@@ -102,7 +102,7 @@ function signInCard(c: Context<AppEnv>, notice?: string) {
   return page(
     c,
     {
-      title: 'Delete your account · Scorebug',
+      title: 'Delete your account · Scorebug Live',
       description: 'Permanently delete your Scorebug account and stored YouTube connections.',
       path: DELETE_ACCOUNT_PATH,
       noindex: true,
@@ -143,7 +143,7 @@ function noAccountCard(c: Context<AppEnv>, provider: Provider) {
   return page(
     c,
     {
-      title: 'No Scorebug account · Scorebug',
+      title: 'No Scorebug account · Scorebug Live',
       description: 'No Scorebug account uses this sign-in.',
       path: DELETE_ACCOUNT_PATH,
       noindex: true,
@@ -164,7 +164,7 @@ function problemCard(c: Context<AppEnv>, heading: string, message: string) {
   return page(
     c,
     {
-      title: `${heading} · Scorebug`,
+      title: `${heading} · Scorebug Live`,
       description: message,
       path: DELETE_ACCOUNT_PATH,
       noindex: true,
@@ -183,7 +183,7 @@ function deletedCard(c: Context<AppEnv>) {
   return page(
     c,
     {
-      title: 'Account deleted · Scorebug',
+      title: 'Account deleted · Scorebug Live',
       description: 'Your Scorebug account and stored data have been deleted.',
       path: DELETE_ACCOUNT_PATH,
       noindex: true,
@@ -197,7 +197,7 @@ function deletedCard(c: Context<AppEnv>) {
       </p>
       <p class="footnote">Recordings saved on your iPhone stay on your iPhone.</p>
       <div class="actions">
-        <a class="button secondary" href="/">Back to Scorebug</a>
+        <a class="button secondary" href="/">Back to Scorebug Live</a>
       </div>
     </section>`,
   );
@@ -229,7 +229,7 @@ async function confirmCard(c: Context<AppEnv>, person: Person, nonce: string) {
   return page(
     c,
     {
-      title: 'Confirm account deletion · Scorebug',
+      title: 'Confirm account deletion · Scorebug Live',
       description: 'Confirm permanent deletion of your Scorebug account.',
       path: DELETE_ACCOUNT_PATH,
       noindex: true,
@@ -267,7 +267,8 @@ async function confirmCard(c: Context<AppEnv>, person: Person, nonce: string) {
             ? html`<li>
                 <strong>Teams you'll leave (${sharedTeams.length}):</strong>
                 ${joinNames(sharedTeams.map((t) => t.name))} — these teams keep going without you
-                (if you're the only owner, the longest-standing member becomes owner).
+                (if you're the only owner, the longest-standing eligible adult becomes owner, or the
+                team is paused if none is eligible). Any teen permissions you granted end.
               </li>`
             : ''
         }
@@ -307,7 +308,7 @@ async function finishSignIn(c: Context<AppEnv>, provider: Provider, subject: str
   const body = page(
     c,
     {
-      title: 'Continue · Scorebug',
+      title: 'Continue · Scorebug Live',
       description: 'Continue to confirm account deletion.',
       path: DELETE_ACCOUNT_PATH,
       noindex: true,

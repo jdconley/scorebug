@@ -101,7 +101,7 @@ const stats = (over: Json = {}) => ({
   ...over,
 });
 
-type Seat = { credential: Json; snapshot: Json };
+type Seat = { session: string; credential: Json; snapshot: Json };
 async function upcoming(owner: Person, id: string, over: Json = {}): Promise<Seat> {
   const created = await h.json(
     `/v1/teams/${owner.teamId}/matches`,
@@ -109,7 +109,7 @@ async function upcoming(owner: Person, id: string, over: Json = {}): Promise<Sea
     { headers: h.auth(owner.token) },
   );
   expect(created.status).toBe(201);
-  return body(created) as Promise<Seat>;
+  return { ...((await body(created)) as Seat), session: owner.token };
 }
 let commands = 0;
 async function command(seat: Seat, operation: Json): Promise<void> {
@@ -124,7 +124,7 @@ async function command(seat: Seat, operation: Json): Promise<void> {
       issuedAt: new Date().toISOString(),
       operation,
     },
-    { headers: h.auth(seat.credential.token) },
+    { headers: { ...h.auth(seat.credential.token), 'x-scorebug-session': seat.session } },
   );
   const outcome = await body(response);
   expect(outcome.accepted).toBe(true);
@@ -311,7 +311,9 @@ it('heartbeat stats feed health on match reads and the schedule', async () => {
   const health = (await schedule(owner)).stream.health;
   expect(health).toMatchObject({ status: 'good', rung: '1080p', backlogMs: 120 });
   expect(Date.parse(health.updatedAt)).toBeGreaterThan(Date.now() - 10_000);
-  const read = await h.call('/v1/matches/game-1', { headers: h.auth(seat.credential.token) });
+  const read = await h.call('/v1/matches/game-1', {
+    headers: { ...h.auth(seat.credential.token), 'x-scorebug-session': seat.session },
+  });
   expect((await body(read)).stream.health.status).toBe('good');
 
   // New drops since the previous report: poor. The same count again: good.

@@ -87,7 +87,7 @@ async function renderMedia() {
     bestOf: 3,
     teams: {
       home: { name: 'Wildcats 14 Blue', shortName: 'WILDCATS', color: '#2563eb' },
-      away: { name: 'Mustangs 14 Red', shortName: 'MUSTANGS', color: '#dc2626' },
+      away: { name: 'Mustangs 14 Orange', shortName: 'MUSTANGS', color: '#f97316' },
     },
     score: { home, away, set: 2, homeSets: 1, awaySets: 0 },
     completedSets: [{ set: 1, home: 25, away: 21, winner: 'home' }],

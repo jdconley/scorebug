@@ -136,6 +136,7 @@ it('email invite auto-accepts on first sign-in', async () => {
 it('email invite accepts any email the person signs in with', async () => {
   const nonce = 'invite-nonce-0123456789';
   const apple = await h.json('/v1/auth/apple', {
+    adultAcceptance: true,
     identityToken: await h.apple.token(nonce),
     nonce,
   });

@@ -107,6 +107,7 @@ export function harness(opts: { env?: Partial<Env> } = {}) {
     const response = await json(
       '/v1/auth/session',
       {
+        adultAcceptance: true,
         ticket: redirect.searchParams.get('ticket'),
         verifier,
         deviceName: 'Test iPhone',
@@ -124,7 +125,12 @@ export function harness(opts: { env?: Partial<Env> } = {}) {
     const { keyId, attestation } = await (
       await ca()
     ).attest({ appId: env.APPLE_APP_ID, clientDataHash });
-    return { challenge, keyId, attestation: base64(attestation) };
+    return {
+      challenge,
+      keyId,
+      attestation: base64(attestation),
+      enrollment: { band: 'adult', accept: true },
+    };
   }
 
   /** A fresh device account, as a first launch makes one. */

@@ -10,13 +10,19 @@ struct RootView: View {
     @ObservedObject var watch: PhoneWatchLink
 
     var body: some View {
-        withLinks.modifier(EngineMonitors(film: film, camera: camera, streaming: streaming))
+        AgeBoundary(app: app) {
+            if app.isAdult {
+                withLinks.modifier(EngineMonitors(film: film, camera: camera, streaming: streaming))
+            } else {
+                withLinks
+            }
+        }
+        .onOpenURL { url in app.open(url.absoluteString) }
     }
 
     private var withLinks: some View {
         content
             .screenBackground()
-            .onOpenURL { url in app.open(url.absoluteString) }
             .sheet(item: $app.pendingLink) { link in
                 LinkConfirmSheet(link: link, app: app).presentationDetents([.medium, .large])
             }
@@ -139,10 +145,10 @@ private struct LinkConfirmSheet: View {
         switch link {
         case .teamInvite:
             return asksName
-                ? "You'll see the team's matches and can film and score them from this phone. Tell your teammates who you are."
-                : "You'll see the team's matches and can film and score them from this phone."
+                ? "You'll see the team's matches and can score them from this phone. Tell your teammates who you are."
+                : "You'll see the team's matches and can score them from this phone."
         case .matchJoin:
-            return "You'll score the match from this phone. No camera or account needed."
+            return "You'll score the match from this phone. No camera needed."
         }
     }
     private var confirm: String {

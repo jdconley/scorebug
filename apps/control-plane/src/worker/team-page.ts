@@ -65,6 +65,8 @@ async function serve(c: Context<AppEnv>, suffix: '' | '/now' | '/player') {
       'Cache-Control': 'no-store',
     });
   const { team } = found;
+  if (await c.var.directory.paused(team.id))
+    return suffix === '/now' ? c.json({ error: 'unavailable' }, 404, NOW_HEADERS) : unknownTeam(c);
   const view: View = {
     team,
     state: await c.env.TEAM.getByName(team.id).publicState(team.id),
@@ -80,14 +82,14 @@ const unknownTeam = (c: Context<AppEnv>) =>
     page(
       c,
       {
-        title: 'Team not found · Scorebug',
+        title: 'Team not found · Scorebug Live',
         description: "This team link doesn't work.",
         path: c.req.path,
         noindex: true,
       },
       html`<h1>Team not found</h1>
         <p class="lede">This team link doesn't work. Ask the team for a new one.</p>
-        <div class="actions"><a class="button secondary" href="/">About Scorebug</a></div>`,
+        <div class="actions"><a class="button secondary" href="/">About Scorebug Live</a></div>`,
     ),
     404,
     { ...PUBLIC_HEADERS, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' },
@@ -303,7 +305,7 @@ function head(title: string): Fragment {
 function teamPage(c: Context<AppEnv>, view: View): Fragment {
   const { team, state } = view;
   const url = `${c.env.PUBLIC_URL}/${team.slug}`;
-  const title = `${team.name} · Live on Scorebug`;
+  const title = `${team.name} · Volleyball on Scorebug Live`;
   const summary = description(view);
   const image = (state.live && state.posterUrl) || `${c.env.PUBLIC_URL}/media/og-team.png`;
   return html`<!doctype html>
@@ -313,7 +315,7 @@ function teamPage(c: Context<AppEnv>, view: View): Fragment {
         <meta name="description" content="${summary}" />
         <link rel="canonical" href="${url}" />
         <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Scorebug" />
+        <meta property="og:site_name" content="Scorebug Live" />
         <meta property="og:title" content="${title}" />
         <meta property="og:description" content="${summary}" />
         <meta property="og:image" content="${image}" />
@@ -345,8 +347,10 @@ function teamPage(c: Context<AppEnv>, view: View): Fragment {
           <p class="toast" id="toast" role="status" hidden></p>
           <footer>
             <a href="/"
-              ><img src="/icon-192.png" alt="" width="22" height="22" />Streamed with Scorebug</a
+              ><img src="/icon-192.png" alt="" width="22" height="22" />Streamed with Scorebug
+              Live</a
             >
+            <a href="/support/report/${team.slug}">Report a concern</a>
           </footer>
         </div>
         <script src="/team.js" defer></script>
@@ -359,7 +363,7 @@ function playerPage(view: View): Fragment {
   return html`<!doctype html>
     <html lang="en">
       <head>
-        ${head(`${view.team.name} · Scorebug`)}
+        ${head(`${view.team.name} · Scorebug Live`)}
       </head>
       <body class="player">
         <div

@@ -1,3 +1,5 @@
+import { safeLabel } from '../routes/matches.js';
+import { ageRoutes, eligible, enroll, enrollment } from './age-access.js';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
@@ -29,10 +31,16 @@ export type { Person };
 export const SIGN_IN_SCOPES = ['openid', 'email', 'profile'];
 
 /** Bearer session token → `c.var.person`, else 401. */
-export function requirePerson(): MiddlewareHandler<PersonEnv> {
+export function requirePerson(
+  mode: 'active' | 'adult' | 'account' = 'active',
+): MiddlewareHandler<PersonEnv> {
   return createMiddleware<PersonEnv>(async (c, next) => {
     const person = await c.var.directory.sessionPerson(bearerToken(c));
     if (!person) return c.json({ error: 'unauthorized' }, 401);
+    if (mode !== 'account' && !eligible(person))
+      return c.json({ error: 'age_check_required' }, 403);
+    if (mode === 'adult' && person.access !== 'adult')
+      return c.json({ error: 'adult_required' }, 403);
     c.set('person', person);
     await next();
   });
@@ -88,6 +96,7 @@ export function authRoutes(
 
   const deviceAccount = z
     .object({
+      enrollment,
       challenge: z.string().max(128),
       keyId: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
       attestation: z.base64().max(16_384),
@@ -117,13 +126,15 @@ export function authRoutes(
     }
     if (!(await dir.claimAttestKey(input.keyId)))
       return c.json({ error: 'attestation_invalid' }, 401);
-    const person = await dir.createDevicePerson();
+    const person = await enroll(dir, c.env.SERVER_SECRET, input.enrollment);
+    if (!person) return c.json({ error: 'approval_required' }, 409);
     const token = await dir.createSession(person.id, input.deviceName ?? null);
     return c.json({ token, person, serverTime: serverTime() }, 201);
   });
 
   const appleBody = z
     .object({
+      adultAcceptance: z.literal(true).optional(),
       identityToken: z.string().min(1).max(8192),
       nonce: z.string().min(16).max(128),
       authorizationCode: z.string().min(1).max(512).optional(),
@@ -149,7 +160,13 @@ export function authRoutes(
     if (name) identity = { ...identity, name };
     const token = bearerToken(c);
     const current = await dir.sessionPerson(token);
-    const result = await linkIdentity(dir, current, identity);
+    if (current && !eligible(current)) return c.json({ error: 'age_check_required' }, 403);
+    const result = await linkIdentity(
+      dir,
+      current,
+      identity,
+      input.adultAcceptance ? 'adult' : 'existing',
+    );
     if (!result.ok) return c.json({ error: result.error }, 409);
     // Only a sign-in that landed trades its code, so a refused one leaves nothing to revoke.
     const refreshToken = input.authorizationCode
@@ -252,6 +269,7 @@ export function authRoutes(
 
   const redeem = z
     .object({
+      adultAcceptance: z.literal(true).optional(),
       ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
       verifier: z.string().regex(VERIFIER_PATTERN),
       deviceName: z.string().trim().min(1).max(64).optional(),
@@ -265,7 +283,13 @@ export function authRoutes(
     if (!identity) return c.json({ error: 'ticket_invalid' }, 401);
     const token = bearerToken(c);
     const current = await dir.sessionPerson(token);
-    const result = await linkIdentity(dir, current, identity);
+    if (current && !eligible(current)) return c.json({ error: 'age_check_required' }, 403);
+    const result = await linkIdentity(
+      dir,
+      current,
+      identity,
+      input.adultAcceptance ? 'adult' : 'existing',
+    );
     if (!result.ok) return c.json({ error: result.error }, 409);
     return c.json(
       await issueSession(dir, result.person, input.deviceName ?? null, current ? token : ''),
@@ -284,10 +308,12 @@ export function authRoutes(
 
 export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
   const app = new Hono<PersonEnv>();
-  app.get('/', requirePerson(), async (c) => {
+  app.use('*', requirePerson('account'));
+  app.route('/', ageRoutes());
+  app.get('/', async (c) => {
     const person = c.var.person;
     const [teams, identities] = await Promise.all([
-      c.var.directory.teamsFor(person.id),
+      eligible(person) ? c.var.directory.teamsFor(person.id) : [],
       c.var.directory.identities(person.id),
     ]);
     return c.json({
@@ -304,7 +330,9 @@ export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
       serverTime: serverTime(),
     });
   });
-  const rename = z.object({ name: z.string().trim().min(1).max(64).nullable() }).strict();
+  const rename = z
+    .object({ name: z.string().trim().min(1).max(64).refine(safeLabel).nullable() })
+    .strict();
   /** The name teammates see; device accounts start without one. */
   app.patch('/', requirePerson(), async (c) => {
     const input = await readJson(c, rename);
@@ -313,7 +341,7 @@ export function meRoutes(google: GoogleOAuth, apple: AppleSignIn) {
     return c.json({ person, serverTime: serverTime() });
   });
   /** Deletes the account for good: see account.ts. */
-  app.delete('/', requirePerson(), async (c) => {
+  app.delete('/', async (c) => {
     await deleteAccount(c, google, apple);
     return c.body(null, 204);
   });

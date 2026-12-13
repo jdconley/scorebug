@@ -21,136 +21,114 @@ final class StoreMediaTests: XCTestCase {
         super.tearDown()
     }
 
-    /// The film-and-stream phone: team, channel, new match, live with the score on, invite a scorer.
-    func testFilmingPhone() throws {
-        try identity("chris@example.com", name: "Chris Taylor")
-        let app = launch(reset: true, camera: true)
-        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 20))
-        app.buttons["welcome.createTeam"].tap()
-        let name = app.textFields["createTeam.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap(); name.typeText("Wildcats 14 Blue")
-        // The keyboard moves the button as it slides in.
-        _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
-        Thread.sleep(forTimeInterval: 1)
-        app.buttons["createTeam.submit"].tap()
-        XCTAssertTrue(app.buttons["team.invite"].waitForExistence(timeout: 15))
-        if app.buttons["team.channel.connect"].waitForExistence(timeout: 5) {
-            signIn(app, button: "team.channel.connect")
-            XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
+    /// A team's day, from the schedule through set point. The preview uses the same match.
+    func testMatchDay() throws {
+        let preview = environment["SCOREBUG_STORE_PREVIEW"] == "1"
+        let coach = try apiSignIn("coach@example.com", name: "Riley Martinez")
+        let team = try call("POST", "/v1/teams", token: coach, body: ["name": "Wildcats 14 Blue"])
+        let id = try XCTUnwrap((team["team"] as? [String: Any])?["id"] as? String)
+        let path = "/v1/teams/\(id)"
+        _ = try call("PATCH", path, token: coach, body: ["color": "#2563eb", "slug": "wildcats"])
+        for (index, opponent) in ["Falcons", "Summit", "Eagles"].enumerated() {
+            _ = try call("POST", path + "/matches", token: coach, body: [
+                "id": "store-\(index)", "deviceId": "coach-phone", "start": false,
+                "teams": ["home": ["name": "Wildcats 14 Blue", "shortName": "WILDCATS", "color": "#2563eb"],
+                          "away": ["name": opponent, "shortName": opponent.uppercased(), "color": ["#0D9488","#7C3AED","#DC2626"][index]]],
+                "court": "Court \(index + 2)", "tournament": "Winter Classic",
+                "rules": ["bestOf": 3, "pointsToWin": 25, "decidingPointsToWin": 15, "winBy": 2, "pointCap": NSNull()]
+            ])
         }
-        // Two people already on the team.
-        let teamCode = inviteCode(app)
-        let coach = try apiSignIn("coach@example.com", name: "Riley Martinez", invite: teamCode)
-        _ = try apiSignIn("parent@example.com", name: "Dana Okafor", invite: teamCode)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        let teamId = try shownTeamId(app)
-        app.buttons["home.team.\(teamId)"].tap()
-        XCTAssertTrue(app.staticTexts["Riley Martinez"].waitForExistence(timeout: 10))
-        Thread.sleep(forTimeInterval: 1)
-        shot(app, "team")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-
-        // The day's stream, then a match started now.
-        startStream(app)
-        let newMatch = app.buttons["schedule.addMatch"].firstMatch
-        XCTAssertTrue(newMatch.waitForExistence(timeout: 10))
-        newMatch.tap()
-        let team2 = app.textFields["newMatch.team2.name"]
-        XCTAssertTrue(team2.waitForExistence(timeout: 5))
-        team2.tap(); team2.typeText("Mustangs 14 Red\n")
-        shot(app, "new-match")
-        app.swipeUp()
-        openCamera(app)
-        shot(app, "camera")
-        app.buttons["live.shutter"].tap()
-        // The stream's container comes up (the local Worker's stand-in reports it live).
-        let container = try streamContainer(team: teamId, token: coach)
-        XCTAssertTrue(try waitFeeding(app.staticTexts["live.livePill"], container), "the stream should be live")
-
-        // Play a set: 25-21, then the second set to 18-15.
-        let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
-        XCTAssertTrue(left.waitForExistence(timeout: 5))
-        try rally(app, left: 25, right: 21, leftButton: left, rightButton: right)
-        try rally(app, left: 15, right: 18, leftButton: left, rightButton: right)
-        let good = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Stream health Good'")).firstMatch
-        XCTAssertTrue(try waitFeeding(good, container), "the stream's health shows")
-        Thread.sleep(forTimeInterval: 2)
-        try container()
-        shot(app, "live")
-
-        app.buttons["live.menu"].tap()
-        app.buttons["Invite scorer"].tap()
-        Thread.sleep(forTimeInterval: 2)
-        shot(app, "invite-scorer")
-        app.buttons["Done"].firstMatch.tap()
-
-        // Win set 2 and the match.
-        try rally(app, left: 8, right: 4, leftButton: left, rightButton: right)
-        let end = app.buttons["setPoint.confirm"]
-        for _ in 0..<5 where !end.waitForExistence(timeout: 0.6) { left.tap() }
-        end.tap()
-        XCTAssertTrue(app.buttons["matchOver.done"].waitForExistence(timeout: 30))
-        try container()
-        Thread.sleep(forTimeInterval: 2.5)
-        shot(app, "final")
-    }
-
-    /// The App Store preview: a live match at a natural pace. preview.sh records the Simulator
-    /// and cuts the video at the times this writes to marks.txt.
-    func testPreview() throws {
-        try XCTSkipIf(environment["SCOREBUG_STORE_PREVIEW"] != "1", "preview.sh sets SCOREBUG_STORE_PREVIEW=1.")
-        try identity("chris@example.com", name: "Chris Taylor")
-        let app = launch(reset: true, camera: true)
-        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 20))
-        app.buttons["welcome.createTeam"].tap()
-        let name = app.textFields["createTeam.name"]
+        let invite = try call("POST", path + "/invites", token: coach, body: [:])
+        let code = try XCTUnwrap(invite["code"] as? String)
+        let app = XCUIApplication()
+        app.launchEnvironment["SCOREBUG_TEST_RESET"] = "1"
+        app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
+        app.launchEnvironment["SCOREBUG_TEST_FILE_CAPTURE"] = "1"
+        app.launchArguments.append("-ScorebugStoreLinks")
+        app.launch()
+        acceptAdultTerms(app)
+        let join = app.buttons["welcome.join"]
+        XCTAssertTrue(join.waitForExistence(timeout: 20))
+        if !preview { shot(app, "welcome") }
+        join.tap()
+        let field = app.textFields["join.code"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText(code)
+        let name = app.textFields["join.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap(); name.typeText("Wildcats 14 Blue")
-        // The keyboard moves the button as it slides in.
-        _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
-        Thread.sleep(forTimeInterval: 1)
-        app.buttons["createTeam.submit"].tap()
-        XCTAssertTrue(app.buttons["team.channel.connect"].waitForExistence(timeout: 15))
-        signIn(app, button: "team.channel.connect")
-        XCTAssertTrue(app.staticTexts["team.channel.title"].waitForExistence(timeout: 20))
-        let coach = try apiSignIn("coach@example.com", name: "Riley Martinez", invite: inviteCode(app))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        let teamId = try shownTeamId(app)
-        startStream(app)
-        let newMatch = app.buttons["schedule.addMatch"].firstMatch
-        XCTAssertTrue(newMatch.waitForExistence(timeout: 10))
-        newMatch.tap()
+        name.tap(); name.typeText("Sam Rivera\n")
+        let start = app.buttons["schedule.startStream"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        if !preview {
+            shot(app, "home")
+            app.buttons["schedule.share"].tap()
+            XCTAssertTrue(app.buttons["watchLink.done"].waitForExistence(timeout: 5))
+            shot(app, "watch-link")
+            app.buttons["watchLink.done"].tap()
+        }
+        let add = app.buttons["schedule.addMatch"].firstMatch
+        if !add.isHittable { app.swipeUp() }
+        add.tap()
         let team2 = app.textFields["newMatch.team2.name"]
         XCTAssertTrue(team2.waitForExistence(timeout: 5))
-        team2.tap(); team2.typeText("Mustangs 14 Red\n")
+        team2.tap(); team2.typeText("Mustangs 14 Orange\n")
+        if !preview { shot(app, "new-match") }
         app.swipeUp()
-        openCamera(app)
-        app.buttons["live.shutter"].tap()
-        let left = app.buttons["live.tap.left"], right = app.buttons["live.tap.right"]
-        let container = try streamContainer(team: teamId, token: coach)
-        XCTAssertTrue(try waitFeeding(app.staticTexts["live.livePill"], container), "the stream should be live")
-        // Quickly to 21-19, then the end of the set at a watchable pace.
-        try rally(app, left: 21, right: 19, leftButton: left, rightButton: right)
-        Thread.sleep(forTimeInterval: 2)
-        mark("start")
-        for button in [left, right, left, left, left] {
+        if !preview { shot(app, "styles") }
+        app.buttons["newMatch.start"].tap()
+        let left = app.buttons["score.left"], right = app.buttons["score.right"]
+        XCTAssertTrue(left.waitForExistence(timeout: 20))
+        for point in 1...21 {
+            left.tap()
+            if point <= 19 { right.tap() }
+        }
+        if !preview { shot(app, "scorer") }
+        app.buttons["scorer.leave"].tap()
+        app.buttons["Stop scoring"].firstMatch.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let running = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Stream starting' OR label == 'Stream live'")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 30))
+        let container = try streamContainer(team: id, token: coach)
+        try container()
+        app.buttons["schedule.camera"].tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let tutorial = app.buttons["live.tutorial"]
+        XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
+        tutorial.tap()
+        let shutter = app.buttons["live.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 10))
+        if !preview {
+            app.buttons["live.format"].tap()
+            let close = app.buttons["camera.panel.close"].firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            shot(app, "camera")
+            close.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+        }
+        shutter.tap()
+        XCTAssertTrue(try waitFeeding(app.staticTexts["live.livePill"], container))
+        let good = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Stream health Good'")).firstMatch
+        XCTAssertTrue(try waitFeeding(good, container))
+        let home = app.buttons["live.tap.left"], away = app.buttons["live.tap.right"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        if !preview { shot(app, "live") }
+        if preview { mark("start") }
+        for button in [home, away, home, away, home, home] {
+            try container()
             button.tap()
-            Thread.sleep(forTimeInterval: 1.6)
+            if preview { Thread.sleep(forTimeInterval: 1.7) }
         }
         let confirm = app.buttons["setPoint.confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        Thread.sleep(forTimeInterval: 1.5)
+        if preview { Thread.sleep(forTimeInterval: 2) } else { shot(app, "set-point") }
         confirm.tap()
         let swap = app.buttons["swap.yes"]
-        if swap.waitForExistence(timeout: 4) { Thread.sleep(forTimeInterval: 1.5); swap.tap() }
-        Thread.sleep(forTimeInterval: 2.5)
-        app.buttons["live.menu"].tap()
-        app.buttons["Invite scorer"].tap()
-        Thread.sleep(forTimeInterval: 4)
-        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(swap.waitForExistence(timeout: 5))
+        try container()
         Thread.sleep(forTimeInterval: 2)
-        mark("end")
+        swap.tap()
+        Thread.sleep(forTimeInterval: 3)
+        if preview { mark("end") }
     }
 
     private func mark(_ name: String) {
@@ -162,97 +140,6 @@ final class StoreMediaTests: XCTestCase {
         } else {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? Data(line.utf8).write(to: file)
-        }
-    }
-
-    /// The second phone in the stands: a team member keeps score for a teammate's live match.
-    func testScoringPhone() throws {
-        let coach = try apiSignIn("coach.kim@example.com", name: "Jordan Kim")
-        let team = try call("POST", "/v1/teams", token: coach, body: ["name": "Wildcats 14 Blue"])
-        let teamId = try XCTUnwrap((team["team"] as? [String: Any])?["id"] as? String)
-        _ = try call("PATCH", "/v1/teams/\(teamId)", token: coach, body: ["color": "#2563EB"])
-        let invite = try call("POST", "/v1/teams/\(teamId)/invites", token: coach, body: [:])
-        let inviteCode = try XCTUnwrap(invite["code"] as? String)
-        let matchId = "store-\(Int(Date().timeIntervalSince1970))"
-        _ = try call("POST", "/v1/teams/\(teamId)/matches", token: coach, body: [
-            "id": matchId, "deviceId": "coach-phone",
-            "teams": ["home": ["name": "Wildcats 14 Blue", "shortName": "WILDCATS", "color": "#2563eb"],
-                      "away": ["name": "Mustangs 14 Red", "shortName": "MUSTANGS", "color": "#dc2626"]],
-            "rules": ["bestOf": 3, "pointsToWin": 25, "decidingPointsToWin": 15, "winBy": 2, "pointCap": NSNull()],
-            "start": true,
-        ])
-        try identity("fan@example.com", name: "Sam Rivera")
-        let app = launch(reset: true, camera: false)
-        let join = app.buttons["welcome.join"]
-        XCTAssertTrue(join.waitForExistence(timeout: 20))
-        join.tap()
-        let field = app.textFields["join.code"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.typeText(inviteCode)
-        let name = app.textFields["join.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap(); name.typeText("Sam Rivera")
-        app.buttons["join.submit"].tap()
-        let row = app.buttons["schedule.match.\(matchId)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 20))
-        Thread.sleep(forTimeInterval: 1)
-        shot(app, "home")
-        row.tap()
-        let left = app.buttons["score.left"], right = app.buttons["score.right"]
-        XCTAssertTrue(left.waitForExistence(timeout: 20))
-        Thread.sleep(forTimeInterval: 2)
-        let takeOver = app.buttons["scorer.takeOver"]
-        if takeOver.exists { takeOver.tap(); Thread.sleep(forTimeInterval: 2) }
-        try rally(app, left: 22, right: 19, leftButton: left, rightButton: right)
-        Thread.sleep(forTimeInterval: 2)
-        shot(app, "scorer")
-    }
-
-    // MARK: Helpers
-
-    /// Starts the team's stream from the Schedule.
-    private func startStream(_ app: XCUIApplication) {
-        let start = app.buttons["schedule.startStream"]
-        XCTAssertTrue(start.waitForExistence(timeout: 10))
-        start.tap()
-        XCTAssertTrue(app.buttons["schedule.share"].waitForExistence(timeout: 30), "the stream has a YouTube link")
-    }
-
-    /// From the match editor: Start now (the scorer opens on it), back to the Schedule, then the
-    /// camera turned landscape, past the first-time tutorial.
-    private func openCamera(_ app: XCUIApplication) {
-        let start = app.buttons["newMatch.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5) && start.isEnabled)
-        start.tap()
-        XCTAssertTrue(app.buttons["scorer.leave"].waitForExistence(timeout: 20))
-        app.buttons["scorer.leave"].tap()
-        app.buttons["Stop scoring"].firstMatch.tap()
-        let camera = app.buttons["schedule.camera"]
-        XCTAssertTrue(camera.waitForExistence(timeout: 10))
-        XCUIDevice.shared.orientation = .landscapeLeft
-        camera.tap()
-        let tutorial = app.buttons["live.tutorial"]
-        XCTAssertTrue(tutorial.waitForExistence(timeout: 15))
-        tutorial.tap()
-        Thread.sleep(forTimeInterval: 1)
-    }
-
-    /// Alternates points so the score reads naturally, confirming each set's end.
-    private func rally(_ app: XCUIApplication, left: Int, right: Int, leftButton: XCUIElement, rightButton: XCUIElement) throws {
-        var l = 0, r = 0
-        while l < left || r < right {
-            let pickLeft = r >= right || (l < left && (l * right <= r * left))
-            (pickLeft ? leftButton : rightButton).tap()
-            if pickLeft { l += 1 } else { r += 1 }
-            Thread.sleep(forTimeInterval: 0.15)
-            let confirm = app.buttons["setPoint.confirm"]
-            if confirm.waitForExistence(timeout: 0.6) {
-                confirm.tap()
-                let no = app.buttons["swap.no"]
-                if no.waitForExistence(timeout: 3) { no.tap() }
-                Thread.sleep(forTimeInterval: 2.5)
-                return
-            }
         }
     }
 
@@ -270,21 +157,4 @@ final class StoreMediaTests: XCTestCase {
         }
     }
 
-    private func launch(reset: Bool, camera: Bool) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchEnvironment["SCOREBUG_TEST_RESET"] = reset ? "1" : "0"
-        app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
-        if camera { app.launchEnvironment["SCOREBUG_TEST_FILE_CAPTURE"] = "1" }
-        app.launch()
-        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 15))
-        return app
-    }
-
-    /// Taps a button that opens Google (YouTube) and the system's "wants to use … to sign in" prompt.
-    private func signIn(_ app: XCUIApplication, button: String) {
-        app.buttons[button].tap()
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let proceed = springboard.buttons["Continue"]
-        if proceed.waitForExistence(timeout: 20) { proceed.tap() }
-    }
 }

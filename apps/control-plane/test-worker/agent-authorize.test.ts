@@ -50,6 +50,7 @@ function atClient(response: Response, request: AuthorizeRequest) {
 async function appleAccount(h: Harness) {
   const nonce = 'raw-nonce-0123456789';
   const response = await h.json('/v1/auth/apple', {
+    adultAcceptance: true,
     identityToken: await h.apple.token(nonce, { sub: APPLE_SUB }),
     nonce,
   });

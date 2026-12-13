@@ -30,6 +30,11 @@ const post = async (path, body, token) => {
     throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return response.json();
 };
-const { token } = await post('/v1/auth/session', { ticket, verifier, deviceName: 'e2e' });
+const { token } = await post('/v1/auth/session', {
+  ticket,
+  verifier,
+  adultAcceptance: true,
+  deviceName: 'e2e',
+});
 const { team } = await post('/v1/teams', { name: teamName }, token);
 console.log(JSON.stringify({ team, appToken: token }));

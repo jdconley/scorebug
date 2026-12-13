@@ -26,7 +26,7 @@ struct SignInSheet: View {
                 .padding(.horizontal, 20).padding(.vertical, 8)
             }
             .screenBackground()
-            .navigationTitle("Sign in to Scorebug")
+            .navigationTitle("Sign in to Scorebug Live")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { app.error = nil; dismiss() } } }
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { app.error = nil }

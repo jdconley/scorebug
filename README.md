@@ -1,28 +1,22 @@
-# Scorebug
+# Scorebug Live
 
-Live-stream a youth volleyball team's day to YouTube, with the score on the video, from
-one iPhone in the stands.
+Stream volleyball with the score on screen. Give families one [scorebug.live](https://scorebug.live)
+link to bookmark for the schedule, live video and scores. Anyone with the link can watch.
 
-Your team has a schedule and one stream. The iPhone films, keeps a clean recording of each
-match on the phone (saved to Photos), and streams the video to
-[scorebug.live](https://scorebug.live). You keep score on that phone, on its paired Apple Watch,
-or on a second phone. The server draws the score on the video and sends it to your team's
-YouTube channel.
+Film from an iPhone or iPad and save a clean recording of each match to Photos. Keep score
+on the camera device, a paired Apple Watch or a second phone. A team owner can connect a
+YouTube channel to broadcast publicly there too.
 
 ## Status
 
-Scorebug is a free service at [scorebug.live](https://scorebug.live), open to anyone
-with a Google account. The iPhone app is headed to the App Store; until then, builds
-go to an internal TestFlight group.
-
-The full path works in production: connect a YouTube channel once, add the day's matches,
-start the stream, press the shutter, and the stream appears on YouTube with the score drawn on
-it.
+Scorebug is free. Create or join a team without signing in. Sign in with Apple or Google
+to keep your teams across devices. The app is in internal TestFlight ahead of its
+[App Store release](ios/AppStore/README.md).
 
 ## How it works
 
 ```text
-iPhone (film + record) ──SRT──▶ Stream camera input ──RTMPS──▶ team container (compositor + FFmpeg) ──RTMPS──▶ Stream view input ──▶ YouTube
+iPhone (film + record) ──SRT──▶ Stream camera input ──RTMPS──▶ team container (compositor + FFmpeg) ──RTMPS──▶ Stream view input ──▶ team page + optional YouTube
 iPhone / second phone scoring ──HTTPS──▶ Cloudflare Worker (Hono + D1) ──▶ team Durable Object
 Watch ◀──WatchConnectivity──▶ paired iPhone
 ```
@@ -33,7 +27,7 @@ Watch ◀──WatchConnectivity──▶ paired iPhone
   teams, YouTube channels, the schedule and scoring. Each team has a Durable Object that
   holds its matches and its stream.
 - **Cloudflare Stream** takes in the phone's video. Each team has two persistent live inputs:
-  `camera` (the phone's video) and `view` (the finished stream, which Stream sends to YouTube).
+  `camera` (the phone's video) and `view` (the finished stream for the team page and optional YouTube broadcast).
 - **Team container** (`apps/home-daemon`): a Cloudflare Container that runs while the team's
   stream does. It pulls the camera from Stream, draws the score or the next match on every
   frame, and pushes the result to the `view` input. It stops when the stream ends.

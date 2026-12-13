@@ -41,7 +41,7 @@ import ScorebugCore
         guard !busy, !trimmed.isEmpty else { return nil }
         busy = true; error = nil
         defer { busy = false }
-        guard await app.ensureAccount(), let account = app.account else { error = app.error; return nil }
+        guard app.isAdult, let account = app.account else { error = app.error; return nil }
         do {
             let created = try await clientFactory(app.server).createTeam(name: String(trimmed.prefix(80)), token: account.token)
             await app.refreshMe()

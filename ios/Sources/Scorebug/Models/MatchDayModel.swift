@@ -52,8 +52,13 @@ import ScorebugCore
     private let newID: () -> String
     private var layout: CourtLayout
     /// Made on first use, for every request this model and its logs make.
+    private var guestSession: String?
+    private var scoringToken: String? {
+        if case .team(let access, _, _) = source { return access.token }
+        return guestSession
+    }
     private lazy var matchClient: MatchHTTPClient = clientFactory(
-        (try? ScoringEndpoint(endpoint)) ?? (try! ScoringEndpoint(ScorebugService.url.absoluteString)))
+        (try? ScoringEndpoint(endpoint)) ?? (try! ScoringEndpoint(ScorebugService.url.absoluteString))).scoringSession(scoringToken)
     /// The team's day as last shown, on disk too.
     private var remembered: ScheduleCache.Day?
     /// The poll under way, which a second caller waits for rather than starting another.
@@ -68,10 +73,11 @@ import ScorebugCore
     private var selectionGeneration = 0
     private var settling: Task<Void, Never>?
 
-    init(source: Source, clientFactory: @escaping AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0) },
+    init(source: Source, guestSession: String? = nil, clientFactory: @escaping AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0) },
          outbox: MatchOutbox = .standard, boards: Bool = true,
          newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.source = source
+        self.guestSession = guestSession
         self.clientFactory = clientFactory
         self.outbox = outbox
         self.boards = boards

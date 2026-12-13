@@ -90,7 +90,7 @@ actor FakeScorebugServer {
     func set(refuseAttestation: Bool) { self.refuseAttestation = refuseAttestation }
     /// Someone else's account that already uses this Apple ID.
     func addAppleAccount(subject: String, email: String?, team teamId: String? = nil) {
-        let person = Person(id: "p-apple-\(subject)", email: email, name: "Apple \(subject)", picture: nil)
+        let person = Person(id: "p-apple-\(subject)", email: email, name: "Apple \(subject)", picture: nil, access: .adult)
         people[person.id] = person
         identities["apple:\(subject)"] = person.id
         identityEmails["apple:\(subject)"] = email
@@ -171,7 +171,7 @@ actor FakeScorebugServer {
     /// The Google account `email`'s person, made on first use (`p-<local part>`).
     private func person(for email: String) -> Person {
         if let id = identities["google:\(email)"], let existing = people[id] { return existing }
-        let person = Person(id: "p-\(email.split(separator: "@")[0])", email: email, name: email.split(separator: "@")[0].capitalized, picture: nil)
+        let person = Person(id: "p-\(email.split(separator: "@")[0])", email: email, name: email.split(separator: "@")[0].capitalized, picture: nil, access: .adult)
         people[person.id] = person
         identities["google:\(email)"] = person.id
         identityEmails["google:\(email)"] = email
@@ -220,7 +220,7 @@ actor FakeScorebugServer {
         } else if provider == "google", let email {
             person = self.person(for: email)
         } else {
-            person = Person(id: "p-\(key.replacingOccurrences(of: ":", with: "-"))", email: email, name: name, picture: nil)
+            person = Person(id: "p-\(key.replacingOccurrences(of: ":", with: "-"))", email: email, name: name, picture: nil, access: .adult)
             people[person.id] = person
             identities[key] = person.id
             identityEmails[key] = email
@@ -300,7 +300,7 @@ actor FakeScorebugServer {
                 refuseAttestation = false
                 return (401, ["error": "attestation_invalid"])
             }
-            let person = Person(id: "device-\(nextNumber())", email: nil, name: nil, picture: nil)
+            let person = Person(id: "device-\(nextNumber())", email: nil, name: nil, picture: nil, access: .adult)
             people[person.id] = person
             let issued = "session-\(nextNumber())"
             sessions[issued] = person.id

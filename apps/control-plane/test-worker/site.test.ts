@@ -29,6 +29,9 @@ describe('home page', () => {
   it('says what Scorebug is and links to the policies', async () => {
     const { body } = await htmlPage('/');
     expect(body).toContain('Scorebug is free');
+    expect(body).toContain('Scorebug Live · Volleyball streaming and scoring');
+    expect(body).toContain('Share one watch link');
+    expect(body).toMatch(/YouTube and\s+Apple Watch are optional/);
     expect(body).toContain('Film on your iPhone');
     expect(body).toMatch(/Apple Watch/);
     expect(body).toMatch(/YouTube/);
@@ -71,7 +74,7 @@ describe('home page', () => {
   it('links to the App Store once it is set', async () => {
     const body = await withAppStore('/');
     expect(body).toContain(
-      `<a class="button" href="${APP_STORE_URL}">Get Scorebug on the App Store</a>`,
+      `<a class="button" href="${APP_STORE_URL}">Get Scorebug Live on the App Store</a>`,
     );
     expect(body).not.toContain('Coming soon');
   });
@@ -85,13 +88,17 @@ describe('support page', () => {
     expect(body).toMatch(/Apple Watch/);
     expect(body).toMatch(/up to 24 hours/);
     expect(body).toContain('href="https://www.youtube.com/features"');
+    expect(body).toContain('Your team page is unlisted');
+    expect(body).toContain('YouTube is optional');
+    expect(body).toContain('End stream');
     expect(body).toContain('Invite scorer');
     expect(body).toContain('Join with a code');
     expect(body).toContain('<strong>Delete account</strong>');
     expect(body).toContain('href="/account/delete"');
     expect(body).toMatch(/within 24\s+hours/);
     expect(body).toMatch(/within 7\s+calendar\s+days/);
-    expect(body).not.toMatch(/30\s+days/);
+    expect(body).toContain('Parent permissions');
+    expect(body).toContain('How do I report a stream?');
     expect(body).toContain('href="https://myaccount.google.com/permissions"');
     expect(body).toContain('mailto:hello@conleychaos.com');
     expect(body).not.toContain('jd.conley@gmail.com');
@@ -111,18 +118,24 @@ describe('privacy policy', () => {
     expect(body).toContain('href="https://myaccount.google.com/permissions"');
     expect(body).toContain('href="https://www.youtube.com/t/terms"');
     expect(body).toContain('Limited Use');
-    expect(body).toMatch(/deleted automatically after the stream ends/);
+    expect(body).toContain('temporary recordings for playback');
+    expect(body).toMatch(/automatically request deletion after the stream\s+ends/);
+    expect(body).toContain('microphone audio');
+    expect(body).toContain('AI agent');
+    expect(body).toContain('Device and stream health');
     expect(body).toContain('noindex');
     expect(body).toMatch(/in memory for a few seconds\s+only and are never stored/);
     expect(body).toContain('<strong>Delete account</strong>');
     expect(body).toContain('href="/account/delete"');
-    expect(body).toMatch(/longest-standing\s+member becomes owner/);
+    expect(body).toMatch(/longest-standing\s+eligible adult becomes owner/);
     expect(body).toContain('mailto:hello@conleychaos.com');
     expect(body).not.toContain('jd.conley@gmail.com');
     expect(body).toMatch(/within 24\s+hours/);
     expect(body).toMatch(/within 7\s+calendar\s+days/);
-    expect(body).not.toMatch(/30\s+days/);
-    expect(body).toContain('Last updated December 9, 2026');
+    expect(body).toContain('reports older than 30 days');
+    expect(body).toContain('Age and permissions');
+    expect(body).toContain('Teen email addresses are hidden');
+    expect(body).toContain('Last updated December 12, 2026');
     expect(body).not.toMatch(BETA_WORDS);
   });
 });
@@ -140,6 +153,9 @@ describe('terms of service', () => {
     expect(body).toMatch(/minors/);
     expect(body).toContain('href="https://www.youtube.com/t/terms"');
     expect(body).toContain('Acceptable use');
+    expect(body).toContain('at least 13 to use the app');
+    expect(body).toContain('at least 18 to create');
+    expect(body).toContain('Reporting a concern');
     expect(body).toContain('Ending access');
   });
 });
@@ -147,11 +163,11 @@ describe('terms of service', () => {
 describe('link pages', () => {
   it('shows a team invite with its code and where to get the app', async () => {
     const { response, body } = await htmlPage('/invite/abcd-efgh');
-    expect(body).toContain('Open in the Scorebug app');
+    expect(body).toContain('Open in Scorebug Live');
     expect(body).toContain('ABCD-EFGH');
     expect(body).toContain('Coming soon to the App Store');
     expect(body).not.toMatch(BETA_WORDS);
-    expect(await withAppStore('/invite/abcd-efgh')).toContain('Get Scorebug on the App Store');
+    expect(await withAppStore('/invite/abcd-efgh')).toContain('Get Scorebug Live on the App Store');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
     expect(response.headers.get('x-robots-tag')).toBe('noindex');
@@ -159,7 +175,7 @@ describe('link pages', () => {
 
   it('shows a match join link with its code', async () => {
     const { body } = await htmlPage('/join/ABCDEF');
-    expect(body).toContain('Open in the Scorebug app');
+    expect(body).toContain('Open in Scorebug Live');
     expect(body).toContain('ABC-DEF');
     expect(body).toContain('Keep score for a match');
     expect(await withAppStore('/join/ABCDEF')).toContain(`href="${APP_STORE_URL}"`);

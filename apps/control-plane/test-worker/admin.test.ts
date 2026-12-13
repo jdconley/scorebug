@@ -1,3 +1,4 @@
+import { resetFakes } from './fake-media.js';
 import { beforeEach, expect, it } from 'vitest';
 import { count, harness, ownerWithTeam, type Harness } from './helpers.js';
 
@@ -87,6 +88,7 @@ it('the page sends its security headers', async () => {
 it('an admin whose first sign-in was Apple still gets in with Google', async () => {
   const nonce = 'admin-nonce-0123456789';
   const apple = await h.json('/v1/auth/apple', {
+    adultAcceptance: true,
     identityToken: await h.apple.token(nonce),
     nonce,
   });
@@ -96,4 +98,47 @@ it('an admin whose first sign-in was Apple still gets in with Google', async () 
   const page = await h.call('/admin', { headers: { cookie } });
   expect(page.status).toBe(200);
   expect(await page.text()).toContain('admin@example.com');
+});
+
+it('routes viewer reports to admins and can stop, suspend and resolve with same-origin confirmation', async () => {
+  resetFakes();
+  const owner = await ownerWithTeam(h);
+  const { team } = (await (
+    await h.call('/v1/teams/' + owner.teamId, { headers: h.auth(owner.token) })
+  ).json()) as { team: { slug: string } };
+  const report = '/support/report/' + team.slug;
+  const origin = 'https://scorebug.live';
+  expect((await h.call(report)).status).toBe(200);
+  const send = (origin: string) =>
+    h.call(report, {
+      method: 'POST',
+      headers: { origin },
+      body: new URLSearchParams({ reason: 'Child safety' }),
+    });
+  expect((await send('https://example.com')).status).toBe(403);
+  expect((await send(origin)).status).toBe(200);
+  expect(await count('safety_reports')).toBe(1);
+  const cookie = await adminCookie();
+  expect(await (await h.call('/admin', { headers: { cookie } })).text()).toContain('Child safety');
+  const change = (action: string, from = origin, auth = cookie) =>
+    h.call('/admin/moderate/' + owner.teamId, {
+      method: 'POST',
+      headers: { origin: from, cookie: auth },
+      body: new URLSearchParams({ action, person: owner.personId }),
+    });
+  expect((await change('pause', 'https://example.com')).status).toBe(403);
+  expect((await change('pause', origin, '')).status).toBe(403);
+  const start = () =>
+    h.json('/v1/teams/' + owner.teamId + '/stream/start', {}, { headers: h.auth(owner.token) });
+  expect((await start()).ok).toBe(true);
+  expect((await change('pause')).status).toBe(303);
+  expect((await h.call('/' + team.slug)).status).toBe(404);
+  expect((await start()).status).toBe(403);
+  expect((await change('resume')).status).toBe(303);
+  expect((await h.call('/' + team.slug)).status).toBe(200);
+  expect((await change('suspend')).status).toBe(303);
+  expect((await start()).status).toBe(403);
+  expect((await change('restore')).status).toBe(303);
+  expect((await change('resolve')).status).toBe(303);
+  expect(await count('safety_reports')).toBe(0);
 });

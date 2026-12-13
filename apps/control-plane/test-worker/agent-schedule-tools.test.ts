@@ -630,7 +630,7 @@ describe('add_matches and list_matches', () => {
     const point = await h.json(
       '/v1/matches/live-1/commands',
       { ...fixture.command, gameId: 'live-1', issuedAt: new Date().toISOString() },
-      { headers: h.auth(credential.token) },
+      { headers: { ...h.auth(credential.token), 'x-scorebug-session': sam.token } },
     );
     expect(point.status).toBe(200);
     const ended = await h.json(
@@ -649,7 +649,7 @@ describe('add_matches and list_matches', () => {
         issuedAt: new Date().toISOString(),
         operation: { type: 'end_match', reason: 'Rain' },
       },
-      { headers: h.auth(endedCredential.token) },
+      { headers: { ...h.auth(endedCredential.token), 'x-scorebug-session': sam.token } },
     );
     expect(end.status).toBe(200);
 

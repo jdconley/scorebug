@@ -12,7 +12,7 @@ import { channels } from './youtube-routes.js';
  *
  * - Teams with no one else on them are deleted, with their matches and channel binding.
  * - On teams with other people the person just leaves; if they were the only owner, the
- *   longest-standing member becomes the owner, so the team keeps working.
+ *   longest-standing eligible adult becomes the owner. Pause teams with no successor.
  * - Every match broadcasting to one of their YouTube channels stops first and its broadcast
  *   ends, while the stored token still works. Then Google's grants are revoked (best effort)
  *   and the stored tokens deleted.
@@ -60,6 +60,10 @@ export async function deleteAccountForPerson(
   }
   await revokeAgentGrants(env, person.id);
   await dir.deletePerson(person, erase);
+  for (const m of memberships) {
+    if (m.role !== 'owner' || m.owners !== 1 || erased.has(m.teamId)) continue;
+    if (await dir.paused(m.teamId)) await env.TEAM.getByName(m.teamId).stopForReview(m.teamId);
+  }
   console.log('account_deleted', erase.length);
 }
 

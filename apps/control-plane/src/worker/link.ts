@@ -1,9 +1,14 @@
+import { enroll } from './age-access.js';
 import type { Directory, Person, VerifiedIdentity } from './directory.js';
 import { serverTime } from './http.js';
 import { normalizeEmail } from './state.js';
 
 export type LinkResult =
-  { ok: true; person: Person } | { ok: false; error: 'identity_in_use' | 'provider_linked' };
+  | { ok: true; person: Person }
+  | {
+      ok: false;
+      error: 'identity_in_use' | 'provider_linked' | 'age_mismatch' | 'age_check_required';
+    };
 
 /**
  * What every sign-in does with an identity Apple or Google vouched for (`current` is the
@@ -20,6 +25,7 @@ export async function linkIdentity(
   dir: Directory,
   current: Person | null,
   identity: VerifiedIdentity,
+  registration: 'existing' | 'adult' | 'unclassified' = 'unclassified',
 ): Promise<LinkResult> {
   const ownerId = await dir.identityOwner(identity.provider, identity.subject);
   let person: Person;
@@ -27,6 +33,18 @@ export async function linkIdentity(
     if (current && current.id !== ownerId) {
       if ((await dir.identities(current.id)).length > 0)
         return { ok: false, error: 'identity_in_use' };
+      const target = await dir.person(ownerId);
+      if (
+        current.access !== target?.access ||
+        (current.access === 'teen' &&
+          !(await dir.db
+            .prepare(
+              'SELECT 1 FROM people a JOIN people b ON a.guardian_id=b.guardian_id WHERE a.id=? AND b.id=?',
+            )
+            .bind(current.id, ownerId)
+            .first()))
+      )
+        return { ok: false, error: 'age_mismatch' };
       await dir.mergeInto(current.id, ownerId);
     }
     person = (await dir.person(ownerId))!;
@@ -35,7 +53,11 @@ export async function linkIdentity(
       return { ok: false, error: 'provider_linked' };
     person = await dir.addIdentity(current.id, identity);
   } else {
-    const fresh = await dir.createDevicePerson();
+    if (registration === 'existing') return { ok: false, error: 'age_check_required' };
+    const fresh =
+      registration === 'adult'
+        ? (await enroll(dir, '', { band: 'adult', accept: true }))!
+        : await dir.createDevicePerson();
     person = await dir.addIdentity(fresh.id, identity);
   }
   if (identity.emailVerified && identity.email)

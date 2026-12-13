@@ -237,6 +237,12 @@ export class TeamObject extends DurableObject<Env> {
     };
   }
 
+  /** An authenticated moderator has paused this team. End its broadcast without erasing its matches. */
+  async stopForReview(teamId: string): Promise<void> {
+    this.team ??= teamId;
+    await this.stream.end('owner');
+  }
+
   /** Account deletion: a stream broadcasting to one of these YouTube connections drops it. */
   async releaseConnections(teamId: string, connectionIds: string[]): Promise<void> {
     this.team ??= teamId;

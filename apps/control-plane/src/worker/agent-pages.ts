@@ -96,7 +96,7 @@ export function consentPage(
   return page(
     c,
     {
-      title: `Connect ${name} · Scorebug`,
+      title: `Connect ${name} · Scorebug Live`,
       description: `${name} wants to use your Scorebug account.`,
       path: PATH,
     },
@@ -161,7 +161,7 @@ export function noAccountPage(
   return page(
     c,
     {
-      title: 'No Scorebug account · Scorebug',
+      title: 'No Scorebug account · Scorebug Live',
       description: 'Sign in with this account in the Scorebug app first.',
       path: PATH,
     },
@@ -203,7 +203,7 @@ export function errorPage(c: Context, kind: ErrorKind) {
   const copy = ERROR_COPY[kind];
   return page(
     c,
-    { title: `${copy.heading} · Scorebug`, description: copy.message, path: PATH },
+    { title: `${copy.heading} · Scorebug Live`, description: copy.message, path: PATH },
     html`<section class="card">
       <h1>${copy.heading}</h1>
       <p class="lede">${copy.message}</p>

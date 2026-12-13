@@ -17,7 +17,7 @@ async function createMatch(token: string, teamId: string, id = 'game-1', deviceI
   });
 }
 
-function point(credential: Credential, expectedRevision = 0) {
+function point(credential: Credential, session: string, expectedRevision = 0) {
   return h.json(
     `/v1/matches/${credential.gameId}/commands`,
     {
@@ -28,7 +28,7 @@ function point(credential: Credential, expectedRevision = 0) {
       expectedRevision,
       issuedAt: new Date().toISOString(),
     },
-    { headers: h.auth(credential.token) },
+    { headers: { ...h.auth(credential.token), 'x-scorebug-session': session } },
   );
 }
 
@@ -41,16 +41,18 @@ it('member creates and scores a match', async () => {
   const body = (await created.json()) as { credential: Credential; snapshot: { id: string } };
   expect(body.credential.role).toBe('score');
   expect(body.snapshot.id).toBe('game-1');
-  const scored = await point(body.credential);
+  const scored = await point(body.credential, member.token);
   expect(scored.status).toBe(200);
   expect(await scored.json()).toMatchObject({
     accepted: true,
     snapshot: { revision: 1, score: { home: 1 } },
   });
-  const read = await h.call('/v1/matches/game-1', { headers: h.auth(body.credential.token) });
+  const read = await h.call('/v1/matches/game-1', {
+    headers: { ...h.auth(body.credential.token), 'x-scorebug-session': member.token },
+  });
   expect(await read.json()).toMatchObject({ snapshot: { revision: 1 } });
   const scoring = await h.call('/v1/matches/game-1/scoring', {
-    headers: h.auth(body.credential.token),
+    headers: { ...h.auth(body.credential.token), 'x-scorebug-session': member.token },
   });
   expect(scoring.status).toBe(200);
   expect(await scoring.json()).toMatchObject({
@@ -218,7 +220,11 @@ it('match join code works without an account', async () => {
   expect(minted.status).toBe(201);
   const { code, link } = (await minted.json()) as { code: string; link: string };
   expect(link.startsWith('https://scorebug.live/join/')).toBe(true);
-  const redeemed = await h.json('/v1/invites/redeem', { code, deviceId: 'helper-phone' });
+  const redeemed = await h.json(
+    '/v1/invites/redeem',
+    { code, deviceId: 'helper-phone' },
+    { headers: h.auth((await h.device()).token) },
+  );
   expect(redeemed.status).toBe(200);
   const body = (await redeemed.json()) as { credential: Credential };
   expect(body.credential).toMatchObject({ gameId: 'game-1', role: 'score' });

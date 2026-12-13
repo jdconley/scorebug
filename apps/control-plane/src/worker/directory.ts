@@ -6,6 +6,7 @@ import { normalizeEmail, randomToken, sha256Hex } from './state.js';
 /** A person: a device account until an identity links to it. `email` is a contact email, the
  * first verified one an identity brought. */
 export type Person = {
+  access?: 'teen' | 'adult' | 'revoked' | 'suspended';
   id: string;
   email: string | null;
   name: string | null;
@@ -24,6 +25,7 @@ export type VerifiedIdentity = {
 export type LinkedIdentity = { provider: Provider; email: string | null };
 export type TeamRole = 'owner' | 'member';
 export type Team = {
+  paused?: boolean;
   id: string;
   name: string;
   shortName: string;
@@ -41,12 +43,16 @@ export type TeamInvite = {
   revokedAt: string | null;
 };
 type PersonRow = {
+  age_band: 'adult' | 'teen' | null;
+  guardian_id: string | null;
+  suspended_at: number | null;
   id: string;
   email: string | null;
   name: string | null;
   picture: string | null;
 };
 type TeamRow = {
+  paused_at?: number | null;
   id: string;
   name: string;
   short_name: string;
@@ -78,10 +84,18 @@ export const personView = (row: PersonRow): Person => ({
   email: row.email,
   name: row.name,
   picture: row.picture,
+  ...(row.suspended_at != null
+    ? { access: 'suspended' }
+    : row.age_band === 'teen'
+      ? { access: row.guardian_id ? 'teen' : 'revoked' }
+      : row.age_band === 'adult'
+        ? { access: 'adult' }
+        : {}),
 });
 export const teamView = (row: TeamRow & { slug: string }): Team => ({
   id: row.id,
   name: row.name,
+  ...(row.paused_at ? { paused: true } : {}),
   shortName: row.short_name,
   color: row.color,
   slug: row.slug,
@@ -471,6 +485,13 @@ export class Directory {
     return (await this.team(id))!;
   }
 
+  async paused(teamId: string) {
+    return !!(await this.db
+      .prepare('SELECT 1 FROM teams WHERE id=? AND paused_at IS NOT NULL')
+      .bind(teamId)
+      .first());
+  }
+
   async membership(teamId: string, personId: string): Promise<TeamRole | null> {
     const row = await this.db
       .prepare('SELECT role FROM memberships WHERE team_id=? AND person_id=?')
@@ -484,7 +505,7 @@ export class Directory {
   ): Promise<{ personId: string; name: string | null; email: string | null; role: TeamRole }[]> {
     const { results } = await this.db
       .prepare(
-        `SELECT people.id, people.name, people.email, memberships.role FROM memberships
+        `SELECT people.id, people.name, CASE WHEN people.age_band='adult' THEN people.email END AS email, memberships.role FROM memberships
         JOIN people ON people.id=memberships.person_id WHERE team_id=?
         ORDER BY memberships.role DESC, memberships.created_at, people.id`,
       )
@@ -548,7 +569,7 @@ export class Directory {
    * identities, YouTube grants and connections (teams streaming to one lose their channel),
    * invites bound to their email, and their memberships. `eraseTeams` (teams with no one else on
    * them) go too, with their invites and match routing. On every other team they owned alone,
-   * the longest-standing member becomes the owner.
+   * the longest-standing eligible adult becomes the owner.
    */
   async deletePerson(person: Person, eraseTeams: string[]): Promise<void> {
     const db = this.db;
@@ -568,7 +589,8 @@ export class Directory {
         .prepare(
           `UPDATE memberships SET role='owner'
           WHERE person_id=(SELECT heir.person_id FROM memberships heir
-            WHERE heir.team_id=memberships.team_id AND heir.person_id<>?1
+            JOIN people p ON p.id=heir.person_id
+            WHERE heir.team_id=memberships.team_id AND heir.person_id<>?1 AND p.age_band='adult' AND p.suspended_at IS NULL
             ORDER BY heir.created_at, heir.person_id LIMIT 1)
           AND team_id IN (SELECT mine.team_id FROM memberships mine
             WHERE mine.person_id=?1 AND mine.role='owner' AND NOT EXISTS(
@@ -576,6 +598,13 @@ export class Directory {
               AND other.role='owner' AND other.person_id<>?1))`,
         )
         .bind(id),
+      db
+        .prepare(
+          `UPDATE teams SET paused_at=?2 WHERE id IN (
+        SELECT team_id FROM memberships WHERE person_id=?1 AND role='owner')
+        AND NOT EXISTS(SELECT 1 FROM memberships WHERE team_id=teams.id AND person_id<>?1 AND role='owner')`,
+        )
+        .bind(id, this.now()),
       db.prepare('DELETE FROM memberships WHERE person_id=?').bind(id),
       ...(person.email
         ? [db.prepare('DELETE FROM team_invites WHERE email=?').bind(normalizeEmail(person.email))]

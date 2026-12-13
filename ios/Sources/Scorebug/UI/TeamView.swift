@@ -34,8 +34,12 @@ struct TeamView: View {
                     Text(error).font(.callout).foregroundStyle(Theme.warn).accessibilityIdentifier("team.error")
                 }
                 if let team { watchLinkSection(team) }
-                if model.detail != nil { ChannelSection(app: app, model: model) }
+                if app.isAdult && model.detail != nil { ChannelSection(app: app, model: model) }
                 peopleSection
+                if let team {
+                    Link("Report a concern", destination: app.server.url.appendingPathComponent("support/report").appendingPathComponent(team.slug))
+                        .frame(minHeight: 44)
+                }
                 Button(role: .destructive) { confirmLeave = true } label: { Text("Leave team") }
                     .foregroundStyle(Theme.live).frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("team.leave")
@@ -265,8 +269,8 @@ private struct ChannelSection: View {
     @ViewBuilder private var none: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.isOwner
-                 ? "Pick the YouTube channel your matches go live on. You connect it once; members go live without any YouTube setup."
-                 : "Your team owner hasn't picked a YouTube channel yet. You can still film, score and record.")
+                 ? "Your watch link works without YouTube. Connect a channel to also broadcast publicly on YouTube whenever a team member starts a stream."
+                 : "Stream to your team’s watch link. A team owner can also connect a YouTube channel.")
                 .font(.subheadline).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("team.channel.none")
             if model.isOwner {

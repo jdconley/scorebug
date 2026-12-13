@@ -17,9 +17,10 @@ public struct Person: Codable, Equatable, Sendable {
     public var email: String?
     public var name: String?
     public var picture: String?
+    public var access: AccountAccess?
 
-    public init(id: String, email: String?, name: String?, picture: String?) {
-        self.id = id; self.email = email; self.name = name; self.picture = picture
+    public init(id: String, email: String?, name: String?, picture: String?, access: AccountAccess? = nil) {
+        self.id = id; self.email = email; self.name = name; self.picture = picture; self.access = access
     }
 
     /// Their name, else their email; nil for a device account no one has named yet.
@@ -328,4 +329,22 @@ public enum TeamInviteCode {
         guard code.count == length, code.allSatisfy({ InviteCode.alphabet.contains($0) }) else { return nil }
         return code
     }
+}
+
+public enum AccountAccess: String, Codable, Sendable {
+    case adult, teen, revoked, suspended
+}
+
+public struct AgeEnrollment: Encodable, Sendable {
+    public let band: String
+    public let code: String?
+    public let accept = true
+    public static let adult = Self(band: "adult", code: nil)
+    public static func teen(code: String) -> Self { Self(band: "teen", code: code) }
+}
+
+public struct TeenApproval: Decodable, Identifiable, Sendable {
+    public let id: String
+    public let name: String?
+    public let approvedAt: Double
 }

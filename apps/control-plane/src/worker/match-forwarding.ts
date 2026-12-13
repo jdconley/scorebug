@@ -1,8 +1,9 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { normalizeInviteCode } from '@scorebug/protocol';
+import { eligible } from './age-access.js';
 import { requirePerson } from './auth-routes.js';
 import type { AppEnv, Env, PersonEnv } from './env.js';
-import { invalid, limited } from './http.js';
+import { bearerToken, invalid, limited } from './http.js';
 import { routeCodeHash } from './state.js';
 import {
   MATCH_CODE_PURPOSE,
@@ -37,6 +38,7 @@ async function forward(
   if (init.path !== undefined) url.pathname = init.path;
   const method = init.method ?? from?.method ?? 'GET';
   const headers = new Headers(from?.headers);
+  headers.delete('x-scorebug-session');
   headers.delete(MEMBER_HEADER);
   headers.delete(ROLE_HEADER);
   if (init.member) {
@@ -180,9 +182,16 @@ export function matchForwardingRoutes() {
 
   const member = new Hono<TeamEnv>();
   member.use('*', ...signedInMember);
-  member.all('/*', (c) => {
+  member.all('/*', async (c) => {
     const teamId = c.var.team.id;
     const path = new URL(c.req.url).pathname.slice(`/v1/teams/${teamId}/matches`.length);
+    // Teens may claim the scorer seat on a scheduled match, but may not
+    // publish labels, invite other scorers or change the schedule.
+    if (
+      c.var.person.access === 'teen' &&
+      !(c.req.method === 'POST' && /^\/[a-zA-Z0-9_-]+\/join$/.test(path))
+    )
+      return c.json({ error: 'adult_required' }, 403);
     return teamMatches(c.env, c.var.directory.now).request(teamId, memberOf(c), {
       method: c.req.method,
       path,
@@ -191,16 +200,21 @@ export function matchForwardingRoutes() {
   });
   app.route('/v1/teams/:teamId/matches', member);
 
-  // Match-token routes: the credential is checked by the team object; no member identity.
+  // The scoped credential grants match access. Recheck the separate app session on
+  // every operation so withdrawing consent also stops previously issued credentials.
   const byMatch = async (c: Context<AppEnv>) => {
     const teamId = await teamOf(c.env, c.req.param('id') ?? '');
     if (!teamId) return c.json({ error: 'match_not_found' }, 404);
+    const person = await c.var.directory.sessionPerson(c.req.header('x-scorebug-session') ?? '');
+    if (!person) return c.json({ error: 'unauthorized' }, 401);
+    if (!eligible(person)) return c.json({ error: 'age_check_required' }, 403);
+    if (await c.var.directory.paused(teamId)) return c.json({ error: 'team_paused' }, 403);
     return forward(c.env, teamId, c.req.raw, { member: null });
   };
   app.all('/v1/matches/:id', byMatch);
   app.all('/v1/matches/:id/*', byMatch);
 
-  // Match join codes: no account needed, the code is the capability.
+  // A code lets an eligible person score without joining the team.
   app.post('/v1/invites/redeem', async (c) => {
     const rateLimited = await limited(c, c.env.REDEEM_LIMIT, 'redeem');
     if (rateLimited) return rateLimited;
@@ -221,6 +235,10 @@ export function matchForwardingRoutes() {
           .first<{ team_id: string }>()
       : null;
     if (!row) return c.json({ error: 'invite_invalid' }, 404);
+    const person = await c.var.directory.sessionPerson(bearerToken(c));
+    if (!person) return c.json({ error: 'unauthorized' }, 401);
+    if (!eligible(person)) return c.json({ error: 'age_check_required' }, 403);
+    if (await c.var.directory.paused(row.team_id)) return c.json({ error: 'team_paused' }, 403);
     return forward(c.env, row.team_id, c.req.raw, { member: null, body: text });
   });
   return app;
@@ -235,16 +253,20 @@ export function teamStreamRoutes() {
   const team = new Hono<TeamEnv>();
   const schedule = { '/schedule': '/schedule', '/schedule/order': '/order' } as const;
   for (const [path, matchesPath] of Object.entries(schedule))
-    team.all(`/v1/teams/:teamId${path}`, ...signedInMember, (c) =>
-      teamMatches(c.env, c.var.directory.now).request(c.var.team.id, memberOf(c), {
+    team.all(`/v1/teams/:teamId${path}`, ...signedInMember, async (c) => {
+      if (c.req.method !== 'GET' && c.var.person.access !== 'adult')
+        return c.json({ error: 'adult_required' }, 403);
+      return teamMatches(c.env, c.var.directory.now).request(c.var.team.id, memberOf(c), {
         method: c.req.method,
         path: matchesPath,
         from: c.req.raw,
-      }),
-    );
+      });
+    });
   for (const path of ['/stream', '/stream/*', '/camera', '/camera/*'])
-    team.all(`/v1/teams/:teamId${path}`, ...signedInMember, (c) => {
+    team.all(`/v1/teams/:teamId${path}`, ...signedInMember, async (c) => {
       const teamId = c.var.team.id;
+      if (c.req.method !== 'GET' && c.var.person.access !== 'adult')
+        return c.json({ error: 'adult_required' }, 403);
       const rest = new URL(c.req.url).pathname.slice(`/v1/teams/${teamId}`.length);
       return forward(c.env, teamId, c.req.raw, { path: `/v1${rest}`, member: memberOf(c) });
     });

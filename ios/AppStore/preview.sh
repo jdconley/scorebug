@@ -1,7 +1,7 @@
 #!/bin/bash
 # preview.sh <iphone-simulator-udid> <out-dir>
-# The App Store app preview (1920x886, landscape iPhone 6.3"-class) and the website's clip: records
-# the Simulator while StoreMediaTests/testPreview plays the end of a live set, then cuts it at the
+# The App Store app preview (1920x886, landscape iPhone 6.9"-class) and the website's clip: records
+# the Simulator while StoreMediaTests/testMatchDay plays the end of a live set, then cuts it at the
 # marks the test writes. Same local setup as capture.sh (local Worker, SRT listener, gym clip).
 set -euo pipefail
 SIM=$1; OUT=$2
@@ -12,13 +12,16 @@ RAW=$(mktemp -d)
 CAPTURE=$!
 # Start recording once the app is installed and the test is about to launch it.
 until [ -f "$RAW/.recording-ready" ] || ! kill -0 $CAPTURE 2>/dev/null; do sleep 0.5; done
+[ -f "$RAW/.recording-ready" ] || { echo "Capture failed before recording" >&2; exit 1; }
 xcrun simctl io "$SIM" recordVideo --codec h264 --force "$RAW/take.mov" 2>"$RAW/record.log" &
 RECORD=$!
+trap 'kill -INT "$RECORD" 2>/dev/null || true' EXIT
 # The video's first frame is when simctl says so, a second or two after launch.
-until grep -q "Recording started" "$RAW/record.log" 2>/dev/null; do sleep 0.05; done
+until grep -q "Recording started" "$RAW/record.log" 2>/dev/null; do kill -0 "$RECORD" || { cat "$RAW/record.log"; exit 1; }; sleep 0.05; done
 START=$(python3 -c 'import time; print(time.time())')
 wait $CAPTURE
 kill -INT $RECORD; wait $RECORD || true
+trap - EXIT
 
 start=$(awk '$1=="start"{print $2}' "$RAW/marks.txt" 2>/dev/null); end=$(awk '$1=="end"{print $2}' "$RAW/marks.txt" 2>/dev/null)
 [ -n "$start" ] && [ -n "$end" ] || { echo "preview: the take didn't finish (no marks)" >&2; exit 1; }

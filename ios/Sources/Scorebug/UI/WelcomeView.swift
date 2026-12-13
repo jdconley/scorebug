@@ -18,53 +18,73 @@ struct WelcomeView: View {
     }
 
     var body: some View {
-        content
-            .sheet(item: $sheet) { sheet in
-                switch sheet {
-                case .create:
-                    CreateTeamSheet(home: home, app: app) { id in app.teamToOpen = id }
-                        .presentationDetents([.medium, .large])
-                case .join: JoinSheet(app: app)
-                case .signIn: SignInSheet(app: app).presentationDetents([.medium, .large])
-                case .settings: SettingsView(app: app, camera: camera)
-                case .developer: DeveloperServerSheet(app: app)
-                }
+        GeometryReader { geometry in
+            ScrollView {
+                content.frame(minHeight: geometry.size.height)
             }
-            // A device account for this phone, so Create and Join need no sign-in.
-            .task(id: app.server.canonicalAddress) { await app.ensureAccount() }
-            .onAppear { OrientationLock.set(.portrait, rotateTo: .portrait) }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .create:
+                CreateTeamSheet(home: home, app: app) { id in app.teamToOpen = id }
+                    .presentationDetents([.medium, .large])
+            case .join: JoinSheet(app: app)
+            case .signIn: SignInSheet(app: app).presentationDetents([.medium, .large])
+            case .settings: SettingsView(app: app, camera: camera)
+            case .developer: DeveloperServerSheet(app: app)
+            }
+        }
+        .onAppear { OrientationLock.set(.portrait, rotateTo: .portrait) }
     }
 
     private var content: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 28)
+            Spacer(minLength: 16)
             VStack(spacing: 16) {
                 BrandMark()
-                Text("Scorebug").font(Theme.score(52)).kerning(0.8)
+                Text("SCOREBUG \(Text("LIVE").foregroundStyle(Theme.live))")
+                    .font(Theme.score(52)).kerning(0.8)
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                    .accessibilityLabel("Scorebug Live")
                     .accessibilityAddTraits(.isHeader)
-                Text("Film your team's volleyball matches, keep score, and go live on YouTube with the score on the video.")
+                Text("Stream volleyball with the score on screen. Share one link for every match your team plays.")
                     .font(.body).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 28)
+            Spacer(minLength: 16)
             VStack(spacing: 12) {
                 if let error = app.error, sheet == nil {
                     Text(error).font(.callout).foregroundStyle(Theme.warn).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("welcome.error")
                 }
-                Button { open(.create) } label: { Label("Create a team", systemImage: "plus") }
-                    .buttonStyle(BigButtonStyle())
-                    .accessibilityIdentifier("welcome.createTeam")
+                if app.isAdult {
+                    Button { open(.create) } label: { Label("Create a team", systemImage: "plus") }
+                        .buttonStyle(BigButtonStyle())
+                        .accessibilityIdentifier("welcome.createTeam")
+                }
                 Button { open(.join) } label: { Label("Join a team", systemImage: "person.2") }
                     .buttonStyle(BigButtonStyle(kind: .surface))
                     .accessibilityIdentifier("welcome.join")
-                Text("No account needed. Scoring one match? Tap Join and enter its code.")
+                Text("No sign-in needed. Have a match code? Enter it under Join a team.")
                     .font(.footnote).foregroundStyle(Theme.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
-                Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 10)
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.top, 4)
                 account
+                if !app.canSignOut {
+                    Button("Account settings") { open(.settings) }
+                        .font(.subheadline).frame(minHeight: 44)
+                }
+                HStack(spacing: 24) {
+                    Link("Privacy policy", destination: ScorebugService.url.appendingPathComponent("privacy"))
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("welcome.privacy")
+                    Link("Terms", destination: ScorebugService.url.appendingPathComponent("terms"))
+                        .frame(minHeight: 44)
+                }
+                .font(.footnote).tint(Theme.muted)
                 #if DEBUG
                 Button { sheet = .developer } label: {
                     Label(app.server.url.host == ScorebugService.linkHost ? "Server: scorebug.live" : "Server: \(app.server.url.absoluteString)",

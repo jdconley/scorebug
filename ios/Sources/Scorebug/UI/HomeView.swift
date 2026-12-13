@@ -89,7 +89,7 @@ struct HomeView: View {
             teams: app.teams,
             switchTeam: { show($0) },
             join: { app.error = nil; joining = true },
-            newTeam: { creatingTeam = true },
+            newTeam: app.isAdult ? { creatingTeam = true } : nil,
             settings: { settings = true },
             openTeam: { path.append(Destination.team($0)) },
             recordings: { path.append(Destination.recordings) })
@@ -101,7 +101,7 @@ struct ScheduleActions {
     let teams: [TeamMembership]
     let switchTeam: (String) -> Void
     let join: () -> Void
-    let newTeam: () -> Void
+    let newTeam: (() -> Void)?
     let settings: () -> Void
     let openTeam: (String) -> Void
     let recordings: () -> Void
@@ -145,17 +145,23 @@ private struct ScheduleView: View {
                 }
                 todayHeader.padding(.top, 14)
                 if day.matches.isEmpty {
-                    EmptyDay(loaded: day.stream != nil) { add() }
+                    if app.isAdult { EmptyDay(loaded: day.stream != nil) { add() } }
+                    else if day.stream != nil {
+                        Text("An adult on your team can add a match. Once it’s scheduled, tap Score to get started.")
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
                 ForEach(playing, id: \.id) { row($0) }
                 ForEach(timed, id: \.id) { row($0) }
                 ForEach(untimed, id: \.id) { row($0) }
                     .onMove(perform: move)
                 ForEach(ended, id: \.id) { row($0) }
-                Button(action: actions.recordings) { RowLabel(title: "Recordings", detail: recordingCount) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.recordings")
-                    .padding(.top, 14)
+                if app.isAdult {
+                    Button(action: actions.recordings) { RowLabel(title: "Recordings", detail: recordingCount) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home.recordings")
+                        .padding(.top, 14)
+                }
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -203,7 +209,7 @@ private struct ScheduleView: View {
         HStack(spacing: 8) {
             SectionLabel("Today")
             Spacer()
-            if untimed.count > 1 {
+            if app.isAdult && untimed.count > 1 {
                 Button(editMode.isEditing ? "Done" : "Reorder") {
                     withAnimation { editMode = editMode.isEditing ? .inactive : .active }
                 }
@@ -212,7 +218,7 @@ private struct ScheduleView: View {
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("schedule.reorder")
             }
-            if !day.matches.isEmpty {
+            if app.isAdult && !day.matches.isEmpty {
                 Button { add() } label: {
                     Label("Add match", systemImage: "plus")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
@@ -237,7 +243,7 @@ private struct ScheduleView: View {
             .accessibilityHint(match.status == .ended ? "" : "Opens the scorer")
             .accessibilityIdentifier("schedule.match.\(match.id)")
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if match.status == .upcoming {
+                if app.isAdult && match.status == .upcoming {
                     Button { deleting = match } label: { Label("Delete", systemImage: "trash") }.tint(Theme.live)
                     Button { edit(match) } label: { Label("Edit", systemImage: "pencil") }.tint(Color(hex: "#4B5563"))
                 }
@@ -246,7 +252,7 @@ private struct ScheduleView: View {
                 if match.status != .ended {
                     Button { score(match) } label: { Label("Score", systemImage: "hand.tap") }
                 }
-                if match.status == .upcoming {
+                if app.isAdult && match.status == .upcoming {
                     Button { edit(match) } label: { Label("Edit", systemImage: "pencil") }
                     Button(role: .destructive) { deleting = match } label: { Label("Delete", systemImage: "trash") }
                 }
@@ -286,10 +292,12 @@ private struct ScheduleView: View {
                 .buttonStyle(BigButtonStyle(height: 56))
                 .accessibilityHint("Scores the match on air, else the next one")
                 .accessibilityIdentifier("schedule.score")
-            Button(action: openCamera) { Label("Camera", systemImage: "video.fill") }
-                .buttonStyle(BigButtonStyle(kind: .surface, height: 56))
-                .accessibilityHint("Makes this phone the team's camera")
-                .accessibilityIdentifier("schedule.camera")
+            if app.isAdult {
+                Button(action: openCamera) { Label("Camera", systemImage: "video.fill") }
+                    .buttonStyle(BigButtonStyle(kind: .surface, height: 56))
+                    .accessibilityHint("Makes this phone the team's camera")
+                    .accessibilityIdentifier("schedule.camera")
+            }
         }
         .disabled(editMode.isEditing)
         .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 8)
@@ -335,8 +343,10 @@ private struct ScheduleHeader: View {
                 }
                 Button(action: actions.join) { Label("Join with a code", systemImage: "person.badge.plus") }
                     .accessibilityIdentifier("home.join")
-                Button(action: actions.newTeam) { Label("New team", systemImage: "plus") }
-                    .accessibilityIdentifier("home.newTeam")
+                if let newTeam = actions.newTeam {
+                    Button(action: newTeam) { Label("New team", systemImage: "plus") }
+                        .accessibilityIdentifier("home.newTeam")
+                }
             } label: {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 3).fill(Theme.teamColor(team.color)).frame(width: 6, height: 40)

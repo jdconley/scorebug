@@ -34,8 +34,8 @@ func draw(size: Int, to url: URL) throws {
     ctx.scaleBy(x: s / 1024, y: s / 1024)
 
     // Hardwood court, lit from above, with sidelines in perspective, the attack line and the net.
-    gradient(ctx, 0xD9944F, 0x8E5226, top: 1024, bottom: 0)
-    ctx.setStrokeColor(color(0xFFF6EA, 0.9)); ctx.setLineWidth(14)
+    gradient(ctx, 0xFFAE51, 0xAD471E, top: 1024, bottom: 0)
+    ctx.setStrokeColor(color(0xFFF6EA, 0.9)); ctx.setLineWidth(20)
     ctx.move(to: CGPoint(x: 210, y: 1024)); ctx.addLine(to: CGPoint(x: -80, y: 380)); ctx.strokePath()
     ctx.move(to: CGPoint(x: 814, y: 1024)); ctx.addLine(to: CGPoint(x: 1104, y: 380)); ctx.strokePath()
     ctx.move(to: CGPoint(x: 0, y: 760)); ctx.addLine(to: CGPoint(x: 1024, y: 760)); ctx.strokePath()
@@ -43,7 +43,7 @@ func draw(size: Int, to url: URL) throws {
     ctx.setFillColor(color(0xF2F4F7)); ctx.fill(CGRect(x: 0, y: 882, width: 1024, height: 10))
 
     // The scorebug: two team rows on a dark card with a soft drop shadow.
-    let card = CGRect(x: 120, y: 150, width: 784, height: 457)
+    let card = CGRect(x: 112, y: 200, width: 800, height: 490)
     let k = card.height / 420
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -18 * k), blur: 48 * k, color: color(0x000000, 0.55))
@@ -51,18 +51,18 @@ func draw(size: Int, to url: URL) throws {
     ctx.restoreGState()
     ctx.saveGState()
     ctx.addPath(CGPath(roundedRect: card, cornerWidth: 64 * k, cornerHeight: 64 * k, transform: nil)); ctx.clip()
-    gradient(ctx, 0x262B33, 0x1B1F25, top: card.maxY, bottom: card.midY)
+    gradient(ctx, 0x262A30, 0x0B0D10, top: card.maxY, bottom: card.midY)
     ctx.restoreGState()
 
     func row(y: CGFloat, team: UInt32, score: String, dim: Bool) {
-        roundedRect(ctx, CGRect(x: card.minX + 56 * k, y: y, width: 40 * k, height: 140 * k), radius: 20 * k,
+        roundedRect(ctx, CGRect(x: card.minX + 56 * k, y: y, width: 52 * k, height: 140 * k), radius: 15 * k,
                     fill: color(team))
         // Name stand-in: a rounded bar, so the icon reads at any size and in any language.
-        roundedRect(ctx, CGRect(x: card.minX + 136 * k, y: y + 46 * k, width: 250 * k, height: 48 * k),
-                    radius: 24 * k, fill: color(0xF2F4F7, dim ? 0.42 : 0.92))
+        roundedRect(ctx, CGRect(x: card.minX + 136 * k, y: y + 46 * k, width: 205 * k, height: 48 * k),
+                    radius: 24 * k, fill: color(0xF2F4F7, dim ? 0.58 : 0.96))
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont(name: "BarlowCondensed-Bold", size: 200 * k)!,
-            .foregroundColor: NSColor(cgColor: color(0xF2F4F7, dim ? 0.55 : 1))!,
+            .foregroundColor: NSColor(cgColor: color(0xF2F4F7, dim ? 0.78 : 1))!,
         ]
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: score, attributes: attributes))
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
@@ -72,25 +72,39 @@ func draw(size: Int, to url: URL) throws {
     row(y: card.minY + 230 * k, team: 0x2563EB, score: "25", dim: false)
     row(y: card.minY + 48 * k, team: 0xF97316, score: "23", dim: true)
 
-    // Live dot with a glow.
-    let d = 108 * k
-    ctx.saveGState()
-    ctx.setShadow(offset: .zero, blur: 40 * k, color: color(0xFF3B30, 0.7))
-    ctx.setFillColor(color(0xFF3B30))
-    ctx.fillEllipse(in: CGRect(x: card.maxX - d / 2 - 10 * k, y: card.maxY - d / 2 + 10 * k, width: d, height: d))
-    ctx.restoreGState()
+    // A dark keyline keeps the live indicator distinct from the court at small sizes.
+    let d = 112 * k
+    let light = CGRect(x: card.maxX - d / 2 - 32 * k, y: card.maxY - d / 2, width: d, height: d)
+    ctx.setFillColor(color(0x0B0D10))
+    ctx.fillEllipse(in: light.insetBy(dx: -14, dy: -14))
+    ctx.setFillColor(color(0xE5372C))
+    ctx.fillEllipse(in: light)
 
     guard let image = ctx.makeImage() else { throw CocoaError(.fileWriteUnknown) }
     let rep = NSBitmapImageRep(cgImage: image)
     try rep.representation(using: .png, properties: [:])!.write(to: url)
 }
 
-let outputs = [
-    root.appendingPathComponent("Assets.xcassets/AppIcon.appiconset/AppIcon.png"),
-    root.appendingPathComponent("WatchAssets.xcassets/AppIcon.appiconset/AppIcon.png"),
+let web = root.appendingPathComponent("../../apps/control-plane/public").standardizedFileURL
+let outputs: [(URL, Int)] = [
+    (root.appendingPathComponent("Assets.xcassets/AppIcon.appiconset/AppIcon.png"), 1024),
+    (root.appendingPathComponent("WatchAssets.xcassets/AppIcon.appiconset/AppIcon.png"), 1024),
+    (root.appendingPathComponent("Assets.xcassets/BrandIcon.imageset/BrandIcon.png"), 288),
+    (web.appendingPathComponent("icon-512.png"), 512),
+    (web.appendingPathComponent("icon-192.png"), 192),
+    (web.appendingPathComponent("apple-touch-icon.png"), 180),
+    (web.appendingPathComponent("favicon-32.png"), 32),
 ]
-for output in outputs {
-    try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try draw(size: 1024, to: output)
+for (output, size) in outputs {
+    try draw(size: size, to: output)
     print("wrote \(output.path)")
 }
+
+// Package all browser sizes in one Windows icon file.
+let ico = Process()
+ico.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+ico.arguments = ["magick", web.appendingPathComponent("icon-512.png").path, "-define",
+                 "icon:auto-resize=48,32,16", web.appendingPathComponent("favicon.ico").path]
+try ico.run()
+ico.waitUntilExit()
+guard ico.terminationStatus == 0 else { fatalError("Install ImageMagick to rebuild favicon.ico") }

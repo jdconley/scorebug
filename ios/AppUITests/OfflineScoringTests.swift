@@ -43,6 +43,7 @@ final class OfflineScoringTests: XCTestCase {
         app.launchEnvironment["SCOREBUG_TEST_RESET"] = reset ? "1" : "0"
         app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
         app.launch()
+        if reset { acceptAdultTerms(app) }
         return app
     }
 
