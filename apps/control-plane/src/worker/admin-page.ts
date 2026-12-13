@@ -121,6 +121,61 @@ export const adminCallback: AdminCallback = async (c, state, outcome) => {
 export function adminRoutes() {
   const app = new Hono<AppEnv>();
 
+  app.post('/moderate/:teamId', async (c) => {
+    const admin = await adminPerson(c);
+    if (!admin || c.req.header('origin') !== new URL(c.env.PUBLIC_URL).origin)
+      return refused(c, 'Administrator access required.');
+    const teamId = c.req.param('teamId');
+    const dir = c.var.directory;
+    const team = await dir.team(teamId);
+    if (!team) return c.notFound();
+    const { action, person } = await c.req.parseBody();
+    const db = c.env.DB;
+    if (action === 'resolve') {
+      await db.prepare('DELETE FROM safety_reports WHERE team_id=?').bind(teamId).run();
+    } else if (action === 'pause' || action === 'resume') {
+      if (action === 'resume') {
+        // An orphaned team can resume after an adult member has confirmed their age.
+        await db
+          .prepare(
+            `UPDATE memberships SET role='owner' WHERE team_id=?1 AND
+          NOT EXISTS(SELECT 1 FROM memberships WHERE team_id=?1 AND role='owner') AND
+          person_id=(SELECT m.person_id FROM memberships m JOIN people p ON m.person_id=p.id
+          WHERE m.team_id=?1 AND p.age_band='adult' AND p.suspended_at IS NULL ORDER BY m.created_at,m.person_id LIMIT 1)`,
+          )
+          .bind(teamId)
+          .run();
+        if (
+          !(await db
+            .prepare(
+              `SELECT 1 FROM memberships m JOIN people p ON m.person_id=p.id
+          WHERE m.team_id=? AND m.role='owner' AND p.age_band='adult' AND p.suspended_at IS NULL`,
+            )
+            .bind(teamId)
+            .first())
+        )
+          return refused(c, 'An eligible adult owner is required.');
+      }
+      await db
+        .prepare('UPDATE teams SET paused_at=? WHERE id=?')
+        .bind(action === 'pause' ? dir.now() : null, teamId)
+        .run();
+      if (action === 'pause') await c.env.TEAM.getByName(teamId).stopForReview(teamId);
+    } else if (
+      (action === 'suspend' || action === 'restore') &&
+      typeof person === 'string' &&
+      person !== admin.person.id &&
+      (await dir.membership(teamId, person))
+    ) {
+      await db
+        .prepare('UPDATE people SET suspended_at=? WHERE id=?')
+        .bind(action === 'suspend' ? dir.now() : null, person)
+        .run();
+      if (action === 'suspend') await c.env.TEAM.getByName(teamId).stopForReview(teamId);
+    } else return refused(c, 'Invalid action.');
+    return c.redirect('/admin', 303);
+  });
+
   app.get('/', async (c) => {
     const admin = await adminPerson(c);
     if (!admin) {
@@ -137,6 +192,19 @@ export function adminRoutes() {
       return c.redirect(`/v1/auth/google/start?${query}`, 302);
     }
     const teams = await c.var.directory.teamsWithCounts();
+    const { results: reports } = await c.env.DB.prepare(
+      'SELECT team_id,reason,reported_at FROM safety_reports ORDER BY reported_at',
+    ).all<{ team_id: string; reason: string; reported_at: number }>();
+    const { results: members } = await c.env.DB.prepare(
+      `SELECT m.team_id,p.id,p.name,p.suspended_at,m.role FROM memberships m JOIN people p ON p.id=m.person_id
+      ORDER BY m.team_id,m.role DESC`,
+    ).all<{
+      team_id: string;
+      id: string;
+      name: string | null;
+      suspended_at: number | null;
+      role: string;
+    }>();
     const date = (iso: string) => iso.slice(0, 10);
     return respond(
       c,
@@ -145,6 +213,10 @@ export function adminRoutes() {
         'Scorebug admin',
         html`<h1>Scorebug admin</h1>
           <p class="lede">Signed in as ${admin.email}</p>
+          <section>
+            <h2>Open reports (${reports.length})</h2>
+            ${reports.map((r) => html`<p><a href="#team-${r.team_id}">${teams.find((t) => t.id === r.team_id)?.name}</a> · ${r.reason} · ${new Date(r.reported_at).toISOString()}</p>`)}
+          </section>
           <section>
             <h2>Teams (${teams.length})</h2>
             ${
@@ -158,6 +230,7 @@ export function adminRoutes() {
                         <th>Members</th>
                         <th>Owners</th>
                         <th>Created</th>
+                        <th>Safety</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -169,6 +242,36 @@ export function adminRoutes() {
                             <td>${team.members}</td>
                             <td>${team.owners}</td>
                             <td>${date(team.createdAt)}</td>
+                            <td id="team-${team.id}">
+                              <details>
+                                <summary>
+                                  ${team.paused ? 'Paused' : 'Review'} · ${team.slug}
+                                </summary>
+                                <form method="post" action="/admin/moderate/${team.id}">
+                                  <button name="action" value="${team.paused ? 'resume' : 'pause'}">
+                                    ${team.paused ? 'Resume team' : 'Hide team and stop stream'}
+                                  </button>
+                                  <button name="action" value="resolve">
+                                    Clear reviewed reports
+                                  </button>
+                                </form>
+                                ${members
+                                  .filter((m) => m.team_id === team.id)
+                                  .map(
+                                    (m) =>
+                                      html` <form method="post" action="/admin/moderate/${team.id}">
+                                        <p>${m.name ?? 'Unnamed'} · ${m.role} · ${m.id}</p>
+                                        <input type="hidden" name="person" value="${m.id}" />
+                                        <button
+                                          name="action"
+                                          value="${m.suspended_at ? 'restore' : 'suspend'}"
+                                        >
+                                          ${m.suspended_at ? 'Restore account' : 'Suspend account and stop this stream'}
+                                        </button>
+                                      </form>`,
+                                  )}
+                              </details>
+                            </td>
                           </tr>`,
                       )}
                     </tbody>

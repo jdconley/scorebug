@@ -6,6 +6,13 @@ import XCTest
 /// tour and the store media tests: who the stand-in Google signs in as, and team setup (two read
 /// the team code and ID from the app).
 extension XCTestCase {
+    func acceptAdultTerms(_ app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["age.adult"].waitForExistence(timeout: 15))
+        app.buttons["age.adult"].tap()
+        app.buttons["age.accept"].tap()
+        XCTAssertTrue(app.buttons["welcome.join"].waitForExistence(timeout: 15))
+    }
+
     var localWorker: URL {
         URL(string: ProcessInfo.processInfo.environment["SCOREBUG_TEST_API_URL"] ?? "http://127.0.0.1:8787")!
     }
@@ -26,7 +33,7 @@ extension XCTestCase {
         while location.scheme != "scorebug" { location = try redirect(location) }
         let ticket = try XCTUnwrap(URLComponents(url: location, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "ticket" }?.value,
                                    "sign-in for \(email) ended at \(location)")
-        let session = try request("POST", "/v1/auth/session", body: ["ticket": ticket, "verifier": verifier])
+        let session = try request("POST", "/v1/auth/session", body: ["ticket": ticket, "verifier": verifier, "adultAcceptance": true])
         let token = try XCTUnwrap(session["token"] as? String)
         if let invite { _ = try call("POST", "/v1/team-invites/accept", token: token, body: ["code": invite]) }
         return token

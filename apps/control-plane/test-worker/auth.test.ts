@@ -20,6 +20,7 @@ it('full sign-in issues a session', async () => {
   expect(`${redirect.protocol}//${redirect.host}`).toBe('scorebug://auth');
   expect(redirect.searchParams.get('status')).toBe('ok');
   const session = await h.json('/v1/auth/session', {
+    adultAcceptance: true,
     ticket: redirect.searchParams.get('ticket'),
     verifier,
     deviceName: 'iPhone',
@@ -95,9 +96,19 @@ it('ticket is single use', async () => {
   const { verifier, challenge } = await pkce();
   const { redirect } = await h.callback('coach@example.com', { challenge });
   const ticket = redirect.searchParams.get('ticket');
-  const first = await h.json('/v1/auth/session', { ticket, verifier, deviceName: 'iPhone' });
+  const first = await h.json('/v1/auth/session', {
+    adultAcceptance: true,
+    ticket,
+    verifier,
+    deviceName: 'iPhone',
+  });
   expect(first.status).toBe(200);
-  const second = await h.json('/v1/auth/session', { ticket, verifier, deviceName: 'iPhone' });
+  const second = await h.json('/v1/auth/session', {
+    adultAcceptance: true,
+    ticket,
+    verifier,
+    deviceName: 'iPhone',
+  });
   expect(second.status).toBe(401);
   expect(await second.json()).toEqual({ error: 'ticket_invalid' });
 });
@@ -107,6 +118,7 @@ it('ticket needs the matching verifier', async () => {
   const other = await pkce();
   const { redirect } = await h.callback('coach@example.com', { challenge });
   const response = await h.json('/v1/auth/session', {
+    adultAcceptance: true,
     ticket: redirect.searchParams.get('ticket'),
     verifier: other.verifier,
     deviceName: 'iPhone',
@@ -120,6 +132,7 @@ it('ticket expires after 2 minutes', async () => {
   const { redirect } = await h.callback('coach@example.com', { challenge });
   h.clock.now += 121_000;
   const response = await h.json('/v1/auth/session', {
+    adultAcceptance: true,
     ticket: redirect.searchParams.get('ticket'),
     verifier,
     deviceName: 'iPhone',

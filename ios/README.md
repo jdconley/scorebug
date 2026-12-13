@@ -1,10 +1,10 @@
-# Scorebug iOS
+# Scorebug Live for iOS
 
-The iPhone app films a volleyball match, keeps score and streams it live to YouTube with the score
-burned onto the video. It embeds an Apple Watch app for scoring from the wrist. `Project.yml`
-(XcodeGen) defines these targets:
+The iPhone and iPad app films volleyball, keeps score and streams to a team watch link with
+a scoreboard on the video. YouTube is optional. The iPhone app includes Apple Watch scoring.
+`Project.yml` (XcodeGen) defines these targets:
 
-- **Scorebug**: the iPhone app, bundle `live.scorebug.app`. iOS 17 or later.
+- **Scorebug**: the iPhone and iPad app, bundle `live.scorebug.app`. iOS 17 or later.
 - **ScorebugWatch**: the Watch app, embedded in the iPhone app. watchOS 10 or later.
 - **ScorebugModelTests**: macOS unit tests for the app's view models, capture, streaming and
   recording (`AppModelTests` and `FilmModelTests`). No simulator needed.
@@ -25,7 +25,10 @@ The app talks to the hosted service at `https://scorebug.live`, the Worker in
 `apps/control-plane/src/worker`. The app never says home or away: the match editor and the
 scoring screens use Team 1, Team 2 and the team names.
 
-1. **Welcome.** No sign-in wall. The first time, the app makes a device account for this phone: App
+1. **Welcome.** The app checks age before signup, including for invitation links. Under 13
+   can watch on the web with an adult. Ages 13–17 need a signed-in parent or legal guardian to
+   issue a code in Settings → Parent permissions. Teens can join teams and score. Adults can also
+   manage teams, edit schedules, film, broadcast and connect services. After acceptance, App
    Attest proves to the Worker it's the real app on a real iPhone, and the session token goes in the
    Keychain. **Create a team** and **Join a team** work at once; Join takes a team invite code (and
    asks the name teammates will see) or a six-character code to score one match. **Sign in** (Sign
@@ -40,7 +43,7 @@ scoring screens use Team 1, Team 2 and the team names.
    every state (a 16:9 live poster tile with play glyph while live that opens the full-screen
    `/:slug/player` stream viewer, or the team's crest tile when off that opens the watch link
    sheet; the team's `scorebug.live/<slug>` link; and a Share circle), and then the camera phone
-   row while running (or **Open camera** when no camera is connected yet) or **Start stream** (any
+   row while running (or **Open camera** when no camera is connected yet) or **Start stream** (adult
    member) while off. Tap the status row (or active camera row) for the stream's details: **Open
    camera** / **Take over camera**, **Also on YouTube**, **Show camera between matches**, **Add 2
    hours** and **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
@@ -50,9 +53,9 @@ scoring screens use Team 1, Team 2 and the team names.
    end. **Score** and **Camera** stay at the bottom edge.
 3. **Team.** Tap the people button on Home. Near the top, **Watch link** shows the team's permanent
    `scorebug.live/<slug>` URL, a scannable QR code (tap for the full-screen sheet), **Share** and
-   (for owners) **Change link**. Below, the owner connects the team's YouTube channel once with
+   (for owners) **Change link**. Below, the owner can optionally connect a YouTube channel with
    **Connect a YouTube channel**, and can switch channels, **Reconnect YouTube**, or **Check
-   again** while a new channel waits out YouTube's 24 hours before it can stream. Members go live
+   again** while a new channel waits out YouTube's 24 hours before it can stream. Adult members go live
    on that channel with no YouTube setup of their own. The owner also renames the team, invites
    people (**Invite people**, by email or with a link and an eight-character code), revokes invites
    and removes members. Anyone can **Leave team**.
@@ -62,7 +65,7 @@ scoring screens use Team 1, Team 2 and the team names.
 5. **Match editor.** Team 1 starts as your team. Set each team's name, short name (up to 8
    characters, filled in from the name) and color, an optional time, court and tournament (the
    latest match's tournament to start), the format (best of 3 or best of 5, starting from the team's
-   latest) and the scorebug style on the stream (Bar, Lower third or Set card). **Add to schedule**
+   latest) and the scoreboard style on the stream (Bar, Lower third or Set card). **Add to schedule**
    or **Start now** (scores it on this phone and puts it on air). An upcoming match opens the same
    editor with **Save changes** and **Delete match**.
 6. **Camera (landscape).** Opening it makes this phone the team's camera (a relaunch resumes the

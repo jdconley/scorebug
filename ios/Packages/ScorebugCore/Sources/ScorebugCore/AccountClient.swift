@@ -16,11 +16,11 @@ extension MatchHTTPClient {
 
     /// Makes a device account from an App Attest attestation of `keyId` (base64), whose client
     /// data hash is SHA-256 of `challenge`. A 401 means attest again with a fresh challenge.
-    public func createDeviceAccount(challenge: String, keyId: String, attestation: Data, deviceName: String) async throws -> SignedIn {
-        struct Request: Encodable { let challenge: String; let keyId: String; let attestation: String; let deviceName: String? }
+    public func createDeviceAccount(challenge: String, keyId: String, attestation: Data, deviceName: String, enrollment: AgeEnrollment) async throws -> SignedIn {
+        struct Request: Encodable { let challenge: String; let keyId: String; let attestation: String; let enrollment: AgeEnrollment; let deviceName: String? }
         return try await send(root: ["auth"], path: ["device"], method: "POST", token: nil,
                               body: JSONEncoder().encode(Request(challenge: challenge, keyId: keyId,
-                                                                 attestation: attestation.base64EncodedString(),
+                                                                 attestation: attestation.base64EncodedString(), enrollment: enrollment,
                                                                  deviceName: Self.deviceLabel(deviceName))))
     }
 
@@ -150,5 +150,32 @@ extension MatchHTTPClient {
         struct Request: Encodable { let code: String }
         return try await send(root: ["team-invites"], path: ["accept"], method: "POST", token: token,
                               body: JSONEncoder().encode(Request(code: code)))
+    }
+}
+
+extension MatchHTTPClient {
+    public func confirmAccess(_ enrollment: AgeEnrollment, token: String) async throws -> Person {
+        struct Response: Decodable { let person: Person }
+        let response: Response = try await send(root: ["me"], path: ["access"], method: "POST", token: token,
+                                                body: JSONEncoder().encode(enrollment))
+        return response.person
+    }
+
+    public func guardianCode(token: String) async throws -> String {
+        struct Response: Decodable { let code: String }
+        let response: Response = try await send(root: ["me"], path: ["approvals", "code"], method: "POST", token: token,
+                                                body: JSONEncoder().encode(["guardianConsent": true]))
+        return response.code
+    }
+
+    public func approvals(token: String) async throws -> [TeenApproval] {
+        struct Response: Decodable { let teens: [TeenApproval] }
+        let response: Response = try await send(root: ["me"], path: ["approvals", "teens"], token: token)
+        return response.teens
+    }
+
+    public func withdrawApproval(teen: String?, token: String) async throws {
+        let path = teen.map { ["approvals", "teens", $0] } ?? ["approvals", "code"]
+        let _: NoContent = try await send(root: ["me"], path: path, method: "DELETE", token: token)
     }
 }

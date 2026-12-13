@@ -29,6 +29,79 @@ final class AccountScreensTests: XCTestCase {
         }
     }
 
+    func testTeenAndChildAccess() throws {
+        let parent = try apiSignIn("guardian-\(UUID().uuidString)@example.com", name: "Parent")
+        let consent = try call("POST", "/v1/me/approvals/code", token: parent, body: ["guardianConsent": true])
+        let code = try XCTUnwrap(consent["code"] as? String)
+        let app = XCUIApplication()
+        app.launchEnvironment["SCOREBUG_TEST_RESET"] = "1"
+        app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
+        app.launch()
+        XCTAssertTrue(app.buttons["age.child"].waitForExistence(timeout: 10))
+        shot("age-selection")
+        app.buttons["age.child"].tap()
+        XCTAssertTrue(app.staticTexts["The app is for ages 13 and up."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["welcome.join"].exists)
+        app.terminate()
+        app.launchEnvironment["SCOREBUG_TEST_RESET"] = "0"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["The app is for ages 13 and up."].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["age.adult"].exists)
+        app.terminate()
+        app.launchEnvironment["SCOREBUG_TEST_RESET"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["age.teen"].waitForExistence(timeout: 10))
+        app.buttons["age.teen"].tap()
+        shot("age-permission")
+        let field = app.textFields["age.code"]
+        field.tap()
+        field.typeText(code + "\n")
+        app.buttons["age.accept"].tap()
+        XCTAssertTrue(app.buttons["welcome.join"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["welcome.createTeam"].exists)
+        let team = try call("POST", "/v1/teams", token: parent, body: ["name": "Wildcats"])
+        let id = try XCTUnwrap((team["team"] as? [String: Any])?["id"] as? String)
+        _ = try call("POST", "/v1/teams/\(id)/matches", token: parent, body: [
+            "id": UUID().uuidString, "deviceId": "guardian-phone", "start": false,
+            "teams": ["home": ["name": "Wildcats", "color": "#2563eb"],
+                      "away": ["name": "Mustangs", "color": "#f97316"]],
+            "rules": ["bestOf": 3, "pointsToWin": 25, "decidingPointsToWin": 15, "winBy": 2, "pointCap": NSNull()]
+        ])
+        let invite = try call("POST", "/v1/teams/\(id)/invites", token: parent, body: [:])
+        app.buttons["welcome.join"].tap()
+        let input = app.textFields["join.code"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.typeText(try XCTUnwrap(invite["code"] as? String))
+        app.textFields["join.name"].typeText("Sam\n")
+        XCTAssertTrue(app.buttons["schedule.score"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["schedule.camera"].exists)
+        XCTAssertFalse(app.buttons["schedule.startStream"].exists)
+        XCTAssertFalse(app.buttons["schedule.addMatch"].exists)
+        XCTAssertFalse(app.buttons["home.recordings"].exists)
+        shot("age-teen")
+        app.buttons["schedule.score"].tap()
+        XCTAssertTrue(app.buttons["scorer.startMatch"].waitForExistence(timeout: 10))
+        app.buttons["scorer.startMatch"].tap()
+        XCTAssertTrue(app.buttons["score.left"].waitForExistence(timeout: 10))
+        app.buttons["score.left"].tap()
+        var scored = false
+        for _ in 0..<10 {
+            let schedule = try request("GET", "/v1/teams/\(id)/schedule", token: parent)
+            let matches = try XCTUnwrap(schedule["matches"] as? [[String: Any]])
+            let score = try XCTUnwrap(matches.first?["score"] as? [String: Int])
+            if score["home"] == 1 { scored = true; break }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertTrue(scored, "the point reached the team's schedule")
+        let list = try request("GET", "/v1/me/approvals/teens", token: parent)
+        let teens = try XCTUnwrap(list["teens"] as? [[String: Any]])
+        let teen = try XCTUnwrap(teens.first?["id"] as? String)
+        _ = try request("DELETE", "/v1/me/approvals/teens/\(teen)", token: parent)
+        XCTAssertTrue(app.textFields["age.code"].waitForExistence(timeout: 38))
+        XCTAssertFalse(app.buttons["score.left"].exists)
+        XCTAssertFalse(app.buttons["age.adult"].exists)
+    }
+
     func testFirstRunAndAccount() throws {
         // A coach's team to join by code.
         let suffix = String(Int(Date().timeIntervalSince1970))
@@ -43,8 +116,10 @@ final class AccountScreensTests: XCTestCase {
         app.launchEnvironment["SCOREBUG_TEST_RESET"] = "1"
         app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
         app.launch()
+        acceptAdultTerms(app)
 
         XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["welcome.privacy"].exists)
         shot("a01-welcome")
 
         app.buttons["welcome.signIn"].tap()
@@ -74,6 +149,7 @@ final class AccountScreensTests: XCTestCase {
         settings.tap()
         let google = app.buttons["signIn.google"]
         XCTAssertTrue(google.waitForExistence(timeout: 5))
+        for page in ["support", "privacy", "terms"] { XCTAssertTrue(app.descendants(matching: .any)["settings.\(page)"].exists) }
         shot("a06-settings-device-only")
 
         // Settings › AI agent: a device account is asked to sign in first, and links from there.
@@ -100,12 +176,20 @@ final class AccountScreensTests: XCTestCase {
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["settings.signOut"].waitForExistence(timeout: 20))
+        app.buttons["settings.guardian"].tap()
+        XCTAssertTrue(app.buttons["guardian.create"].waitForExistence(timeout: 5))
+        app.buttons["guardian.create"].tap()
+        app.alerts.buttons["Approve"].tap()
+        XCTAssertTrue(app.buttons["Cancel code"].waitForExistence(timeout: 10))
+        app.buttons["Cancel code"].tap()
+        XCTAssertTrue(app.buttons["guardian.create"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         shot("a11-settings-signed-in")
         app.swipeUp()
         shot("a12-settings-signed-in-end")
 
         app.buttons["settings.signOut"].tap()
         app.sheets.buttons["Sign out"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 15), "a fresh device account, back to Welcome")
+        XCTAssertTrue(app.buttons["age.adult"].waitForExistence(timeout: 15), "sign-out returns to age selection")
     }
 }

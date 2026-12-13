@@ -2,7 +2,7 @@
 // handling changes (what's stored, who processes it, how long it's kept), update these too.
 import { html } from 'hono/html';
 
-export const LEGAL_UPDATED = 'December 9, 2026';
+export const LEGAL_UPDATED = 'December 12, 2026';
 
 const GOOGLE_PRIVACY = 'https://policies.google.com/privacy';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';
@@ -13,27 +13,47 @@ export const privacyBody = (contact: string) => html`
   <h1>Privacy policy</h1>
   <p class="muted">Last updated ${LEGAL_UPDATED}</p>
   <p>
-    Scorebug is an iPhone app and web service at scorebug.live that streams volleyball matches to
-    YouTube with the score on screen. Conley Chaos LLC ("we") runs it. This policy explains what
-    Scorebug collects, why, and how to have it removed.
+    Scorebug Live ("Scorebug") is an app and web service at scorebug.live for streaming volleyball
+    with the score on screen. Conley Chaos LLC ("we") runs it. This policy explains what Scorebug
+    collects, why, and how to have it removed.
   </p>
 
   <h2>What we collect</h2>
   <ul>
     <li>
-      <strong>Your account.</strong> Scorebug makes an account on your iPhone without asking you
-      anything; your iPhone proves to us it's running the real app (Apple's App Attest), and we keep
-      only a random key ID for that. If you sign in with Apple or Google, we receive and keep your
-      name, email address, profile picture link, and Apple or Google account ID. With Apple, the
-      email can be a private relay address. The name you type into Scorebug is kept too.
+      <strong>Your account.</strong> Scorebug creates a device account after the age and permission
+      steps. Apple's App Attest verifies the app. We retain the key ID to prevent reuse. If you sign
+      in with Apple or Google, we receive and keep your name, email address, profile picture link,
+      and Apple or Google account ID. With Apple, the email can be a private relay address. The name
+      you type into Scorebug is kept too.
+    </li>
+    <li>
+      <strong>Age and permissions.</strong> We use an age group to set permissions. Where required
+      on supported devices we ask Apple for an age range. Elsewhere we ask you to choose a group. We
+      store the account’s age band (13–17 or 18+), acceptance time and, for an approved teen, the
+      approving account ID. We don’t request a birth date or identity document. An under-13
+      selection stays on this device and stops signup. A parent code works once for 15 minutes. We
+      store only a keyed hash, replacing it when a new code is issued and removing used or cancelled
+      codes immediately. Our daily cleanup removes expired codes.
     </li>
     <li>
       <strong>Team and match data.</strong> Team names, colors and members, invites you send,
-      matches, scores, and the names of the devices you sign in on.
+      matches, scores and the names of the devices you use.
+    </li>
+    <li>
+      <strong>Device and stream health.</strong> A random ID for the app installation tells us which
+      device is filming or keeping score. We keep the latest camera reports, including video
+      quality, network delays, dropped packets and thermal state, to show stream health.
     </li>
     <li>
       <strong>YouTube connection.</strong> When you connect a YouTube channel, we keep the channel's
       ID and name and the OAuth tokens Google issues for it. Refresh tokens are stored encrypted.
+    </li>
+    <li>
+      <strong>Safety reports.</strong> A report through the team page records the team, reason and
+      time. It does not ask for the viewer’s name, email or footage. We clear reports after review
+      or team deletion. Our daily cleanup removes reports older than 30 days. If you email us, we
+      receive your address and whatever details you include to respond to your request.
     </li>
     <li>
       <strong>Service logs.</strong> Cloudflare, which hosts Scorebug, processes your IP address to
@@ -65,11 +85,15 @@ export const privacyBody = (contact: string) => html`
 
   <h2>Video and team pages</h2>
   <p>
-    Video from your iPhone goes to Cloudflare, which adds the scoreboard and sends the stream to
-    your team's unlisted watch page at scorebug.live and, if you connected one, to YouTube. Scorebug
-    doesn't keep your video: temporary Stream recordings used for live playback on the team page are
-    deleted automatically after the stream ends. YouTube keeps its broadcast according to your
-    channel's settings.
+    When you stream, the video and microphone audio go to Cloudflare. Scorebug adds the scoreboard
+    and sends the stream to your team's unlisted watch page at scorebug.live. Cloudflare makes
+    temporary recordings for playback. We automatically request deletion after the stream ends and
+    retry if a recording is still processing. If you connect a YouTube channel, the stream is also
+    broadcast publicly there. YouTube keeps that broadcast according to your channel settings.
+  </p>
+  <p>
+    The clean match recordings saved to Photos are separate. Scorebug uses Photos access to save,
+    find, play, share or delete those recordings at your request.
   </p>
   <p>
     Each team has an unlisted watch page (marked <code>noindex</code> so search engines don't list
@@ -84,10 +108,13 @@ export const privacyBody = (contact: string) => html`
 
   <h2>Sharing</h2>
   <p>
-    We don't sell your data or share it for advertising. It goes only to the services that run
-    Scorebug: Cloudflare (hosting and video), Apple (sign-in) and Google (sign-in and YouTube).
-    Members of a team see each other's names, email addresses and pictures, and the team's matches.
-    We'd disclose data if the law required it.
+    We don't sell your data or share it for advertising. We use Cloudflare for hosting and video,
+    Apple for app verification and sign-in, and Google for sign-in and YouTube. If you authorize an
+    AI agent, it can see teams and matches or manage upcoming matches according to the permissions
+    you grant. The agent provider's privacy policy applies to the data you share with it. Team
+    members see names, team roles and match details. Adult members can see other adults’ email
+    addresses. Teen email addresses are hidden from the team roster. A parent can see the name and
+    approval time of each account they authorized. We'd disclose data if the law required it.
   </p>
 
   <h2>Removing access and deleting your data</h2>
@@ -100,7 +127,9 @@ export const privacyBody = (contact: string) => html`
       YouTube connections and Sign in with Apple's access, disconnect any AI agents, and stop any
       match streaming to your channel. Teams only you are on are deleted with their matches; on
       teams with other people you're removed, and if you were the only owner, the longest-standing
-      member becomes owner. Recordings on your iPhone stay there until you delete them.
+      eligible adult becomes owner. Without a successor, the team pauses. Deleting an approving
+      adult account withdraws its permissions. Teen accounts remain available for deletion.
+      Recordings on your iPhone stay there until you delete them.
     </li>
     <li>
       Remove Scorebug's access to your Google account and YouTube channel at any time at
@@ -119,9 +148,21 @@ export const privacyBody = (contact: string) => html`
 
   <h2>Children</h2>
   <p>
-    Scorebug accounts are for adults: coaches, parents and team staff. The service isn't directed to
-    children under 13, and we don't knowingly collect their personal information. Players appear in
-    the video you stream; see the <a href="/terms">terms</a> for your responsibilities.
+    The app is for people aged 13 and up. A teen needs approval from a signed-in parent or legal
+    guardian before joining or scoring. Use Settings → Parent permissions to withdraw access. This
+    removes the guardian link and stops further team and scoring requests. It does not delete
+    existing scores or the account. We keep the age band and acceptance time until account deletion.
+    A teen can delete the account even after permission is withdrawn.
+  </p>
+  <p>
+    We don’t direct the service to children under 13 or knowingly accept accounts from them. They
+    may watch with a parent or guardian on the web without an account. Viewing still involves the
+    hosting services and logs described above. An embedded YouTube player may exchange device and
+    playback information with Google. Players of any age may appear in video or audio provided by an
+    adult. See the <a href="/terms">filming rules</a>. To report an underage account or request
+    removal of a child’s information, email <a href="mailto:${contact}">${contact}</a> with the team
+    link and time, without footage. We’ll review the report and remove any confirmed under-13
+    account.
   </p>
 
   <h2>Security and changes</h2>
@@ -138,9 +179,9 @@ export const termsBody = (contact: string) => html`
   <h1>Terms of service</h1>
   <p class="muted">Last updated ${LEGAL_UPDATED}</p>
   <p>
-    These terms cover the Scorebug app and the service at scorebug.live, run by Conley Chaos LLC
-    ("we"). By using Scorebug you agree to them. Scorebug's source code is open under the MIT
-    license; these terms are about the hosted service.
+    These terms cover the Scorebug Live app ("Scorebug") and the service at scorebug.live, run by
+    Conley Chaos LLC ("we"). By using Scorebug you agree to them. Scorebug's source code is open
+    under the MIT license; these terms are about the hosted service.
   </p>
 
   <h2>A free service</h2>
@@ -151,11 +192,30 @@ export const termsBody = (contact: string) => html`
     miss.
   </p>
 
-  <h2>Your account</h2>
+  <h2 id="age">Age and permission</h2>
   <p>
-    Scorebug makes your account on your iPhone; you can link Apple or Google to it. You must be at
-    least 18. You're responsible for what happens under your account and on teams you own, including
-    who you invite.
+    You must be at least 13 to use the app or have a Scorebug account, including a device account or
+    an account used only to score with a match code. Give accurate age information. Do not share
+    your account, impersonate a guardian or bypass permission checks. Apple or Google sign-in is
+    optional for scorers.
+  </p>
+  <p>
+    If you are 13–17, a parent or legal guardian aged 18 or older must approve your account, agree
+    to these terms for you and supervise your use. With permission you may join a team, see its
+    matches and video, and keep score on a phone, tablet or paired Apple Watch. A parent or guardian
+    who issues a permission code confirms their authority, accepts these responsibilities and agrees
+    to the data use described in our <a href="/privacy">privacy policy</a>. Share the code only with
+    your teen. Permission can be withdrawn in Settings → Parent permissions.
+  </p>
+  <p>
+    You must be at least 18 to create, own or manage a team, edit schedules, invite scorers, operate
+    the camera, record, start or manage a live stream, connect YouTube or authorize an AI agent.
+    Team owners are responsible for who they invite. You are responsible for your account.
+  </p>
+  <p>
+    People of any age may watch shared team links in a browser without an account. Children under 13
+    must watch with a parent or legal guardian. A player appearing in an adult’s broadcast does not
+    need an account.
   </p>
 
   <h2>Your right to stream</h2>
@@ -163,14 +223,21 @@ export const termsBody = (contact: string) => html`
     You're responsible for having the right to film and stream what you point Scorebug at. That
     includes following the rules of the gym, venue, league or tournament, getting consent from
     parents or guardians where it's needed to show minors, and respecting anyone who asks not to be
-    filmed. You're responsible for everything you stream, including music or other content in it.
+    filmed. Obtain all required permissions for both teams before you record or share video or
+    audio. Stop filming if permission is withdrawn. Never film private spaces or include children’s
+    contact details or other sensitive information in team names or schedules. You're responsible
+    for everything you stream, including music or other content in it.
   </p>
 
   <h2>YouTube</h2>
   <p>
-    Streams go to your own YouTube channel, under your control. When you use Scorebug with YouTube
-    you agree to the <a href="${YOUTUBE_TERMS}">YouTube Terms of Service</a> and are responsible for
-    your channel's settings, such as audience and visibility. See the
+    Anyone with your team link can see its schedule, scores and live stream. If you connect a
+    YouTube channel, streams also appear publicly there. When you use Scorebug with YouTube you
+    agree to the <a href="${YOUTUBE_TERMS}">YouTube Terms of Service</a> and are responsible for
+    your channel's settings, such as audience and visibility. Follow
+    <a href="https://support.google.com/youtube/answer/2853834">YouTube’s rules for minors</a>.
+    YouTube may restrict streams featuring children under 16 without an adult visibly present. If
+    you cannot meet those rules, disconnect YouTube before going live. See the
     <a href="/privacy">privacy policy</a> for how Scorebug uses YouTube.
   </p>
 
@@ -184,6 +251,15 @@ export const termsBody = (contact: string) => html`
       aren't yours.
     </li>
   </ul>
+
+  <h2>Reporting a concern</h2>
+  <p>
+    Use the flag in the player or Report a concern on the team’s watch page. For an urgent takedown
+    or to report an account, email <a href="mailto:${contact}">${contact}</a> with the team link and
+    time. Do not send footage of children. We may hide a team page, stop a broadcast or suspend an
+    account while we review the report. Contact us to request a review. If someone is in immediate
+    danger, contact local emergency services.
+  </p>
 
   <h2>Ending access</h2>
   <p>

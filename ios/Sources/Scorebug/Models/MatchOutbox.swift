@@ -86,6 +86,9 @@ import ScorebugCore
         }
     }
 
+    /// Reopen logs with the next account session. Queued scores stay on disk.
+    func releaseSession() { logs.removeAll() }
+
     /// Every log and cached schedule, for a reset.
     func removeAll() {
         logs = [:]

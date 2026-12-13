@@ -59,6 +59,7 @@ const STYLE = raw(`${TOKENS}
   header.site .wrap { display: flex; align-items: center; gap: 12px; height: 64px; }
   .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none;
     font: 700 26px/1 var(--display); letter-spacing: 0.04em; text-transform: uppercase; }
+  .brand b { color: var(--live); }
   .brand img { width: 34px; height: 34px; border-radius: 8px; }
   main { padding: 36px 0 56px; }
   h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.05;
@@ -184,6 +185,7 @@ export function page(
             ? html`<meta name="robots" content="noindex, nofollow" />`
             : html`<link rel="canonical" href="${canonical}" />`
         }
+        <meta property="og:site_name" content="Scorebug Live" />
         <meta property="og:title" content="${opts.title}" />
         <meta property="og:description" content="${opts.description}" />
         <meta property="og:image" content="${c.env.PUBLIC_URL}/media/stream.jpg" />
@@ -195,7 +197,9 @@ export function page(
         <header class="site">
           <div class="wrap">
             <a class="brand" href="/"
-              ><img src="/icon-192.png" alt="" width="34" height="34" />Scorebug</a
+              ><img src="/icon-192.png" alt="" width="34" height="34" /><span
+                >Scorebug <b>Live</b></span
+              ></a
             >
           </div>
         </header>
@@ -217,7 +221,7 @@ export function page(
 function appStoreButton(c: Context<AppEnv>) {
   const url = c.env.APP_STORE_URL?.trim();
   return url
-    ? html`<a class="button" href="${url}">Get Scorebug on the App Store</a>`
+    ? html`<a class="button" href="${url}">Get Scorebug Live on the App Store</a>`
     : html`<span class="button secondary soon">Coming soon to the App Store</span>`;
 }
 
@@ -274,19 +278,19 @@ const home = (c: Context<AppEnv>) =>
   page(
     c,
     {
-      title: 'Scorebug: live volleyball on YouTube, with the score on screen',
+      title: 'Scorebug Live · Volleyball streaming and scoring',
       description:
-        'Film youth volleyball on your iPhone, keep score on the phone, an Apple Watch or a second phone, and stream to YouTube with the score on screen.',
+        'Stream volleyball with the score on screen. Share one team watch link, score from your iPhone or Apple Watch and save each match to Photos.',
       path: '/',
     },
-    html`<h1>Your games, live on YouTube, score on screen</h1>
+    html`<h1>Live volleyball with the score on screen</h1>
       <p class="lede">
-        Scorebug streams youth volleyball from an iPhone to your team's YouTube channel, with a live
-        scoreboard on the video.
+        Film from courtside with Scorebug Live. Give families one link to bookmark for your whole
+        season. They can check the schedule and watch every match in a browser.
       </p>
       <figure>
-        ${clip('stream', 'A volleyball court on a YouTube stream, with the Scorebug scoreboard counting up to 25–22', 1280, 720)}
-        <figcaption>What your family sees on YouTube: the score is part of the video.</figcaption>
+        ${clip('stream', 'A volleyball court on the team stream, with the Scorebug scoreboard counting up to 25–22', 1280, 720)}
+        <figcaption>Viewers see the score on the video. Your recording stays clean.</figcaption>
       </figure>
       <div class="actions">${appStoreButton(c)}</div>
       <ol class="steps">
@@ -295,11 +299,11 @@ const home = (c: Context<AppEnv>) =>
           <div>
             <h3>Film on your iPhone</h3>
             <p>
-              Set the phone on a tripod courtside, name the teams and press the shutter. Use any
-              lens or zoom, in 1080p or 4K. Every match is also recorded on the phone.
+              Add your matches to the schedule. Tap Start stream, open Camera and press the shutter.
+              Save each match to Photos in 1080p or 4K on supported devices.
             </p>
             <div class="shot">
-              ${picture('app-live', 'Scorebug filming a match: live, with the score at the top', 640, 294)}
+              ${picture('app-live', 'Scorebug filming a match: live, with the score at the bottom', 640, 294)}
             </div>
           </div>
         </li>
@@ -313,7 +317,7 @@ const home = (c: Context<AppEnv>) =>
             </p>
             <div class="phones">
               <div class="phone">
-                ${picture('app-scorer', 'A second phone keeping score: Wildcats 22, Mustangs 19', 220, 478)}
+                ${picture('app-scorer', 'A second phone keeping score: Wildcats 21, Mustangs 19', 220, 478)}
               </div>
               <div class="watch">
                 ${picture('watch', 'The Apple Watch app: tap a team to add a point', 150, 183, 'png')}
@@ -324,10 +328,10 @@ const home = (c: Context<AppEnv>) =>
         <li>
           <span class="n">3</span>
           <div>
-            <h3>Go live on YouTube</h3>
+            <h3>Share one watch link</h3>
             <p>
-              Scorebug draws the score onto the video and streams it to the YouTube channel your
-              team picks, as a public broadcast. Share the watch link with a tap.
+              Anyone with the link can watch. Keep the stream running between matches to show who
+              plays next. You can also broadcast publicly on your team’s YouTube channel.
             </p>
             <div class="shot">
               ${clip('app', 'Scoring the end of a set in Scorebug while live', 1280, 591)}
@@ -351,10 +355,11 @@ const home = (c: Context<AppEnv>) =>
           <figcaption>Set card</figcaption>
         </figure>
       </div>
-      <h2>Get Scorebug</h2>
+      <h2>Get Scorebug Live</h2>
       <p>
-        Scorebug is free and needs no sign-up. You need an iPhone, and to go live, a YouTube channel
-        that can live stream. An Apple Watch is optional.
+        Scorebug is free on iPhone and iPad. Adults can create teams, film and stream. Ages 13–17
+        can join and score with a parent or guardian’s permission. No account is needed to watch in
+        a browser. YouTube and Apple Watch are optional.
       </p>
       <div class="actions">${appStoreButton(c)}</div>
       <p class="muted">
@@ -368,12 +373,12 @@ type LinkKind = 'invite' | 'join';
 const LINK_COPY: Record<LinkKind, { title: string; what: string; invalid: string }> = {
   invite: {
     title: "You're invited to a team",
-    what: 'This link adds you to a team on Scorebug, so you can film and keep score for its matches.',
+    what: 'This link adds you to a team on Scorebug, so you can score its matches. Only adults can film.',
     invalid: "This team invite link isn't complete. Ask the person who sent it for a new one.",
   },
   join: {
     title: 'Keep score for a match',
-    what: 'This link lets you keep score for a match on Scorebug. You don’t need an account.',
+    what: 'You can score this match with a Scorebug account. Ages 13–17 need parent permission.',
     invalid: "This match link isn't complete. Ask the person filming for a new one.",
   },
 };
@@ -384,7 +389,7 @@ const formatCode = (kind: LinkKind, code: string) =>
 function linkPage(c: Context<AppEnv>, kind: LinkKind, code: string | null) {
   const copy = LINK_COPY[kind];
   const body = code
-    ? html`<h1>Open in the Scorebug app</h1>
+    ? html`<h1>Open in Scorebug Live</h1>
         <p class="lede">${copy.what}</p>
         <p>
           With Scorebug installed, tapping the link opens it in the app. If it opened here instead,
@@ -392,13 +397,17 @@ function linkPage(c: Context<AppEnv>, kind: LinkKind, code: string | null) {
         </p>
         <div class="code">${formatCode(kind, code)}</div>
         <h2>Don't have the app?</h2>
-        <p>Scorebug is free on iPhone. Install it, then come back to this link.</p>
+        <p>Scorebug Live is free on iPhone and iPad. Install it, then come back to this link.</p>
         <div class="actions">${appStoreButton(c)}</div>`
-    : html`<h1>Open in the Scorebug app</h1>
+    : html`<h1>Open in Scorebug Live</h1>
         <p class="lede">${copy.invalid}</p>
-        <div class="actions"><a class="button secondary" href="/">About Scorebug</a></div>`;
+        <div class="actions"><a class="button secondary" href="/">About Scorebug Live</a></div>`;
   return c.html(
-    page(c, { title: `${copy.title} · Scorebug`, description: copy.what, path: `/${kind}` }, body),
+    page(
+      c,
+      { title: `${copy.title} · Scorebug Live`, description: copy.what, path: `/${kind}` },
+      body,
+    ),
     code ? 200 : 404,
     LINK_HEADERS,
   );
@@ -408,7 +417,7 @@ const support = (c: Context<AppEnv>) =>
   page(
     c,
     {
-      title: 'Support · Scorebug',
+      title: 'Support · Scorebug Live',
       description:
         'What you need to stream with Scorebug, how a second phone keeps score, and how to delete your data.',
       path: '/support',
@@ -422,34 +431,64 @@ const support = (c: Context<AppEnv>) =>
 
       <h2>What do I need?</h2>
       <ul>
-        <li>An iPhone to film, on a tripod courtside.</li>
+        <li>An iPhone or iPad to film and an internet connection to stream.</li>
         <li>
-          No account to start: Scorebug sets one up on your iPhone. Sign in with Apple or Google to
-          keep your teams if you lose or replace your phone.
+          Scorebug creates a device account after the age check and any required permission. Sign in
+          with Apple or Google to keep your teams if you lose or replace your phone.
         </li>
         <li>
-          To go live, a YouTube channel with live streaming turned on. Turn it on at
-          <a href="${YOUTUBE_FEATURES}">youtube.com/features</a> well before your first match: the
-          first time, YouTube can take up to 24 hours to enable it.
+          YouTube is optional. To broadcast there too, enable live streaming at
+          <a href="${YOUTUBE_FEATURES}">youtube.com/features</a>. Allow up to 24 hours for
+          activation. A team owner can then connect the channel in Team.
         </li>
         <li>An Apple Watch, if you want to keep score from your wrist. It's optional.</li>
       </ul>
 
+      <h2>Who can use Scorebug?</h2>
+      <p>
+        Adults aged 18 or older can manage teams, film and stream. Teens aged 13–17 can join and
+        score with a parent or legal guardian’s approval. Under 13? Watch with a parent or guardian
+        in a browser using the team’s link. No viewer account is needed.
+      </p>
+      <h2>How do I approve my teen?</h2>
+      <p>
+        On your own phone, sign in as an adult with Apple or Google. Open Account or Settings, then
+        Parent permissions. Read the terms and tap Approve and get a code. Give the code only to
+        your teen to enter on their device. It works once for 15 minutes. Refresh permissions to
+        check the account name or withdraw permission. Withdrawal stops access to teams and scoring.
+        Delete account is still available. For an incorrect age group, a teen turning 18, or help
+        with a paused team, contact us. Please don’t email identity documents.
+      </p>
+      <h2>How do I report a stream?</h2>
+      <p>
+        Tap the flag in the player or Report a concern on the team page. Select a reason and send
+        the report. To request removal or report a user, email
+        <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> with the team link and time. Please
+        don’t send footage of children.
+      </p>
       <h2>Does it cost anything?</h2>
       <p>Scorebug is free. See the <a href="/terms">terms</a>.</p>
 
       <h2>Who can see the stream?</h2>
       <p>
-        Matches go live on the YouTube channel your team picks, as public broadcasts: they show on
-        the channel and anyone can watch. You can change a broadcast's visibility in YouTube Studio.
+        Your team page is unlisted. Anyone with the watch link can see the schedule, scores and live
+        video. If you connect a YouTube channel, matches also go live publicly on that channel. Get
+        permission to film and share before starting a stream.
+      </p>
+
+      <h2>How do I stop the stream?</h2>
+      <p>
+        Stop recording and leave Camera. On the schedule, tap the stream status, then
+        <strong>End stream</strong> and confirm. Only a team owner can end the stream. Stopping the
+        camera alone leaves the stream running between matches.
       </p>
 
       <h2>How does a second phone keep score?</h2>
       <p>
         On the phone that's filming, tap <strong>Invite scorer</strong>. It shows a QR code and a
         short match code. Point the second phone's camera at the QR code, or open Scorebug on it,
-        tap <strong>Join with a code</strong> and type the code. Scoring someone's match with a code
-        needs no account, and the code works only for that match.
+        tap <strong>Join a team</strong> on Welcome or <strong>Join with a code</strong> in the team
+        menu and enter the code. It works only for that match and requires no sign-in.
       </p>
 
       <h2>How do I add people to my team?</h2>
@@ -463,8 +502,9 @@ const support = (c: Context<AppEnv>) =>
         In the app, open Settings and tap <strong>Delete account</strong>, or delete it directly on
         the web at <a href="/account/delete">scorebug.live/account/delete</a> using Apple or Google.
         Your account, your YouTube connections and teams only you are on are deleted right away;
-        teams with other people keep going without you. Recordings on your iPhone stay there. You
-        can also remove Scorebug's access to your Google account and YouTube channel at any time at
+        shared teams without an eligible successor pause. Deleting a parent account withdraws its
+        approvals. Recordings on your iPhone stay there. You can also remove Scorebug's access to
+        your Google account and YouTube channel at any time at
         <a href="${GOOGLE_PERMISSIONS}">myaccount.google.com/permissions</a>, and Scorebug
         automatically deletes stored YouTube data for revoked grants within 24 hours. Need help
         deleting a device-only account? Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
@@ -486,7 +526,7 @@ export function siteRoutes() {
       page(
         c,
         {
-          title: 'Privacy policy · Scorebug',
+          title: 'Privacy policy · Scorebug Live',
           description: 'What Scorebug collects, how it uses YouTube, and how to remove your data.',
           path: '/privacy',
         },
@@ -501,7 +541,7 @@ export function siteRoutes() {
       page(
         c,
         {
-          title: 'Terms of service · Scorebug',
+          title: 'Terms of service · Scorebug Live',
           description: 'The terms for using Scorebug.',
           path: '/terms',
         },

@@ -29,6 +29,10 @@ export async function sweep(
   adapters: MediaAdapters,
   now = Date.now(),
 ): Promise<SweepResult> {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM guardian_codes WHERE expires_at<=?').bind(now),
+    env.DB.prepare('DELETE FROM safety_reports WHERE reported_at<?').bind(now - 30 * DAY_MS),
+  ]);
   let inputs: { uid: string; name: string | null; createdAt: number }[] = [];
   try {
     inputs = await adapters.stream.listInputs();

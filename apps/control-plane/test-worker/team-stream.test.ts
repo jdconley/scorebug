@@ -360,7 +360,7 @@ it('the alarm restarts a crashed container while live', async () => {
 
 // --------------------------------------------------------------------- on air
 
-type Seat = { credential: Json; snapshot: Json };
+type Seat = { session: string; credential: Json; snapshot: Json };
 let commands = 0;
 async function command(seat: Seat, operation: Json): Promise<Json> {
   const response = await h.json(
@@ -374,7 +374,7 @@ async function command(seat: Seat, operation: Json): Promise<Json> {
       issuedAt: new Date().toISOString(),
       operation,
     },
-    { headers: h.auth(seat.credential.token) },
+    { headers: { ...h.auth(seat.credential.token), 'x-scorebug-session': seat.session } },
   );
   const outcome = await body(response);
   expect(outcome.accepted).toBe(true);
@@ -388,7 +388,7 @@ async function upcoming(owner: Person, id: string, scheduledAt: string | null): 
     { headers: h.auth(owner.token) },
   );
   expect(created.status).toBe(201);
-  return body(created) as Promise<Seat>;
+  return { ...((await body(created)) as Seat), session: owner.token };
 }
 
 it('start match and the first point put a match on air; match end clears it', async () => {
@@ -423,10 +423,14 @@ it('a point on an active match takes the air only when nothing is on air', async
 it('match reads carry the team stream', async () => {
   const owner = await ownerWithTeam(h);
   const seat = await upcoming(owner, 'game-1', null);
-  const read = await h.call('/v1/matches/game-1', { headers: h.auth(seat.credential.token) });
+  const read = await h.call('/v1/matches/game-1', {
+    headers: { ...h.auth(seat.credential.token), 'x-scorebug-session': seat.session },
+  });
   expect((await body(read)).stream).toMatchObject({ state: 'off', nextMatchId: 'game-1' });
   await startStream(owner);
-  const live = await h.call('/v1/matches/game-1', { headers: h.auth(seat.credential.token) });
+  const live = await h.call('/v1/matches/game-1', {
+    headers: { ...h.auth(seat.credential.token), 'x-scorebug-session': seat.session },
+  });
   expect((await body(live)).stream.state).toBe('starting');
 });
 

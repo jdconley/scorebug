@@ -40,10 +40,10 @@ W, H, M = 1200, 630, 96
 icon = base64.b64encode(open(f"{public}/icon-512.png", "rb").read()).decode()
 
 head_size = 168
-live, rest = "LIVE ", "VOLLEYBALL"
-while width(live + rest, head_size, 0.01) > W - 2 * M:
+title = "LIVE VOLLEYBALL"
+while width(title, head_size, 0.01) > W - 2 * M:
     head_size -= 2
-live_w = width(live, head_size, 0.01) + 0.01 * head_size
+
 baseline = 452
 url_size = 56
 
@@ -75,8 +75,9 @@ svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewB
   <rect width="{W}" height="{H}" fill="url(#net)" opacity="0.07" mask="url(#netMask)"/>
   <image x="{M}" y="{M}" width="152" height="152" clip-path="url(#iconClip)" href="data:image/png;base64,{icon}"/>
   <rect x="{M + 0.5}" y="{M + 0.5}" width="151" height="151" rx="34" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-  <path fill="#e5372c" d="{text_path(live.strip(), M, baseline, head_size, 0.01)}"/>
-  <path fill="#f2f4f7" d="{text_path(rest, M + live_w, baseline, head_size, 0.01)}"/>
+  <path fill="#f2f4f7" d="{text_path("SCOREBUG", M + 186, M + 104, 78, 0.02)}"/>
+  <path fill="#e5372c" d="{text_path("LIVE", M + 186 + width("SCOREBUG ", 78, 0.02), M + 104, 78, 0.02)}"/>
+  <path fill="#f2f4f7" d="{text_path(title, M, baseline, head_size, 0.01)}"/>
   <path fill="#9aa3ae" d="{text_path("scorebug.live", M, baseline + 98, url_size, 0.02)}"/>
 </svg>
 """

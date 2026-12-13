@@ -226,6 +226,7 @@ describe('web account deletion with Apple', () => {
   it('deletes an Apple-linked account and revokes its Sign in with Apple refresh token', async () => {
     const nonce = 'raw-nonce-0123456789';
     const created = await h.json('/v1/auth/apple', {
+      adultAcceptance: true,
       identityToken: await h.apple.token(nonce, {
         sub: APPLE_SUB,
         email: 'apple@privaterelay.example',

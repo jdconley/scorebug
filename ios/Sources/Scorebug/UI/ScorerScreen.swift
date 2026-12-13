@@ -19,7 +19,7 @@ struct ScorerScreen: View {
     init(app: AppModel, source: MatchDayModel.Source, watch: PhoneWatchLink) {
         self.app = app
         self.watch = watch
-        _day = StateObject(wrappedValue: MatchDayModel(source: source))
+        _day = StateObject(wrappedValue: MatchDayModel(source: source, guestSession: app.account?.token))
     }
 
     private var isGuest: Bool { if case .guest = day.source { true } else { false } }

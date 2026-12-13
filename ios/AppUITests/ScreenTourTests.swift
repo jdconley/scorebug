@@ -43,6 +43,7 @@ final class ScreenTourTests: XCTestCase {
         app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
         if camera { app.launchEnvironment["SCOREBUG_TEST_FILE_CAPTURE"] = "1" }
         app.launch()
+        if reset { acceptAdultTerms(app) }
         return app
     }
 
@@ -313,7 +314,7 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["home.settings"].tap()
         app.buttons["settings.signOut"].tap()
         app.sheets.buttons["Sign out"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["welcome.signIn"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["age.adult"].waitForExistence(timeout: 10))
     }
 
     /// The Schedule on its own, for design review: an empty day, the match editor, and a live

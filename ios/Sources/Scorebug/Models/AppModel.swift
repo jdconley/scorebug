@@ -5,8 +5,7 @@ import ScorebugCore
 /// App-wide state: the account and its teams, which screen is showing, and the
 /// `scorebug.live/invite/…` and `/join/…` links.
 ///
-/// Every phone has an account: a device account, made without any sign-in the first time it's
-/// needed. Signing in with Apple or Google links that sign-in to it (or, if the sign-in already
+/// A device account is created after the age and permission checks. Signing in with Apple or Google links that sign-in to it (or, if the sign-in already
 /// has an account, moves this phone's teams there), so the same person can sign in on another
 /// phone or after a reinstall.
 @MainActor final class AppModel: ObservableObject {
@@ -18,7 +17,7 @@ import ScorebugCore
         case scorer(TeamAccess)
         /// This phone is the team's camera.
         case camera(TeamAccess)
-        /// Scoring one match joined with a match code (no account needed).
+        /// Scoring one match joined with a match code (eligible account required).
         case guest(MatchSession)
     }
 
@@ -63,8 +62,8 @@ import ScorebugCore
     /// The phone's model ("iPhone"): the device's own name isn't available to apps.
     private let deviceModel: () -> String
     private let newID: () -> String
-    /// The device account being made, so callers racing to need one share it.
-    private var minting: Task<Bool, Never>?
+    var isAdult: Bool { account?.person.access == .adult }
+    var eligible: Bool { isAdult || account?.person.access == .teen }
 
     init(store: SecureStore, preferences: AppPreferences, server: ScoringEndpoint,
          clientFactory: @escaping ClientFactory = { MatchHTTPClient(endpoint: $0) },
@@ -106,12 +105,12 @@ import ScorebugCore
     private func restore(_ saved: SavedRoute) -> Route? {
         switch saved {
         case .scorer(let teamId): access(teamId: teamId).map(Route.scorer)
-        case .camera(let teamId): access(teamId: teamId).map(Route.camera)
+        case .camera(let teamId): isAdult ? access(teamId: teamId).map(Route.camera) : nil
         case .guest(let session): .guest(session)
         }
     }
 
-    var client: MatchHTTPClient { clientFactory(server) }
+    var client: MatchHTTPClient { clientFactory(server).scoringSession(account?.token) }
     var linkHosts: Set<String> { ScorebugLink.hosts(for: server) }
     var teams: [TeamMembership] { me?.teams ?? [] }
 
@@ -138,35 +137,37 @@ import ScorebugCore
     /// signed out would lose its teams for good.
     var canSignOut: Bool { me.map { !$0.isDeviceOnly } ?? false }
 
-    /// Makes this phone's device account if it has none: an App Attest key, attested against a
-    /// fresh server challenge. False, with `error` set, when that didn't work (offline, or a
-    /// phone without App Attest); signing in with Apple or Google still works.
-    @discardableResult func ensureAccount() async -> Bool {
-        if account != nil { return true }
-        if let minting { return await minting.value }
-        let task = Task { await mintDeviceAccount() }
-        minting = task
-        defer { minting = nil }
-        return await task.value
-    }
-
-    private func mintDeviceAccount() async -> Bool {
+    /// The first server request for a new device comes after age selection and acceptance.
+    @discardableResult func enroll(_ enrollment: AgeEnrollment) async -> Bool {
+        if eligible { return true }
+        guard !busy else { return false }
+        busy = true
+        error = nil
+        defer { busy = false }
         let client = client
         do {
+            if let account {
+                let person = try await client.confirmAccess(enrollment, token: account.token)
+                guard self.account?.token == account.token else { return false }
+                update(person)
+                await refreshMe()
+                return eligible
+            }
             let challenge = try await client.deviceChallenge()
             let key = try await attester.attest(challenge: challenge)
             let signedIn = try await client.createDeviceAccount(challenge: challenge, keyId: key.keyId,
-                                                                attestation: key.attestation, deviceName: phoneName)
-            guard account == nil else { return true }
+                attestation: key.attestation, deviceName: phoneName, enrollment: enrollment)
             try keep(signedIn)
             me = Me(person: signedIn.person, identities: [], teams: [])
             preferences.hasTeams = false
             settleRoute()
-            return true
+            return eligible
+        } catch MatchClientError.http(409, "approval_required") {
+            error = "Check the code or ask your guardian for a new one. If you already own a team or channel, contact Support."
         } catch {
-            self.error = "Scorebug couldn't set up this phone. Check your connection and try again, or sign in."
-            return false
+            self.error = FriendlyError.message(error)
         }
+        return false
     }
 
     /// The Sign in with Apple sheet, then the server. Links Apple to this phone's account.
@@ -253,13 +254,12 @@ import ScorebugCore
         }
     }
 
-    /// Revokes the session token (best effort) and starts over with a fresh device account.
+    /// Revokes the session token and returns to age selection.
     /// Recordings stay.
     func signOut() async {
         guard !inMatchDay, canSignOut, let account else { return }
         try? await client.deleteSession(token: account.token)
         forgetAccount()
-        await ensureAccount()
     }
 
     /// Deletes the account on the server, then starts over like sign-out. Recordings stay.
@@ -278,13 +278,13 @@ import ScorebugCore
         }
         forgetAccount()
         busy = false
-        await ensureAccount()
         return true
     }
 
     private func keep(_ signedIn: SignedIn) throws {
         let value = Account(token: signedIn.token, person: signedIn.person)
         try store.setValue(value, for: StoreKey.account)
+        MatchOutbox.standard.releaseSession()
         account = value
     }
 
@@ -298,23 +298,29 @@ import ScorebugCore
 
     private func forgetAccount() {
         try? store.setValue(Account?.none, for: StoreKey.account)
+        MatchOutbox.standard.releaseSession()
         account = nil; me = nil; youtubeConnections = []
         preferences.hasTeams = false
         settleRoute()
     }
 
-    /// The person and their teams. A revoked token starts over with a fresh device account.
+    /// The person and their teams. A revoked token returns to age selection.
     func refreshMe() async {
         guard let account else { return }
         do {
             let value = try await client.me(token: account.token)
+            // An older request may complete after enrollment or withdrawal on the same session.
+            guard self.account?.token == account.token,
+                  self.account?.person.access == account.person.access else { return }
             me = value
             preferences.hasTeams = !value.teams.isEmpty
             update(value.person)
+            if !eligible && inMatchDay { finish() }
             settleRoute()
         } catch MatchClientError.unauthorized {
+            guard self.account?.token == account.token else { return }
+            if inMatchDay { finish() }
             forgetAccount()
-            await ensureAccount()
             error = "You've been signed out. Sign in again."
         } catch {
             self.error = FriendlyError.message(error)
@@ -444,13 +450,13 @@ import ScorebugCore
     /// Whether to ask "Your name" before joining a team: teammates would see "Unnamed".
     var needsName: Bool { account?.person.name?.isEmpty != false }
 
-    /// Joins the team with this phone's account, making a device account first if needed.
+    /// Joins the team with this phone's approved account.
     /// `name` sets the name teammates see. True once the person is on the team.
     @discardableResult func acceptTeamInvite(code: String, name: String? = nil) async -> Bool {
         guard !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
-        guard await ensureAccount(), let account else { return false }
+        guard eligible, let account else { return false }
         if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, needsName { await rename(name) }
         do {
             _ = try await client.acceptTeamInvite(code: code, token: account.token)
@@ -475,7 +481,7 @@ import ScorebugCore
 
     // MARK: Joining with a code
 
-    /// A typed or pasted code or link: six characters score one match (no account needed);
+    /// A typed or pasted code or link: six characters score one match (eligible account required);
     /// eight characters are a team invite.
     @discardableResult func join(text: String, name: String? = nil) async -> Bool {
         if case .teamInvite(let code)? = ScorebugLink(string: text, hosts: linkHosts) { return await acceptTeamInvite(code: code, name: name) }
@@ -490,6 +496,7 @@ import ScorebugCore
         busy = true; error = nil
         defer { busy = false }
         do {
+            guard eligible else { return false }
             let redeemed = try await client.redeemInvite(code: code, deviceId: deviceId)
             guard redeemed.credential.role == .score, redeemed.credential.deviceId == deviceId,
                   redeemed.snapshot.id == redeemed.credential.gameId else { throw MatchClientError.invalidResponse }
@@ -509,6 +516,7 @@ import ScorebugCore
 
     /// Opens the scorer, camera or match-code screen (kept for a relaunch), or Home.
     func begin(_ route: Route) {
+        if case .camera = route, !isAdult { return }
         let saved: SavedRoute?
         switch route {
         case .scorer(let access): saved = .scorer(teamId: access.teamId)

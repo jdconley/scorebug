@@ -41,8 +41,24 @@ minute shared by `POST /v1/invites/redeem` and `POST /v1/team-invites/accept`.
 
 Session tokens are long-lived until revoked. D1 stores only their SHA-256 hashes.
 A match credential is scoped to one match and one device ID, and there is only one kind:
-`score`. Any match credential can read that match. Everything about the stream and the camera
+`score`. Match requests also require the active Scorebug session in `X-Scorebug-Session`. Everything about the stream and the camera
 goes through the team routes with a session token.
+
+## Age and permissions
+
+New device requests require `enrollment` with `{ "band": "adult", "accept": true }` or
+`{ "band": "teen", "accept": true, "code": "…" }`. Under 13 cannot enroll.
+For existing accounts without an age band, POST that object to `/v1/me/access`.
+A revoked teen can only re-enroll with a fresh code. Successful enrollment returns a
+person with `access` of `adult` or `teen`. A missing band, `revoked` or `suspended`
+blocks team access and scoring. Reading and deleting the account remain available.
+
+A signed-in adult guardian can POST `{ "guardianConsent": true }` to
+`/v1/me/approvals/code` for one 15-minute code, or DELETE there to invalidate it.
+GET `/v1/me/approvals/teens` lists approvals. DELETE `/v1/me/approvals/teens/:id` withdraws one.
+Teen members may read the schedule and camera preview, join a scheduled match and score.
+Schedule edits, team administration, scorer invitations, camera writes, streaming, YouTube and
+agent access require an adult in addition to the role required by each route.
 
 ## Accounts and sign-in
 
@@ -52,12 +68,12 @@ current session (if any) as `Authorization: Bearer <token>`, and what they link 
 
 **Device account.** `POST /v1/auth/device/challenge` → `{ challenge }`. The phone has App Attest
 vouch for the challenge, then
-`POST /v1/auth/device { challenge, keyId, attestation, deviceName? }` →
+`POST /v1/auth/device { challenge, keyId, attestation, enrollment, deviceName? }` →
 `201 { token, person, serverTime }`. A bad challenge gets `401 challenge_invalid`; a refused
 or reused attestation, `401 attestation_invalid`.
 
 **Sign in with Apple.**
-`POST /v1/auth/apple { identityToken, nonce, authorizationCode?, givenName?, familyName?, deviceName? }`
+`POST /v1/auth/apple { identityToken, nonce, authorizationCode?, givenName?, familyName?, adultAcceptance?, deviceName? }`
 → `200 { token, person, serverTime }`. A refused token gets `401 apple_token_invalid`. With
 `authorizationCode` and the server's Apple key, the server keeps a refresh token so account
 deletion can revoke it.
@@ -78,7 +94,7 @@ deletion can revoke it.
    optional) → `200 { token, person, serverTime }`. A wrong, used or expired ticket,
    or a verifier that does not match, gets `401 ticket_invalid`.
 
-**Linking.** A new identity links to the current person, or makes one when there is no session.
+**Linking.** A new identity links to the current person, or requires explicit `adultAcceptance: true` to register a new adult when there is no session. Existing accounts can sign in without it. Merging requires matching age permissions and, for teens, the same guardian.
 An identity that already belongs to someone signs in as them; if the current person is a device
 account, its teams and YouTube connections move over and it is deleted. A person with identities
 of their own is never folded away (`409 identity_in_use`), and a person has one identity per
@@ -86,8 +102,8 @@ provider (`409 provider_linked`). The response's session replaces the one the re
 with. At sign-in the person joins every team with a live invite bound to a verified email of the
 identity.
 
-`person` is `{ id, email, name, picture }`; `email`, `name` and `picture` are `null` on a device
-account. Any Google account with a verified email signs in; an unverified one gets `error`.
+`person` is `{ id, email, name, picture, access? }`. `email`, `name` and `picture` are `null` on a device
+account. Google sign-in requires a verified email. Unclassified accounts omit `access` until enrollment.
 
 `DELETE /v1/auth/session` revokes the bearer session → `204`.
 
@@ -101,7 +117,7 @@ nothing for an account that is not an admin, and lists every team.
 
 ```json
 {
-    "person": { "id": "…", "email": "…", "name": "…", "picture": "…" },
+    "person": { "id": "…", "email": "…", "name": "…", "picture": "…", "access": "adult" },
     "identities": [{ "provider": "google", "email": "…" }],
     "teams": [
         {
@@ -129,8 +145,9 @@ nothing for an account that is not an admin, and lists every team.
    needs the team's new channel (a stream without a channel has no broadcast).
 3. Google grants for the person's connections and unclaimed grants are revoked
    (best effort), and so is Sign in with Apple's refresh token.
-4. In one D1 transaction: on teams they owned alone, the longest-standing member
-   becomes owner; then their memberships, invites bound to their email, YouTube
+4. In one D1 transaction, the longest-standing eligible adult takes over any team losing its
+   last owner. Without a successor the team pauses. Guardian approvals and pending codes
+   issued by the deleted account end. Their memberships, invites bound to their email, YouTube
    connections (teams streaming to one lose their channel) and grants, sign-in
    tickets, sessions and the person are deleted. Every token they held gets `401`
    afterwards.
@@ -142,7 +159,7 @@ members calling an owner route get `403 owner_required`.
 
 | Method | Path                                  | Who            | Body                                        | Response                                        |
 | ------ | ------------------------------------- | -------------- | ------------------------------------------- | ----------------------------------------------- |
-| POST   | `/v1/teams`                           | anyone         | `{ name, shortName?, color? }`              | `201 { team, role: "owner" }`                   |
+| POST   | `/v1/teams`                           | adult          | `{ name, shortName?, color? }`              | `201 { team, role: "owner" }`                   |
 | GET    | `/v1/teams/:teamId`                   | member         |                                             | `{ team, role, members, youtube, invites? }`    |
 | PATCH  | `/v1/teams/:teamId`                   | owner          | any of `name`, `shortName`, `color`, `slug` | `{ team }`; `409 slug_taken`                    |
 | PUT    | `/v1/teams/:teamId/youtube`           | owner          | `{ connectionId: uuid \| null }`            | `{ youtube }`; `404 connection_not_found`       |
@@ -155,13 +172,13 @@ members calling an owner route get `403 owner_required`.
   When an owner changes `slug`, the old slug 301-redirects to the new one until another team
   takes it or the team is deleted.
 - `members` is `[{ personId, name, email, role }]`. `invites` is included for owners
-  only.
+  only. Teen emails are hidden. Teen viewers see no email addresses.
 - `youtube` is the team's channel or `null`:
   `{ connectionId, channelTitle, channelThumbnail, status, connectedBy }`.
   `connectedBy` is the person ID of the owner whose connection it is.
 - `PUT /youtube` accepts only one of the caller's own connections.
 - Removing a member also revokes their email-bound invites to that team, so their
-  next sign-in does not add them back. A team never loses its last owner.
+  next sign-in does not add them back. The last owner cannot leave through this route.
 
 ### Team invites
 
@@ -219,23 +236,23 @@ Each team's matches live in its team object, on one schedule. There are two ways
 
 - **Member routes**, `/v1/teams/:teamId/...`, with a session token. The Worker checks
   membership and forwards to the team object as that member.
-- **Match-token routes**, `/v1/matches/:id/...`, with a match credential. The Worker
+- **Match-token routes**, `/v1/matches/:id/...`, with a match credential and `X-Scorebug-Session`. The Worker
   finds the team through `match_index`; an unknown match gets `404 match_not_found`.
 
 | Method | Path                                  | Auth             | Response                                    |
 | ------ | ------------------------------------- | ---------------- | ------------------------------------------- |
 | GET    | `/v1/teams/:teamId/schedule`          | member           | `ScheduleResponse`                          |
-| POST   | `/v1/teams/:teamId/schedule/order`    | member           | `ScheduleResponse`                          |
-| POST   | `/v1/teams/:teamId/matches`           | member           | `201 { snapshot, credential, serverTime }`  |
-| PATCH  | `/v1/teams/:teamId/matches/:id`       | member           | `{ snapshot, serverTime }`                  |
-| DELETE | `/v1/teams/:teamId/matches/:id`       | member           | `204`                                       |
+| POST   | `/v1/teams/:teamId/schedule/order`    | adult member     | `ScheduleResponse`                          |
+| POST   | `/v1/teams/:teamId/matches`           | adult member     | `201 { snapshot, credential, serverTime }`  |
+| PATCH  | `/v1/teams/:teamId/matches/:id`       | adult member     | `{ snapshot, serverTime }`                  |
+| DELETE | `/v1/teams/:teamId/matches/:id`       | adult member     | `204`                                       |
 | POST   | `/v1/teams/:teamId/matches/:id/join`  | member           | `{ credential, snapshot, serverTime }`      |
 | GET    | `/v1/matches/:id`                     | match credential | `{ snapshot, stream, serverTime }`          |
 | POST   | `/v1/matches/:id/commands`            | `score`          | `CommandOutcome`, 200 if accepted, else 409 |
 | GET    | `/v1/matches/:id/commands/:commandId` | `score`          | `CommandOutcome`; `404 command_not_found`   |
 | GET    | `/v1/matches/:id/scoring`             | match credential | `{ revision, scoring }` (with undo history) |
 
-Any member can use every schedule and match route. Starting a match is a scoring command.
+Approved teens can read the schedule, join a scheduled match and score. Starting an existing match is a scoring command.
 
 ### The schedule
 
@@ -386,16 +403,16 @@ The team stream has at most one match on air, `onAirMatchId`, set by the match c
 
 ## Match join codes
 
-A team member mints a code so other phones can score without an account.
+An adult member mints a code so other eligible phones can score without joining the team.
 
-| Method | Path                                    | Auth   | Response                                |
-| ------ | --------------------------------------- | ------ | --------------------------------------- |
-| POST   | `/v1/teams/:teamId/matches/:id/invites` | member | `201 { invite, code, link, expiresAt }` |
-| GET    | `/v1/teams/:teamId/matches/:id/invites` | member | `{ invites, serverTime }` (no codes)    |
-| DELETE | `.../invites/:inviteId`                 | member | `{ invite }`; `404 invite_not_found`    |
-| POST   | `/v1/invites/redeem`                    | none   | `{ credential, snapshot, serverTime }`  |
+| Method | Path                                    | Auth         | Response                                |
+| ------ | --------------------------------------- | ------------ | --------------------------------------- |
+| POST   | `/v1/teams/:teamId/matches/:id/invites` | adult member | `201 { invite, code, link, expiresAt }` |
+| GET    | `/v1/teams/:teamId/matches/:id/invites` | adult member | `{ invites, serverTime }` (no codes)    |
+| DELETE | `.../invites/:inviteId`                 | adult member | `{ invite }`; `404 invite_not_found`    |
+| POST   | `/v1/invites/redeem`                    | session      | `{ credential, snapshot, serverTime }`  |
 
-A match credential on `/v1/matches/:id/invites` gets `403 forbidden`: only members mint codes.
+A match credential on `/v1/matches/:id/invites` gets `403 forbidden`: only adult members mint codes.
 
 - Create body: optional `{ "expiresInMinutes": 1-1440 }`, default 6 hours. At most
   16 live codes per match; more gets `409 invite_limit`. An ended match gets
@@ -417,15 +434,15 @@ A match credential on `/v1/matches/:id/invites` gets `403 forbidden`: only membe
 A team has one stream, all day. These routes need a session token and go to the team object.
 Every response is `{ stream: TeamStreamView, serverTime }`.
 
-| Method | Path                              | Who    | Body                                 |
-| ------ | --------------------------------- | ------ | ------------------------------------ |
-| POST   | `/v1/teams/:teamId/stream/start`  | member |                                      |
-| POST   | `/v1/teams/:teamId/stream/end`    | owner  |                                      |
-| POST   | `/v1/teams/:teamId/stream/extend` | owner  |                                      |
-| PATCH  | `/v1/teams/:teamId/stream`        | owner  | `{ showCameraBetweenMatches: bool }` |
+| Method | Path                              | Who          | Body                                 |
+| ------ | --------------------------------- | ------------ | ------------------------------------ |
+| POST   | `/v1/teams/:teamId/stream/start`  | adult member |                                      |
+| POST   | `/v1/teams/:teamId/stream/end`    | owner        |                                      |
+| POST   | `/v1/teams/:teamId/stream/extend` | owner        |                                      |
+| PATCH  | `/v1/teams/:teamId/stream`        | owner        | `{ showCameraBetweenMatches: bool }` |
 
-Any member starts the stream. Only an owner ends it, extends it, or changes "Show camera between
-matches"; a member gets `403 owner_required`.
+An adult member can start the stream. Only an adult owner can end or extend it or change
+"Show camera between matches".
 
 - **Start.** Needs no camera and no YouTube channel. With a team channel it also makes the
   stream's YouTube broadcast (public, titled `<tournament> · <Team>` for the on-air or next match's
@@ -493,8 +510,9 @@ matches"; a member gets `403 owner_required`.
 
 ## Camera phone
 
-One phone at a time is the team's camera: the latest to claim it. Any member's phone can claim it
-(the take-over). These routes need a session token and both answer `CameraState`.
+One phone at a time is the team's camera: the latest to claim it. Only an adult member can
+claim it, send heartbeats or upload preview frames. Approved teens may read the preview.
+All these routes need a session token.
 
 | Method | Path                                 | Body / Query                               |
 | ------ | ------------------------------------ | ------------------------------------------ |

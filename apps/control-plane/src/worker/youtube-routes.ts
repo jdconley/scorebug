@@ -73,6 +73,7 @@ export function youtubeCallback(google: GoogleOAuth, redirectUri: (env: Env) => 
       if (ticket) query.set('ticket', ticket);
       return c.redirect(`${c.env.APP_AUTH_REDIRECT}?${query}`, 302);
     };
+    if ((await c.var.directory.person(state.person))?.access !== 'adult') return toApp('error');
     const error = c.req.query('error');
     if (error) return toApp(error === 'access_denied' ? 'cancelled' : 'error');
     const code = c.req.query('code');
@@ -105,7 +106,7 @@ export function youtubeRoutes(
   redirectUri: (env: Env) => string,
 ) {
   const app = new Hono<PersonEnv>();
-  app.use('*', requirePerson() as MiddlewareHandler<PersonEnv>);
+  app.use('*', requirePerson('adult') as MiddlewareHandler<PersonEnv>);
 
   /** Step 1: the app opens `url` in ASWebAuthenticationSession. */
   app.post('/connect', (c) => {

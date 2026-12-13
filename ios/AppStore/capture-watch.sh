@@ -16,7 +16,7 @@ xcrun simctl install "$W" "$ROOT/ios/DerivedData/Watch/Build/Products/Debug-watc
 
 team() {
   printf '"left":{"slot":"team1","shortName":"WILDCATS","color":"#2563eb","points":%s,"sets":%s},' "$1" "$2"
-  printf '"right":{"slot":"team2","shortName":"MUSTANGS","color":"#dc2626","points":%s,"sets":%s}' "$3" "$4"
+  printf '"right":{"slot":"team2","shortName":"MUSTANGS","color":"#f97316","points":%s,"sets":%s}' "$3" "$4"
 }
 stream_live='"stream":{"state":"live","health":"good","rung":"1080p","backlogMs":120,"cameraName":"Bench iPhone","canWatchCamera":true}'
 snap() {

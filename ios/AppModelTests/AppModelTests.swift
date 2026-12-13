@@ -87,11 +87,11 @@ import XCTest
 
     // MARK: First run
 
-    func testFirstLaunchMintsADeviceAccountAndShowsWelcome() async throws {
+    func testAdultAcceptanceMintsADeviceAccountAndShowsWelcome() async throws {
         let app = makeApp()
         XCTAssertEqual(app.route, .welcome)
         XCTAssertNil(app.account)
-        let ready = await app.ensureAccount()
+        let ready = await app.enroll(.adult)
         XCTAssertTrue(ready, String(describing: app.error))
         XCTAssertEqual(app.route, .welcome, "no teams yet: create, join or sign in")
         let account = try XCTUnwrap(app.account)
@@ -103,7 +103,7 @@ import XCTest
         XCTAssertEqual(device?.body?["deviceName"] as? String, "iPhone", "no name yet: the model alone")
         XCTAssertFalse(app.canSignOut, "a device account has nothing to sign back in with")
 
-        let again = await app.ensureAccount()
+        let again = await app.enroll(.adult)
         XCTAssertTrue(again)
         XCTAssertEqual(app.account, account, "one device account per install")
         XCTAssertEqual(makeApp().account, account)
@@ -112,7 +112,7 @@ import XCTest
     func testAttestationFailureLeavesWelcomeWithAnErrorAndSignInStillWorks() async throws {
         attester.fails = true
         let app = makeApp()
-        let ready = await app.ensureAccount()
+        let ready = await app.enroll(.adult)
         XCTAssertFalse(ready)
         XCTAssertNotNil(app.error)
         XCTAssertNil(app.account)
@@ -128,16 +128,17 @@ import XCTest
     func testARefusedAttestationExplainsItself() async {
         await server.set(refuseAttestation: true)
         let app = makeApp()
-        let ready = await app.ensureAccount()
+        let ready = await app.enroll(.adult)
         XCTAssertFalse(ready)
         XCTAssertNotNil(app.error)
         XCTAssertNil(app.account)
-        let retried = await app.ensureAccount()
+        let retried = await app.enroll(.adult)
         XCTAssertTrue(retried, "a fresh challenge and key on the next try")
     }
 
     func testCreatingTheFirstTeamLandsOnHome() async {
         let app = makeApp()
+        await app.enroll(.adult)
         let home = HomeModel(clientFactory: factory())
         let id = await home.createTeam(name: "Cascade 14 Black", app: app)
         XCTAssertNotNil(id, String(describing: home.error))
@@ -150,7 +151,7 @@ import XCTest
 
     func testAppleSignInSendsTheDeviceTokenAndKeepsTheNewOne() async throws {
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         let device = try XCTUnwrap(app.account)
         await app.signInWithApple()
         XCTAssertNil(app.error)
@@ -171,7 +172,7 @@ import XCTest
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-coach", role: .owner)
         await server.addAppleAccount(subject: "001.sam", email: "sam@privaterelay.appleid.com", team: "t1")
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         await app.signInWithApple()
         XCTAssertNil(app.error)
         XCTAssertEqual(app.account?.person.id, "p-apple-001.sam")
@@ -182,7 +183,7 @@ import XCTest
     func testClosingTheAppleSheetIsNotAnError() async {
         apple.subject = nil
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         let device = app.account
         await app.signInWithApple()
         XCTAssertNil(app.error)
@@ -192,7 +193,7 @@ import XCTest
     func testGoogleSignInExchangesTheTicketWithThePKCEVerifierAndTheDeviceToken() async throws {
         await server.signedIn("jd@example.com", token: "other-phone", team: "t1")
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         let device = try XCTUnwrap(app.account)
         await app.signInWithGoogle()
         XCTAssertNil(app.error)
@@ -249,7 +250,7 @@ import XCTest
 
     func testRenameUpdatesTheName() async {
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         let renamed = await app.rename("  Sam ")
         XCTAssertTrue(renamed)
         XCTAssertEqual(app.account?.person.name, "Sam")
@@ -261,24 +262,21 @@ import XCTest
 
     // MARK: Sign out and deletion
 
-    func testSignOutMintsAFreshDeviceAccount() async throws {
+    func testSignOutReturnsToAgeCheck() async throws {
         let app = makeApp()
         await app.signInWithGoogle()
         let token = try XCTUnwrap(app.account?.token)
-        let person = try XCTUnwrap(app.account?.person.id)
         await app.signOut()
         XCTAssertEqual(app.route, .welcome)
-        let fresh = try XCTUnwrap(app.account)
-        XCTAssertNil(fresh.person.email)
-        XCTAssertNotEqual(fresh.person.id, person)
-        XCTAssertEqual(try store.value(Account.self, for: StoreKey.account), fresh)
+        XCTAssertNil(app.account)
+        XCTAssertNil(try store.value(Account.self, for: StoreKey.account))
         let revoked = await server.revokedSessions
         XCTAssertTrue(revoked.contains(token))
     }
 
     func testSignOutIsNotOfferedToADeviceOnlyAccount() async throws {
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         let device = try XCTUnwrap(app.account)
         XCTAssertFalse(app.canSignOut)
         await app.signOut()
@@ -287,7 +285,7 @@ import XCTest
         XCTAssertEqual(revoked, [])
     }
 
-    func testDeleteAccountDeletesOnTheServerAndMintsAFreshOne() async throws {
+    func testDeleteAccountReturnsToAgeCheck() async throws {
         await server.addTeam("t1", name: "Cascade 14 Black", member: "p-jd", role: .owner)
         let app = makeApp()
         await app.signInWithGoogle()
@@ -308,7 +306,7 @@ import XCTest
 
     func testADeviceAccountCanBeDeleted() async throws {
         let app = makeApp()
-        _ = await app.ensureAccount()
+        _ = await app.enroll(.adult)
         let device = try XCTUnwrap(app.account)
         let deleted = await app.deleteAccount()
         XCTAssertTrue(deleted)
@@ -376,6 +374,7 @@ import XCTest
         XCTAssertTrue(app.open("https://scorebug.live/invite/ABCD-2345"))
         XCTAssertEqual(app.pendingLink, .teamInvite(code: "ABCD2345"), "a link never joins without a tap")
         XCTAssertNil(app.account)
+        await app.enroll(.adult)
         await app.confirmPendingLink(name: "Mom")
         XCTAssertEqual(app.route, .home, String(describing: app.error))
         XCTAssertEqual(app.teams.map(\.id), ["t1"])
@@ -401,6 +400,7 @@ import XCTest
         await server.addTeam("t2", name: "Summit 14 Red", member: "p-coach", role: .owner)
         await server.addTeamInvite(code: "WXYZ2345", teamId: "t2", email: "dad@example.com")
         let app = makeApp()
+        await app.enroll(.adult)
         let joined = await app.join(text: "WXYZ-2345")
         XCTAssertFalse(joined)
         XCTAssertEqual(app.error, "That invite was sent to a different email. Sign in with that account, then open the invite again.")
@@ -421,6 +421,7 @@ import XCTest
         await server.addMatch(makeSnapshot(scorer: "filming-phone"), team: "t1")
         await server.addInvite(code: "K7P4QX", gameId: "m1")
         let app = makeApp()
+        await app.enroll(.adult)
         XCTAssertTrue(app.open("https://scorebug.live/join/k7p-4qx"))
         await app.confirmPendingLink()
         guard case .guest(let session) = app.route else { return XCTFail("\(app.route) \(String(describing: app.error))") }
@@ -428,7 +429,7 @@ import XCTest
         XCTAssertEqual(session.credential.gameId, "m1")
         XCTAssertEqual(session.credential.deviceId, app.deviceId)
         XCTAssertEqual(session.endpoint, "https://scorebug.live")
-        XCTAssertNil(app.account, "a match code never signs anyone in")
+        XCTAssertNotNil(app.account, "a match code needs an eligible session")
         XCTAssertEqual(makeApp().route, .guest(session), "a relaunch reopens the match")
 
         app.finish()
@@ -439,6 +440,7 @@ import XCTest
         await server.addMatch(makeSnapshot(scorer: "filming-phone"), team: "t1")
         await server.addInvite(code: "K7P4QX", gameId: "m1")
         let app = makeApp()
+        await app.enroll(.adult)
         let nonsense = await app.join(text: "hello")
         XCTAssertFalse(nonsense)
         XCTAssertTrue(app.error?.hasPrefix("Enter the code") == true)
@@ -450,12 +452,14 @@ import XCTest
         await server.addMatch(makeSnapshot(status: .ended))
         await server.addInvite(code: "K7P4QX", gameId: "m1")
         let app = makeApp()
+        await app.enroll(.adult)
         _ = await app.join(text: "https://scorebug.live/join/K7P4QX")
         XCTAssertEqual(app.error, "That match has ended.")
     }
 
     func testUnknownMatchCodeSaysSo() async {
         let app = makeApp()
+        await app.enroll(.adult)
         _ = await app.join(text: "https://scorebug.live/join/ZZZZZZ")
         XCTAssertEqual(app.error, "That invite code didn't work. Check it and try again.")
     }

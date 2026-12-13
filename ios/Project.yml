@@ -37,7 +37,7 @@ targets:
     info:
       path: Resources/Info.plist
       properties:
-        CFBundleDisplayName: Scorebug
+        CFBundleDisplayName: Scorebug Live
         # Only standard encryption (HTTPS, SRT's AES): TestFlight builds need no export-compliance answer.
         ITSAppUsesNonExemptEncryption: false
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -52,10 +52,10 @@ targets:
           - CFBundleURLName: live.scorebug.links
             CFBundleURLSchemes:
               - scorebug
-        NSCameraUsageDescription: Scorebug films the match with the camera.
-        NSMicrophoneUsageDescription: Scorebug records the gym's sound with your video.
-        NSPhotoLibraryAddUsageDescription: Scorebug saves each match video to Photos when you stop recording.
-        NSPhotoLibraryUsageDescription: Scorebug plays and shares match videos it saved to Photos.
+        NSCameraUsageDescription: Scorebug Live uses the camera to record matches and send video when you stream.
+        NSMicrophoneUsageDescription: Scorebug Live includes court sounds in your recordings and live streams.
+        NSPhotoLibraryAddUsageDescription: Scorebug Live saves a video to Photos when a match ends or you stop recording.
+        NSPhotoLibraryUsageDescription: Scorebug Live finds the matches it saved to Photos so you can play, share or delete them.
         NSLocalNetworkUsageDescription: Debug builds can use a Scorebug server on this network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -73,6 +73,7 @@ targets:
     entitlements:
       path: Resources/Scorebug.entitlements
       properties:
+        com.apple.developer.declared-age-range: true
         # Universal links: scorebug.live/invite/* and /join/* (apple-app-site-association).
         com.apple.developer.associated-domains:
           - applinks:scorebug.live
@@ -103,7 +104,7 @@ targets:
     info:
       path: Resources/Watch-Info.plist
       properties:
-        CFBundleDisplayName: Scorebug
+        CFBundleDisplayName: Scorebug Live
         ITSAppUsesNonExemptEncryption: false
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)

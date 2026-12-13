@@ -3,7 +3,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { INVITE_CODE_ALPHABET } from '@scorebug/protocol';
-import { teamColor, teamName, teamShortName } from '../routes/matches.js';
+import { safeLabel, teamColor, teamName, teamShortName } from '../routes/matches.js';
 import { defaultShortName } from '../scoring.js';
 import { validSlug } from './slug.js';
 import { requirePerson } from './auth-routes.js';
@@ -37,7 +37,11 @@ export function requireMember(role?: 'owner'): MiddlewareHandler<TeamEnv> {
     const membership = await dir.membership(teamId, c.var.person.id);
     const team = membership ? await dir.team(teamId) : null;
     if (!membership || !team) return c.json({ error: 'team_not_found' }, 404);
+    if (membership === 'owner' && c.var.person.access !== 'adult')
+      return c.json({ error: 'adult_required' }, 403);
     if (role === 'owner' && membership !== 'owner') return c.json({ error: 'owner_required' }, 403);
+    if ((await dir.paused(teamId)) && c.req.method !== 'DELETE')
+      return c.json({ error: 'team_paused' }, 403);
     c.set('team', team);
     c.set('role', membership);
     await next();
@@ -60,6 +64,7 @@ export function teamRoutes() {
     })
     .strict();
   app.post('/', async (c) => {
+    if (c.var.person.access !== 'adult') return c.json({ error: 'adult_required' }, 403);
     const input = await readJson(c, create);
     if (!input) return invalid(c);
     const team = await c.var.directory.createTeam(c.var.person.id, {
@@ -82,7 +87,8 @@ export function teamRoutes() {
     return c.json({
       team,
       role: c.var.role,
-      members,
+      members:
+        c.var.person.access === 'teen' ? members.map((m) => ({ ...m, email: null })) : members,
       youtube: teamYouTubeView(youtube),
       ...(invites ? { invites } : {}),
       serverTime: serverTime(),
@@ -94,7 +100,7 @@ export function teamRoutes() {
       name: teamName.optional(),
       shortName: teamShortName.optional(),
       color: teamColor.optional(),
-      slug: z.string().refine(validSlug).optional(),
+      slug: z.string().refine(validSlug).refine(safeLabel).optional(),
     })
     .strict()
     .refine((value) => Object.values(value).some((v) => v !== undefined));

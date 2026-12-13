@@ -70,7 +70,7 @@ async function finish(
 ) {
   const { helpers } = agentOAuth(c.env);
   const personId = await c.var.directory.identityOwner(provider, subject);
-  if (!personId) {
+  if (!personId || (await c.var.directory.person(personId))?.access !== 'adult') {
     const { clientName } = await helpers.describeConsent(resumed.request);
     return render(
       noAccountPage(c, {

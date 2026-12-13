@@ -17,7 +17,13 @@ it('mints a person with no identity and a working session', async () => {
   const response = await h.json('/v1/auth/device', await h.attestedDevice(await challenge()));
   expect(response.status).toBe(201);
   const body = (await response.json()) as Json;
-  expect(body.person).toEqual({ id: body.person.id, email: null, name: null, picture: null });
+  expect(body.person).toEqual({
+    id: body.person.id,
+    access: 'adult',
+    email: null,
+    name: null,
+    picture: null,
+  });
   const me = (await (await h.call('/v1/me', { headers: h.auth(body.token) })).json()) as Json;
   expect(me).toMatchObject({ person: { id: body.person.id }, identities: [], teams: [] });
 });

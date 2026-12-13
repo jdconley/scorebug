@@ -17,12 +17,20 @@ const id = z
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9_-]+$/);
-export const teamName = z.string().trim().min(1).max(80);
+// Screen public scoreboard labels before they can appear on a watch page.
+export function safeLabel(value: string) {
+  const text = value.normalize('NFKC').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F]/gu, '');
+  return !/(?:https?:\/\/|www\.|\b(?:porn|xxx|nudes|fuck|shit|bitch|rape|kill yourself)\b)/iu.test(
+    text,
+  );
+}
+export const teamName = z.string().trim().min(1).max(80).refine(safeLabel);
 // Scorebug label: at most 8 characters (code points); defaults from the name.
 export const teamShortName = z
   .string()
   .trim()
   .min(1)
+  .refine(safeLabel)
   .refine((value) => Array.from(value).length <= 8, {
     message: 'Short name must be at most 8 characters',
   });
@@ -62,7 +70,7 @@ const scheduledAt = z.iso
 const startedAt = z.iso
   .datetime({ offset: true })
   .transform((value) => new Date(value).toISOString());
-const detail = z.string().trim().min(1).max(80).nullable();
+const detail = teamName.nullable();
 /** Path segments under /v1/matches that are routes, not match IDs. */
 const RESERVED_IDS = new Set(['schedule', 'order']);
 const create = z

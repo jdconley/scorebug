@@ -70,14 +70,17 @@ final class AccountClientTests: XCTestCase {
             if request.url!.path == "/v1/auth/device/challenge" {
                 return (Data(##"{"challenge":"c.1.m"}"##.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
-            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
-            XCTAssertEqual(body, ["challenge": "c.1.m", "keyId": "a2V5", "attestation": "AQID", "deviceName": "iPhone"])
+            var body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            let enrollment = try XCTUnwrap(body.removeValue(forKey: "enrollment") as? [String: Any])
+            XCTAssertEqual(enrollment["band"] as? String, "adult")
+            XCTAssertEqual(enrollment["accept"] as? Bool, true)
+            XCTAssertEqual(body as? [String: String], ["challenge": "c.1.m", "keyId": "a2V5", "attestation": "AQID", "deviceName": "iPhone"])
             return (Data(##"{"token":"device-token","person":{"id":"p1","email":null,"name":null,"picture":null},"serverTime":"t"}"##.utf8),
                     HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!)
         })
         let challenge = try await client.deviceChallenge()
         XCTAssertEqual(challenge, "c.1.m")
-        let account = try await client.createDeviceAccount(challenge: challenge, keyId: "a2V5", attestation: Data([1, 2, 3]), deviceName: "iPhone")
+        let account = try await client.createDeviceAccount(challenge: challenge, keyId: "a2V5", attestation: Data([1, 2, 3]), deviceName: "iPhone", enrollment: .adult)
         XCTAssertEqual(account.token, "device-token")
         XCTAssertNil(account.person.email)
         XCTAssertNil(account.person.displayName)

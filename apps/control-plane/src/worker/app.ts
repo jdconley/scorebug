@@ -16,6 +16,7 @@ import type { AppEnv, Env } from './env.js';
 import type { GoogleOAuth } from './google.js';
 import { matchForwardingRoutes, teamStreamRoutes } from './match-forwarding.js';
 import { mediaAdapters } from './media-adapters.js';
+import { safetyRoutes } from './safety.js';
 import { siteRoutes } from './site.js';
 import { teamPageRoutes } from './team-page.js';
 import { teamInviteRoutes, teamRoutes } from './team-routes.js';
@@ -47,6 +48,7 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
   app.get('/healthz', (c) => c.json({ ok: true }));
   // Public pages need no secrets, so they stay up even if the server is misconfigured.
   app.route('/', siteRoutes());
+  app.route('/', safetyRoutes());
   // Every signature and keyed hash depends on it; refuse to run on a weak or missing one.
   app.use('*', async (c, next) => {
     if ((c.env.SERVER_SECRET ?? '').length < 32) {

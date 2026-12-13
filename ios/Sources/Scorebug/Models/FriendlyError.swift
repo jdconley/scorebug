@@ -39,6 +39,8 @@ enum FriendlyError {
 
     static func message(code: String?, status: Int) -> String {
         switch code {
+        case "age_check_required": return "No account found. Choose your age group to get started."
+        case "age_mismatch": return "These accounts have different age or guardian permissions. Contact Support to keep your teams."
         case "invite_invalid": return "That invite code didn't work. Check it and try again."
         case "invite_expired": return "That invite has expired. Ask for a new code."
         case "invite_revoked": return "That invite was turned off. Ask for a new code."

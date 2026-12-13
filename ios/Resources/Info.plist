@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Scorebug</string>
+	<string>Scorebug Live</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -41,15 +41,15 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scorebug films the match with the camera.</string>
+	<string>Scorebug Live uses the camera to record matches and send video when you stream.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Debug builds can use a Scorebug server on this network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Scorebug records the gym's sound with your video.</string>
+	<string>Scorebug Live includes court sounds in your recordings and live streams.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Scorebug saves each match video to Photos when you stop recording.</string>
+	<string>Scorebug Live saves a video to Photos when a match ends or you stop recording.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Scorebug plays and shares match videos it saved to Photos.</string>
+	<string>Scorebug Live finds the matches it saved to Photos so you can play, share or delete them.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>BarlowCondensed-Bold.ttf</string>

@@ -10,7 +10,7 @@ it('0005 keeps existing Google people, their teams and sessions', async () => {
     env.DB.prepare('PRAGMA defer_foreign_keys = on'),
     ...tables.map((t) => env.DB.prepare(`DROP TABLE "${t.name}"`)),
   ]);
-  const before = env.TEST_MIGRATIONS.filter((m) => !m.name.startsWith('0005'));
+  const before = env.TEST_MIGRATIONS.filter((m) => m.name < '0005');
   const accounts = env.TEST_MIGRATIONS.filter((m) => m.name.startsWith('0005'));
   await applyD1Migrations(env.DB, before);
   await env.DB.batch([

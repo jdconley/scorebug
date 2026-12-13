@@ -118,6 +118,7 @@ describe('POST /v1/auth/apple', () => {
     h.json(
       '/v1/auth/apple',
       {
+        adultAcceptance: true,
         identityToken: await h.apple.token(NONCE, claims),
         nonce: NONCE,
         deviceName: 'Test iPhone',

@@ -4,7 +4,7 @@
 #   app-*.{webp,jpg}   app screens from ios/AppStore/capture.sh, at 1x and 2x display width
 #   watch.{webp,png}   the Watch scoring screen from ios/AppStore/capture-watch.sh
 #   style-*.{webp,jpg} the scorebug styles over the gym, drawn by the match container's renderer
-#   stream.mp4 + .jpg  what viewers see on YouTube: the gym with the score changing, silent loop
+#   stream.mp4 + .jpg  what viewers see on the team page: the gym with the score changing, silent loop
 #   app.mp4 + .jpg     the App Store preview (ios/AppStore/preview.sh), silent, for the page
 # Needs ffmpeg, cwebp and ImageMagick 7.
 set -euo pipefail
@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/apps/control-plane/public/media"
 TMP=$(mktemp -d)
 mkdir -p "$OUT"
-rm -f "$OUT"/*
+
 
 image() { # <src> <name> <display-width>
   local name=$2 width=$3

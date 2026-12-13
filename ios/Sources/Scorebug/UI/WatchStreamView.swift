@@ -37,6 +37,11 @@ struct WatchStreamView: View {
                 .lineLimit(1).minimumScaleFactor(0.7)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
+            Link(destination: link.deletingLastPathComponent().appendingPathComponent("support/report").appendingPathComponent(link.lastPathComponent)) {
+                face("flag")
+            }
+            .accessibilityLabel("Report a concern")
+            .accessibilityIdentifier("watch.report")
             ShareLink(item: link, subject: WatchLinkText.subject(title), message: WatchLinkText.message(title, link)) {
                 face("square.and.arrow.up")
             }

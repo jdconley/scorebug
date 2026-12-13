@@ -34,20 +34,25 @@ flowchart LR
 A Hono app on Cloudflare Workers, configured by `apps/control-plane/wrangler.jsonc`
 and served at `scorebug.live`. It handles:
 
-- **Accounts.** A phone starts as a device account that App Attest vouches for
+- **Accounts.** After age selection and consent a phone creates a device account with App Attest
   (`app-attest.ts`). Sign in with Apple and Google link to it (`apple.ts`, `link.ts`). Google
   sign-in is a server redirect: the app opens `/v1/auth/google/start` with a PKCE-style
   challenge, the callback redirects to `scorebug://auth` with a single-use ticket, and the app
   trades the ticket plus its verifier for a long-lived session token (`auth-routes.ts`).
-- **Open sign-in.** Any Apple or Google account can sign in and create teams.
+- **Age and permissions.** Accounts require age 13+. An adult signed in with Apple or Google
+  can grant a teen permission with a single-use code valid for 15 minutes (`age-access.ts`).
+  Approved teens can join teams and score. Only adults can create teams, manage schedules,
+  operate cameras, broadcast, connect YouTube or authorize agents. Revoking approval blocks
+  team and scoring access, including requests with existing match credentials.
   `DELETE /v1/me` deletes the account from the app's Settings (`account.ts`): teams with no one
-  else go with it, and on the rest the longest-standing member becomes owner if needed. Admins
-  (the `ADMIN_EMAILS` secret) see every team at `/admin`, a server-rendered page
-  (`admin-page.ts`).
+  else go with it. The longest-standing eligible adult succeeds a departing sole owner.
+  Teams without a successor pause. At `/admin`, admins listed in `ADMIN_EMAILS` can
+  see every team, review safety reports, pause teams, stop streams or suspend accounts
+  (`admin-page.ts`, `safety.ts`).
 - **Teams.** Teams have owners and members. Owners mint team invites (an 8-character
   code and a `https://scorebug.live/invite/<code>` link, optionally bound to one
   email).
-- **YouTube channels.** A person connects a channel through a second Google OAuth
+- **YouTube channels.** An adult connects a channel through a second Google OAuth
   consent with the `youtube` scope. A team owner then picks one of their own
   connections as the team's channel. Refresh tokens and the stream's ingest URL are
   sealed with AES-256-GCM under a key derived from `SERVER_SECRET`
@@ -58,7 +63,8 @@ and served at `scorebug.live`. It handles:
   role, so the object can keep ending, extending and "Show camera between matches" to owners.
   Match-token routes (`/v1/matches/:id/...`) look up the owning team in D1's `match_index`.
 - **Match join codes.** `POST /v1/invites/redeem` routes a 6-character code to its
-  team through D1's `match_codes` and needs no account.
+  team through D1's `match_codes`. Redeeming requires an eligible session. Each subsequent
+  match request needs both the match credential and the app session in `X-Scorebug-Session`.
 - **Public pages and team watch pages.** The home page, `/support`, `/privacy`, `/terms`, the
   `/invite/:code` and `/join/:code` landing pages, and the Apple app site association file for
   universal links (`site.ts`, `site-legal.ts`). Every team also has a permanent, unlisted
@@ -115,7 +121,7 @@ playback and pushes its composed RTMPS to `view`. `view` records temporarily so 
 serves live HLS and thumbnails to the team watch page; a cleanup alarm deletes finished recordings
 shortly after the stream ends (with the daily sweep as a backstop).
 
-**One container per team stream.** Any member starts the stream; only an owner ends it, extends
+**One container per team stream.** An adult member starts the stream. Only an owner ends it, extends
 it or changes "Show camera between matches". Starting needs no camera and no YouTube channel.
 The container runs the team stream worker (`apps/home-daemon`) from the start to the end of the
 stream:

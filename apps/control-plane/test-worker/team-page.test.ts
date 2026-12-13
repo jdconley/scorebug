@@ -56,7 +56,7 @@ async function now(slug: string): Promise<Json> {
 
 // ------------------------------------------------------------------ matches
 
-type Seat = { credential: Json; snapshot: Json };
+type Seat = { session: string; credential: Json; snapshot: Json };
 let commands = 0;
 async function command(seat: Seat, operation: Json): Promise<void> {
   const response = await h.json(
@@ -70,7 +70,7 @@ async function command(seat: Seat, operation: Json): Promise<void> {
       issuedAt: new Date().toISOString(),
       operation,
     },
-    { headers: h.auth(seat.credential.token) },
+    { headers: { ...h.auth(seat.credential.token), 'x-scorebug-session': seat.session } },
   );
   const outcome = await body(response);
   expect(outcome.accepted).toBe(true);
@@ -101,7 +101,7 @@ async function match(
     { headers: h.auth(owner.token) },
   );
   expect(created.status).toBe(201);
-  return body(created) as Promise<Seat>;
+  return { ...((await body(created)) as Seat), session: owner.token };
 }
 
 // ------------------------------------------------------------------- stream
@@ -163,7 +163,7 @@ describe('off air', () => {
       /<meta property="og:image" content="https:\/\/scorebug\.live\/media\/og-team\.png"/,
     );
     expect(markup).toContain(`<link rel="canonical" href="https://scorebug.live/${owner.slug}"`);
-    expect(markup).toContain('content="Eagles 14 Black · Live on Scorebug"');
+    expect(markup).toContain('content="Eagles 14 Black · Volleyball on Scorebug Live"');
     expect(markup).not.toContain('.m3u8');
     expect(markup).toContain('data-live="false"');
     expect(markup).toContain('<script src="/team.js" defer></script>');

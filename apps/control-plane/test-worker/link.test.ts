@@ -78,7 +78,7 @@ it('merge keeps the higher role on a team both are on', async () => {
   await d.join(teamId, account.id);
   await linkIdentity(d, device, identity());
   expect(await d.members(teamId)).toEqual([
-    { personId: account.id, name: 'Sam', email: 'sam@example.com', role: 'owner' },
+    { personId: account.id, name: 'Sam', email: null, role: 'owner' },
   ]);
 });
 
