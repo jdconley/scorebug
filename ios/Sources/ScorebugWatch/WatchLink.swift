@@ -14,11 +14,15 @@ import UniformTypeIdentifiers
 @MainActor final class WatchLink: NSObject, ObservableObject {
     enum Connection: Equatable { case starting, reachable, phoneAway }
 
-    @Published private(set) var state: WatchRemote.State?
+    @Published private(set) var state: WatchRemote.State? { didSet { updateLinkIssue() } }
     @Published private(set) var stream: WatchRemote.StreamInfo?
     @Published private(set) var matches: [WatchRemote.MatchItem] = []
     @Published private(set) var hasDay = false
-    @Published private(set) var connection: Connection = .starting
+    @Published private(set) var connection: Connection = .starting { didSet { updateLinkIssue() } }
+    /// Link trouble (iPhone away, offline, syncing) has lasted `issueGrace` with the Watch raised.
+    /// Lowering the wrist drops reachability and every tap queues for a moment, so the raw
+    /// values flicker on each raise; views show these warnings only once this is true.
+    @Published private(set) var showsLinkIssues = false
     /// A user action is on its way to the phone.
     @Published private(set) var sending = false
     /// The newest camera frame the phone relayed. Ask for them with `watchCamera()`.
@@ -34,6 +38,41 @@ import UniformTypeIdentifiers
     private var demo = false
     /// Tracks whether the Watch itself just triggered a set-end haptic so we don't double-buzz.
     private var lastLocalSetEnd = Date.distantPast
+    private static let issueGrace: Duration = .seconds(5)
+    /// The app is frontmost with the wrist raised (scene phase `.active`).
+    private var isActive = false
+    private var issueTimer: Task<Void, Never>?
+
+    /// The iPhone has been out of reach long enough to say so.
+    var showsPhoneAway: Bool { showsLinkIssues && connection == .phoneAway }
+
+    /// Call on every scene-phase change. Warnings are hidden while the wrist is down and the
+    /// grace period starts over on each raise.
+    func setActive(_ active: Bool) {
+        guard active != isActive else { return }
+        isActive = active
+        updateLinkIssue()
+        if active, WCSession.isSupported(), WCSession.default.activationState == .activated { refresh() }
+    }
+
+    private func updateLinkIssue() {
+        guard !demo else { return }
+        let trouble = connection == .phoneAway
+            || state.map { $0.connection != .online || $0.queuedCount > 0 } == true
+        guard isActive, trouble else {
+            issueTimer?.cancel()
+            issueTimer = nil
+            if showsLinkIssues { showsLinkIssues = false }
+            return
+        }
+        guard !showsLinkIssues, issueTimer == nil else { return }
+        issueTimer = Task { [weak self] in
+            try? await Task.sleep(for: Self.issueGrace)
+            guard !Task.isCancelled, let self else { return }
+            self.issueTimer = nil
+            self.showsLinkIssues = true
+        }
+    }
 
     /// While the app is on screen: ask the phone again whenever nothing fresh has arrived,
     /// so a missed push or a phone app that opened later never leaves the Watch stale.
@@ -170,6 +209,7 @@ import UniformTypeIdentifiers
         hasDay = envelope.hasDay
         demoScreen = env["SCOREBUG_WATCH_DEMO_SCREEN"]
         connection = demoScreen == "away" ? .phoneAway : .reachable
+        showsLinkIssues = true
         if let frameSpec = env["SCOREBUG_WATCH_DEMO_FRAME"], !frameSpec.isEmpty {
             let age = Double(frameSpec) ?? 2
             if let jpeg = Self.syntheticCourtJPEG() {

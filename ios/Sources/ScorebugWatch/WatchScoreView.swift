@@ -139,17 +139,17 @@ struct WatchScoreView: View {
     }
 
     private var statusPresentation: (dot: Color, text: String, textColor: Color) {
-        if link.connection == .phoneAway {
+        if link.showsPhoneAway {
             return (WatchTheme.poor, "iPhone away", WatchTheme.poor)
         }
         if let discarded = state.discarded {
             return (WatchTheme.fair, discarded.scoredElsewhere ? "Scored elsewhere" : discarded.title, WatchTheme.fair)
         }
-        if state.connection != .online {
+        if link.showsLinkIssues, state.connection != .online {
             let label = state.queuedCount > 0 ? "Offline · \(state.queuedCount) waiting" : "Offline"
             return (WatchTheme.fair, label, WatchTheme.fair)
         }
-        if state.queuedCount > 0 {
+        if link.showsLinkIssues, state.queuedCount > 0 {
             return (WatchTheme.fair, "Syncing · \(state.queuedCount)", WatchTheme.fair)
         }
         if !state.canScore {
