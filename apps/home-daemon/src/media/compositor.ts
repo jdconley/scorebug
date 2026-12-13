@@ -7,6 +7,7 @@ import type { FramePlan } from './scene.js';
 
 /** What the compositor needs from the camera source. */
 export type CompositorCamera = {
+  holdFrame?(): Buffer | null;
   takeFrame(): { frame: Buffer; audio: Buffer } | null;
 };
 
@@ -141,10 +142,13 @@ export class Compositor {
       const plan = this.plan();
       const layer = this.layer();
       const camera = this.camera.takeFrame();
-      if (camera && plan.background === 'camera') {
-        camera.frame.copy(frame);
+      const live = plan.background === 'camera' ? camera : null;
+      const picture =
+        live?.frame ?? (plan.overlay.kind === 'scorebug' ? this.camera.holdFrame?.() : null);
+      if (picture) {
+        picture.copy(frame);
         this.deadFrame = -1;
-        if (plan.audio === 'camera') audio = camera.audio;
+        if (live && plan.audio === 'camera') audio = live.audio;
       } else {
         this.deadFrame++;
         const { width, height } = this.size;

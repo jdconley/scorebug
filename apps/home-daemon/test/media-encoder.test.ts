@@ -189,7 +189,7 @@ describe('Encoder with FFmpeg', () => {
 
   // Review focus 1: the camera drops and returns mid-match; the output never restarts.
   it('camera loss keeps the encoder running', { timeout: 30_000 }, async () => {
-    const clip = await makeClip(directory, 2);
+    const clip = await makeClip(directory, 3);
     const publishUrl = join(directory, 'camera-loss.flv');
     const overlay: ScorebugOverlay = {
       style: 'bar',
@@ -221,12 +221,30 @@ describe('Encoder with FFmpeg', () => {
     });
     const encoder = new Encoder({ publishUrl, size, bitrateKbps: 200, ffmpegPath: ffmpeg });
     const backgrounds: string[] = [];
+    const dead = deadTimeBackground(size);
+    let hadSound = false;
+    let sawFreeze = false;
+    let recovered = false;
+    let cutaways = 0;
     const compositor = new Compositor({
       size,
       fps: 30,
       camera,
-      encoder,
-      background: deadTimeBackground(size),
+      encoder: {
+        write(frame, audio) {
+          if (!audio.equals(silence)) {
+            hadSound = true;
+            if (sawFreeze) recovered = true;
+          } else if (hadSound && camera.playoutStats.repeated > 0) {
+            sawFreeze = true;
+          }
+          encoder.write(frame, audio);
+        },
+      },
+      background: (context, frame) => {
+        if (hadSound) cutaways++;
+        dead(context, frame);
+      },
       plan: () => {
         const plan = planFrame(scene, camera.connected);
         if (backgrounds.at(-1) !== plan.background) backgrounds.push(plan.background);
@@ -246,14 +264,14 @@ describe('Encoder with FFmpeg', () => {
     await waitFor(() => camera.connected, 5000);
     compositor.start();
     const pids = new Set<number | undefined>();
-    const started = Date.now();
     await waitFor(() => {
       pids.add(encoder.pid);
-      return Date.now() - started >= 4500;
-    }, 10_000);
+      return backgrounds.length >= 3 && recovered;
+    }, 15_000);
     compositor.stop();
     expect([...pids]).toEqual([pid]);
     // The clip ended (camera lost), and the decoder came back with it again.
+    expect(cutaways).toBe(0);
     expect(backgrounds.slice(0, 3)).toEqual(['camera', 'dead', 'camera']);
     expect(encoder.frames).toBeGreaterThanOrEqual(100);
     expect(compositor.written).toBeGreaterThanOrEqual(134);

@@ -70,7 +70,7 @@ try {
   }
   assert.ok(started, 'Compiled worker did not start and report unavailable control');
   // Run the compiled media engine inside the final image (no network): a lavfi clip as the
-  // camera, a match scene for 2 s, then a between scene for 2 s, encoded to an FLV file.
+  // camera, a match scene for 4 s, then a between scene for 2 s, encoded to an FLV file.
   const program = `
     import assert from 'node:assert/strict';
     import { execFile } from 'node:child_process';
@@ -115,7 +115,7 @@ try {
       layer: () => layers[scene.kind], log });
     camera.start(); encoder.start(); compositor.start();
     let cameraShown = false;
-    for (let at = 0; at < 20; at++) { await delay(100); cameraShown ||= camera.connected; }
+    for (let at = 0; at < 40; at++) { await delay(100); cameraShown ||= camera.connected; }
     scene = between;
     // Output time of the switch: the compositor writes frame k at k/30 s after its start.
     const switched = compositor.written / 30;
@@ -123,7 +123,7 @@ try {
     compositor.stop();
     await Promise.all([camera.stop(), encoder.stop()]);
     assert.ok(cameraShown, 'camera never connected during the match scene');
-    assert.ok(compositor.written >= 110, 'compositor wrote ' + compositor.written + ' frames');
+    assert.ok(compositor.written >= 170, 'compositor wrote ' + compositor.written + ' frames');
     const path = '/tmp/output.flv';
     const probe = JSON.parse((await exec('ffprobe', ['-v','error','-show_streams','-of','json',path])).stdout);
     assert.ok(probe.streams.some(s => s.codec_name === 'h264' && s.width === 1280 && s.height === 720));
@@ -138,6 +138,8 @@ try {
     // The Next card at 720p (320,506 640x134): its title is light text on the dark panel.
     const card = '640:134:320:506';
     const first = [];
+    const rally = ['-ss', (switched - 0.5).toFixed(2)];
+    assert.ok(bright(await gray(rally, '1280:480:0:0')) > 10000, 'camera missing after priming');
     // Just after the switch the screensaver is still fading in from ink, so it is dark and fixed.
     const fading = ['-ss', (switched + 0.25).toFixed(2)];
     const last = ['-sseof', '-0.5'];

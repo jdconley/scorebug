@@ -17,16 +17,16 @@ final class SRTStopPolicyTests: XCTestCase {
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .allowanceElapsed)
         XCTAssertEqual(fixture.time, .milliseconds(660)) // 40 ms ACK + 120 ms peer + 500 ms deployment.
-        XCTAssertEqual(fixture.finishBudgets, [.seconds(8)])
+        XCTAssertEqual(fixture.finishBudgets, [.seconds(10)])
         XCTAssertEqual(fixture.closes, 1)
         XCTAssertGreaterThan(fixture.snapshots, 3, "Health/statistics remain live during the allowance")
     }
 
     func testCodecFinishAndTransportShareOneDeadline() async {
-        let fixture = StopFixture(finishCost: .milliseconds(7_500))
+        let fixture = StopFixture(finishCost: .milliseconds(9_500))
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .deadlineExceeded)
-        XCTAssertEqual(fixture.time, .seconds(8))
+        XCTAssertEqual(fixture.time, .seconds(10))
         XCTAssertEqual(fixture.closes, 1)
     }
 
@@ -52,13 +52,13 @@ final class SRTStopPolicyTests: XCTestCase {
         XCTAssertEqual(limited.time, .seconds(3))
     }
 
-    func testFourSecondPeerAllowsCodecFinishAndDelayedAcknowledgments() async {
+    func testSixSecondPeerAllowsCodecFinishAndDelayedAcknowledgments() async {
         // 800 ms to finish, 2.4 s of outstanding ACKs, then the peer and drain allowances.
         let fixture = StopFixture(packets: Array(repeating: 1, count: 120) + [0],
-                                  finishCost: .milliseconds(800), peerLatency: 4000)
+                                  finishCost: .milliseconds(800), peerLatency: 6000)
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .allowanceElapsed)
-        XCTAssertEqual(fixture.time, .milliseconds(7700))
+        XCTAssertEqual(fixture.time, .milliseconds(9700))
         XCTAssertEqual(fixture.closes, 1)
     }
 
@@ -110,7 +110,7 @@ final class SRTStopPolicyTests: XCTestCase {
     }
 
     func testOversleptDeadlineCannotReportAllowanceElapsed() async {
-        let fixture = StopFixture(sleepOvershoot: .seconds(9))
+        let fixture = StopFixture(sleepOvershoot: .seconds(11))
         let outcome = await SRTStopPolicy().run(clock: fixture.clock, operations: fixture.operations)
         XCTAssertEqual(outcome, .deadlineExceeded)
         XCTAssertEqual(fixture.closes, 1)

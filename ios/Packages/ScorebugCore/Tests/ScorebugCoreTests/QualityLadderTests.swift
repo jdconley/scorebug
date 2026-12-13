@@ -73,15 +73,15 @@ final class QualityLadderTests: XCTestCase {
     }
 
     /// Gym Wi-Fi resends ~8% of packets all day with the send backlog near zero: the resends
-    /// land well inside SRT's 4 s window, so they neither step down nor block a step up.
+    /// land well inside SRT's 6 s window, so they neither step down nor block a step up.
     func testResendsWithAnEmptyBacklogAreHeadroom() {
         var ladder = QualityLadder()
         var feed = Feed()
-        XCTAssertEqual(run(&ladder, &feed, seconds: 21) { $0.next(bufferMs: 10, packets: 150, retransmits: 30) }, [.p1080])
+        XCTAssertEqual(run(&ladder, &feed, seconds: 61) { $0.next(bufferMs: 10, packets: 150, retransmits: 30) }, [.p1080])
     }
 
     /// Once resends start backing up the send buffer, a high resend ratio steps down well
-    /// before the backlog reaches the 800 ms buffer limit, let alone the 4 s window.
+    /// before the backlog reaches the 800 ms buffer limit, let alone the 6 s window.
     func testResendsThatBackUpTheSendBufferAreDownwardPressure() {
         var ladder = QualityLadder()
         var feed = Feed()
@@ -102,18 +102,58 @@ final class QualityLadderTests: XCTestCase {
         XCTAssertEqual(ladder.current, .p360)
     }
 
-    func testStepsUpAfterTwentySecondsOfHeadroom() {
+    func testFullHDRequiresSixtySecondsOfHeadroom() {
         var ladder = QualityLadder()
         var feed = Feed()
-        XCTAssertEqual(run(&ladder, &feed, seconds: 20) { $0.next(bufferMs: 80) }, [])
+        XCTAssertEqual(run(&ladder, &feed, seconds: 60) { $0.next(bufferMs: 80) }, [])
         XCTAssertEqual(run(&ladder, &feed, seconds: 1) { $0.next(bufferMs: 80) }, [.p1080])
         XCTAssertEqual(run(&ladder, &feed, seconds: 60) { $0.next(bufferMs: 80) }, [], "already at maximum")
+    }
+
+    func testDecember12ShortClearRunAndBurstThenRecovery() {
+        var ladder = QualityLadder()
+        var feed = Feed()
+        // Sender backlog at 11:05:37 through 11:06:48. Model the missing half-second
+        // polls with linear interpolation. Drops are deltas at the report boundary.
+        let reports: [(second: Int, ms: Int, drops: Int64)] = [
+            (0, 23, 0), (5, 23, 0), (11, 76, 0), (17, 69, 0), (24, 46, 0),
+            (30, 437, 0), (35, 3726, 1208), (42, 2555, 2470), (48, 24, 0),
+            (53, 92, 0), (59, 70, 0), (65, 24, 0), (71, 44, 0),
+        ]
+        for (a, b) in zip(reports, reports.dropFirst()) {
+            let ticks = (b.second - a.second) * 2
+            for i in 1...ticks {
+                let ms = a.ms + i * (b.ms - a.ms) / ticks
+                let sample = feed.next(bufferMs: ms, drops: i == ticks ? b.drops : 0)
+                XCTAssertNotEqual(ladder.observe(sample, thermal: .nominal), .p1080)
+            }
+        }
+        XCTAssertEqual(ladder.current, .p360)
+        XCTAssertEqual(run(&ladder, &feed, seconds: 120) { $0.next(bufferMs: 70, retransmits: 12) },
+                       [.p540, .p720, .p1080])
+    }
+
+    func testFailedFullHDProbeDelaysOnlyFullHDAndExpires() {
+        var ladder = QualityLadder()
+        var feed = Feed()
+        for _ in 0..<3 {
+            if ladder.current == .p720 {
+                XCTAssertEqual(run(&ladder, &feed, seconds: 61) { $0.next() }, [.p1080])
+            }
+            XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(bufferMs: 3726) }, [.p720])
+            XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(bufferMs: 2555) }, [.p540])
+            XCTAssertEqual(run(&ladder, &feed, seconds: 116) { $0.next() }, [.p720])
+            XCTAssertEqual(run(&ladder, &feed, seconds: 0.5) { $0.next() }, [.p1080])
+        }
+        _ = run(&ladder, &feed, seconds: 45) { $0.next() }
+        XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(bufferMs: 1500) }, [.p720])
+        XCTAssertEqual(run(&ladder, &feed, seconds: 61) { $0.next() }, [.p1080])
     }
 
     func testRecoveryWithIsolatedSpikesAfterSustainedPressureAndReconnect() {
         var ladder = QualityLadder()
         var feed = Feed()
-        XCTAssertEqual(run(&ladder, &feed, seconds: 21) { $0.next() }, [.p1080])
+        XCTAssertEqual(run(&ladder, &feed, seconds: 61) { $0.next() }, [.p1080])
         XCTAssertEqual(run(&ladder, &feed, seconds: 2.5) { $0.next(bufferMs: 2200, retransmits: 45) }, [])
         XCTAssertNil(ladder.observe(feed.next(), thermal: .nominal))
         XCTAssertEqual(run(&ladder, &feed, seconds: 3.5) { $0.next(bufferMs: 1800) }, [.p720])
@@ -121,7 +161,7 @@ final class QualityLadderTests: XCTestCase {
         feed.sent = 0; feed.retransmitted = 0
         // One brief burst every 16 s used to prevent recovery for the entire stream.
         var changes: [QualityLadder.Rung] = []
-        for tick in 1...140 {
+        for tick in 1...250 {
             let burst = tick % 32 == 0
             let sample = feed.next(bufferMs: burst ? 950 : 80, retransmits: burst ? 40 : 12)
             if let rung = ladder.observe(sample, thermal: .nominal) {
@@ -140,7 +180,7 @@ final class QualityLadderTests: XCTestCase {
         XCTAssertNil(ladder.observe(feed.next(bufferMs: 500), thermal: .nominal))
         XCTAssertNil(ladder.observe(feed.next(), thermal: .nominal))
         XCTAssertNil(ladder.observe(feed.next(drops: 1), thermal: .nominal))
-        XCTAssertEqual(run(&ladder, &feed, seconds: 19) { $0.next() }, [])
+        XCTAssertEqual(run(&ladder, &feed, seconds: 59) { $0.next() }, [])
         XCTAssertEqual(run(&ladder, &feed, seconds: 2) { $0.next() }, [.p1080])
     }
 
@@ -151,7 +191,7 @@ final class QualityLadderTests: XCTestCase {
             XCTAssertEqual(run(&ladder, &feed, seconds: 8) { $0.next() }, [])
             XCTAssertNil(ladder.observe(feed.next(bufferMs: 1200), thermal: .nominal))
         }
-        XCTAssertEqual(run(&ladder, &feed, seconds: 21) { $0.next() }, [.p1080])
+        XCTAssertEqual(run(&ladder, &feed, seconds: 61) { $0.next() }, [.p1080])
     }
 
     func testGapInStatisticsCannotTriggerAQualityChange() {
@@ -193,7 +233,7 @@ final class QualityLadderTests: XCTestCase {
     func testSeriousThermalStepsDownOnceAndCapsAt720p() {
         var ladder = QualityLadder()
         var feed = Feed()
-        _ = run(&ladder, &feed, seconds: 21) { $0.next(bufferMs: 80) }
+        _ = run(&ladder, &feed, seconds: 61) { $0.next(bufferMs: 80) }
         XCTAssertEqual(ladder.current, .p1080)
         XCTAssertEqual(run(&ladder, &feed, seconds: 120, thermal: .serious) { $0.next(bufferMs: 80) }, [.p720])
         XCTAssertEqual(ladder.cap, .p720)
@@ -223,7 +263,7 @@ final class QualityLadderTests: XCTestCase {
     func testDisconnectResumesOneBelowLastStableAndKeepsWalkingDown() {
         var ladder = QualityLadder()
         var feed = Feed()
-        _ = run(&ladder, &feed, seconds: 21) { $0.next(bufferMs: 80) }
+        _ = run(&ladder, &feed, seconds: 61) { $0.next(bufferMs: 80) }
         _ = run(&ladder, &feed, seconds: 6) { $0.next(bufferMs: 80) }
         XCTAssertEqual(ladder.lastStable, .p1080)
         XCTAssertEqual(ladder.connectionLost(at: feed.time), .p720)

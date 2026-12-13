@@ -303,7 +303,7 @@ import XCTest
                                  profile: ArchiveProfile(CameraFormat(resolution: .uhd2160)))
         await goLive(model, uhd)
         XCTAssertEqual(profiles, [.hd720])
-        for _ in 0..<80 { await tick(model, bufferMs: 50) }
+        for _ in 0..<130 { await tick(model, bufferMs: 50) }
         XCTAssertEqual(model.quality, .p1080)
         XCTAssertEqual(publishers.last?.appliedProfiles, [.hd1080])
     }
@@ -325,7 +325,7 @@ import XCTest
         await goLive(model, context)
         for _ in 0..<8 { await tick(model, bufferMs: 1500) }
         XCTAssertEqual(model.quality, .p540)
-        for index in 1...140 {
+        for index in 1...200 {
             let spike = index % 32 == 0
             await tick(model, bufferMs: spike ? 950 : 80, retransmits: spike ? 40 : 12)
         }

@@ -295,7 +295,7 @@ describe('TeamWorker', () => {
   });
 
   it('applies scene changes after the score delay', async () => {
-    const t = setup(6000);
+    const t = setup(9000);
     worker = t.worker;
     t.client.current = teamState(match(1));
     worker.start();
@@ -306,10 +306,10 @@ describe('TeamWorker', () => {
 
     t.client.current = teamState(match(2));
     await vi.advanceTimersByTimeAsync(500); // pushed at 500 ms
-    await vi.advanceTimersByTimeAsync(5950); // 6450 ms
+    await vi.advanceTimersByTimeAsync(8950); // 9450 ms
     expect(t.plan().overlay).toEqual({ kind: 'scorebug', overlay: overlay(1) });
     expect(t.shown()).toEqual(match(1));
-    await vi.advanceTimersByTimeAsync(100); // 6550 ms
+    await vi.advanceTimersByTimeAsync(100); // 9550 ms
     expect(t.plan().overlay).toEqual({ kind: 'scorebug', overlay: overlay(2) });
     expect(t.shown()).toEqual(match(2));
 
@@ -317,7 +317,7 @@ describe('TeamWorker', () => {
     t.client.current = teamState(between());
     await vi.advanceTimersByTimeAsync(500);
     expect(t.shown()).toEqual(match(2));
-    await vi.advanceTimersByTimeAsync(6100);
+    await vi.advanceTimersByTimeAsync(9100);
     expect(t.plan()).toEqual({
       background: 'dead',
       audio: 'silence',

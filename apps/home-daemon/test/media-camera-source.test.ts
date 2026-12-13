@@ -89,7 +89,7 @@ describe('CameraSource with a fake decoder', () => {
     expect(camera.takeFrame()).toBeNull();
     expect(camera.connected).toBe(true);
     expect(camera.frames).toBe(1);
-    child.stdout.write(Buffer.alloc(frameBytes * 30 - 10, 1));
+    child.stdout.write(Buffer.alloc(frameBytes * 60 - 10, 1));
     await settle();
     expect(camera.takeFrame()).toBeNull();
     expect(camera.takeFrame()?.frame.equals(frame)).toBe(true);
@@ -102,34 +102,34 @@ describe('CameraSource with a fake decoder', () => {
     camera.start();
     children[0]!.stdout.write(Buffer.alloc(frameBytes, 9));
     await settle();
-    time = 1500;
+    time = 2500;
     expect(camera.connected).toBe(true);
-    time = 1501;
+    time = 2501;
     expect(camera.takeFrame()).toBeNull();
     expect(camera.connected).toBe(false);
   });
 
-  it('keeps the timeline when the next batch arrives one tick after a full second of reserve', async () => {
+  it('keeps the timeline when the next batch arrives one tick after two seconds of reserve', async () => {
     const { spawn, children } = fakeSpawn();
     camera = new CameraSource({ url: () => 'rtmps://camera', size, spawn, now });
     camera.start();
     const child = children[0]!;
-    child.stdout.write(Buffer.alloc(frameBytes * 31, 7));
-    child.stdio[3].write(Buffer.alloc(6400 * 31, 8));
+    child.stdout.write(Buffer.alloc(frameBytes * 61, 7));
+    child.stdio[3].write(Buffer.alloc(6400 * 61, 8));
     await settle();
     expect(camera.takeFrame()).toBeNull();
-    for (let i = 0; i <= 30; i++) {
+    for (let i = 0; i <= 60; i++) {
       time = (i * 1000) / 30;
       expect(camera.takeFrame()?.audio[0]).toBe(8);
     }
-    time = 1033;
-    child.stdout.write(Buffer.alloc(frameBytes * 31, 9));
-    child.stdio[3].write(Buffer.alloc(6400 * 31, 10));
+    time = 2033;
+    child.stdout.write(Buffer.alloc(frameBytes * 61, 9));
+    child.stdio[3].write(Buffer.alloc(6400 * 61, 10));
     await settle();
     const resumed = camera.takeFrame()!;
     expect(resumed.frame[0]).toBe(9);
     expect(resumed.audio[0]).toBe(10);
-    expect(camera.playoutStats).toMatchObject({ repeated: 0, skipped: 0, buffered: 30 });
+    expect(camera.playoutStats).toMatchObject({ repeated: 0, skipped: 0, buffered: 60 });
   });
 
   it('restarts the decoder a second after it exits', async () => {
@@ -183,17 +183,24 @@ describe('CameraSource with a fake decoder', () => {
     const { spawn, children } = fakeSpawn();
     camera = new CameraSource({ url: () => 'rtmps://camera', size, spawn, now });
     camera.start();
-    children[0]!.stdout.write(Buffer.alloc(frameBytes * 31, 7));
-    children[0]!.stdio[3].write(Buffer.alloc(6400 * 31, 9));
+    children[0]!.stdout.write(Buffer.alloc(frameBytes * 61, 7));
+    children[0]!.stdio[3].write(Buffer.alloc(6400 * 61, 9));
     await settle();
     expect(camera.takeFrame()).toBeNull();
     expect(camera.takeFrame()?.frame[0]).toBe(7);
     children[0]!.exit(1);
     await settle();
-    for (let i = 0; i < 30; i++) expect(camera.takeFrame()?.audio[0]).toBe(9);
+    for (let i = 0; i < 60; i++) {
+      vi.advanceTimersByTime(33);
+      expect(camera.takeFrame()?.audio[0]).toBe(9);
+    }
+    expect(children).toHaveLength(1);
+    expect(camera.connected).toBe(false);
+    expect(camera.holdFrame()?.[0]).toBe(7);
     expect(camera.takeFrame()).toBeNull();
-    vi.advanceTimersByTime(1000);
-    children[1]!.stdout.write(Buffer.alloc(frameBytes * 30, 8));
+    vi.advanceTimersByTime(20);
+    expect(camera.holdFrame()?.[0]).toBe(7);
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 60, 8));
     await settle();
     expect(camera.takeFrame()).toBeNull();
     children[1]!.stdout.write(Buffer.alloc(frameBytes, 8));
@@ -203,26 +210,94 @@ describe('CameraSource with a fake decoder', () => {
     expect(resumed.audio.every((b) => b === 0)).toBe(true);
   });
 
+  it('holds through gaps modeled on all 14 December 12 replay cutaways, including refill', async () => {
+    // Model a decoder stall as the old 1.5 s freshness window plus each observed
+    // cutaway. The replay gives durations, not exact decoder arrival timestamps.
+    const cutawaysMs = [
+      1270, 2130, 1270, 1070, 1500, 1370, 2030, 700, 1530, 1200, 1000, 2000, 1170, 2070,
+    ];
+    const { spawn, children } = fakeSpawn();
+    camera = new CameraSource({ url: () => 'rtmps://camera', size, spawn, now });
+    camera.start();
+    const child = children[0]!;
+    const send = async (count: number, value: number) => {
+      child.stdout.write(Buffer.alloc(frameBytes * count, value));
+      child.stdio[3].write(Buffer.alloc(6400 * count, value));
+      await settle();
+    };
+    await send(61, 1);
+    expect(camera.takeFrame()).toBeNull();
+    expect(camera.takeFrame()?.frame[0]).toBe(1);
+    for (const [index, ms] of cutawaysMs.entries()) {
+      const reserve = camera.playoutStats.buffered;
+      const gap = Math.round(((1500 + ms) * 30) / 1000);
+      for (let i = 1; i <= gap; i++) {
+        time += 1000 / 30;
+        const live = camera.takeFrame();
+        expect((live?.frame ?? camera.holdFrame())?.[0]).toBe(index + 1);
+        expect(live?.audio[0] ?? 0).toBe(i <= reserve ? index + 1 : 0);
+      }
+      // Deliver the delayed media in one burst. After a stale decoder, the first
+      // tick waits for startup pacing before returning to the new picture and sound.
+      await send(gap, index + 2);
+      let resumed = camera.takeFrame();
+      if (!resumed) {
+        expect(camera.holdFrame()?.[0]).toBe(index + 1);
+        time += 1000 / 30;
+        resumed = camera.takeFrame();
+      }
+      expect(resumed?.frame[0]).toBe(index + 2);
+      expect(resumed?.audio[0]).toBe(index + 2);
+      // The 2.2 s gap stays inside the grace period and preserves all 66 arrivals.
+      expect(camera.playoutStats.buffered).toBe(ms === 700 ? 65 : 60);
+    }
+    expect(camera.playoutStats.audioShort).toBe(0);
+  });
+
+  it('keeps a bounded freeze through a retry even as the decoder reuses the entire ring', async () => {
+    const { spawn, children } = fakeSpawn();
+    camera = new CameraSource({ url: () => 'rtmps://camera', size, spawn, now });
+    camera.start();
+    children[0]!.stdout.write(Buffer.alloc(frameBytes * 61, 7));
+    await settle();
+    expect(camera.takeFrame()).toBeNull();
+    for (let i = 0; i < 61; i++) expect(camera.takeFrame()?.frame[0]).toBe(7);
+    children[0]!.exit(1);
+    await settle();
+    vi.advanceTimersByTime(1000);
+    time = 9999;
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 150, 8));
+    await settle();
+    expect(camera.takeFrame()).toBeNull();
+    expect(camera.holdFrame()?.every((byte) => byte === 7)).toBe(true);
+    time = 10000;
+    expect(camera.holdFrame()).toBeNull();
+    expect(camera.takeFrame()?.frame[0]).toBe(8);
+    await camera.stop();
+    expect(camera.holdFrame()).toBeNull();
+  });
+
   it('flushes old media on a source change or a stale camera', async () => {
     const { spawn, children } = fakeSpawn();
     let url = 'rtmps://one';
     camera = new CameraSource({ url: () => url, size, spawn, now });
     camera.start();
-    children[0]!.stdout.write(Buffer.alloc(frameBytes * 31, 7));
-    children[0]!.stdio[3].write(Buffer.alloc(6400 * 31, 7));
+    children[0]!.stdout.write(Buffer.alloc(frameBytes * 61, 7));
+    children[0]!.stdio[3].write(Buffer.alloc(6400 * 61, 7));
     await settle();
     expect(camera.takeFrame()).toBeNull();
     expect(camera.takeFrame()?.audio[0]).toBe(7);
     url = 'rtmps://two';
     vi.advanceTimersByTime(250);
+    expect(camera.holdFrame()).toBeNull();
     expect(camera.takeFrame()).toBeNull();
-    children[1]!.stdout.write(Buffer.alloc(frameBytes * 31, 8));
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 61, 8));
     await settle();
     expect(camera.takeFrame()).toBeNull();
     expect(camera.takeFrame()?.audio[0]).toBe(0);
-    time = 1501;
+    time = 2501;
     expect(camera.takeFrame()).toBeNull();
-    children[1]!.stdout.write(Buffer.alloc(frameBytes * 30, 9));
+    children[1]!.stdout.write(Buffer.alloc(frameBytes * 60, 9));
     await settle();
     expect(camera.takeFrame()).toBeNull();
     children[1]!.stdout.write(Buffer.alloc(frameBytes, 9));
@@ -247,7 +322,7 @@ describe('CameraSource with FFmpeg', () => {
   });
 
   it('delivers whole frames and audio from a real decoder', { timeout: 15_000 }, async () => {
-    const clip = await makeClip(directory, 2);
+    const clip = await makeClip(directory, 4);
     camera = new CameraSource({
       url: () => clip,
       size,

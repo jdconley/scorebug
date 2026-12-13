@@ -30,9 +30,9 @@
     "CF_ACCOUNT_ID": "7663a29f39aae38f68c8bc109f605079",
     // Service-wide live cap: concurrent team streams across every team, to bound the bill.
     "LIVE_STREAM_CAP": "5",
-    // Intake estimate: 4 s SRT recovery (SRT_LATENCY_MS) plus ~1 s through Stream.
+    // Intake estimate: 6 s SRT recovery (SRT_LATENCY_MS) plus ~1 s through Stream.
     // The container adds its own camera buffer when scheduling scene changes.
-    "SCORE_DELAY_MS": "5000",
+    "SCORE_DELAY_MS": "7000",
     // 720p30 is the fallback if 1080p30 ever runs out of CPU.
     "VIDEO_PROFILE": "1080p30",
     // The Sign in with Apple Services ID for scorebug.live's web sign-in. Empty hides Apple there.
