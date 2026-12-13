@@ -2,9 +2,9 @@ import Combine
 import Foundation
 import ScorebugCore
 
-/// Live scoring for one match: tap a court half to score, undo, swap sides, and
-/// the set-point → "Teams switching sides?" flow. Used by the camera screen,
-/// the scorer screen and (through the phone) the Watch.
+/// Live scoring for one match: tap a court half to score, undo, switch sides from the menu,
+/// and the set-point confirmation flow. Used by the camera screen, the scorer screen and
+/// (through the phone) the Watch.
 ///
 /// Every change goes through the match's `OperationLog`, which keeps it and sends it in order with
 /// or without a connection. A tap shows before the log has it: the board applies it to what it

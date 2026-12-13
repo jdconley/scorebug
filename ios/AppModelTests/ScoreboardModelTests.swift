@@ -88,7 +88,7 @@ import XCTest
         XCTAssertTrue(feedback.contains(.undo))
     }
 
-    func testSetPointConfirmEndsSetAndAsksAboutSwitchingSides() async {
+    func testSetPointConfirmEndsSetWithoutPromptingToSwitchSides() async {
         let board = await makeBoard()
         await server.force("m1", home: 24, away: 20)
         await board.poll()
@@ -102,20 +102,20 @@ import XCTest
         await settle(board)
         XCTAssertEqual(board.snapshot?.score.set, 2)
         XCTAssertEqual(board.snapshot?.score.homeSets, 1)
-        XCTAssertTrue(board.flow.asksToSwap)
+        XCTAssertFalse(board.flow.asksToSwap, "no automatic switch-sides prompt between sets")
+        XCTAssertEqual(board.team(on: .left), .team1)
         XCTAssertTrue(feedback.contains(.setEnded))
-        board.answerSwap(true)
-        XCTAssertFalse(board.flow.asksToSwap)
+        // Manual swap from More still switches court sides on demand.
+        board.handle(.swapSides)
         XCTAssertEqual(board.team(on: .left), .team2)
     }
 
-    func testAnsweringNoKeepsSides() async {
+    func testManualSwapSidesCanBeToggledBack() async {
         let board = await makeBoard()
-        await server.force("m1", home: 25, away: 20)
-        await board.poll()
-        board.confirmSetEnd()
-        await settle(board)
-        board.answerSwap(false)
+        XCTAssertEqual(board.team(on: .left), .team1)
+        board.swapSides()
+        XCTAssertEqual(board.team(on: .left), .team2)
+        board.swapSides()
         XCTAssertEqual(board.team(on: .left), .team1)
         XCTAssertFalse(board.flow.asksToSwap)
     }
@@ -437,7 +437,7 @@ import XCTest
         XCTAssertEqual(board.snapshot?.score.set, 2)
         XCTAssertEqual(board.snapshot?.score.awaySets, 1)
         XCTAssertEqual(board.snapshot?.completedSets.last?.overrideReason, "Ended by scorer")
-        XCTAssertTrue(board.flow.asksToSwap, "then the usual switching-sides question")
+        XCTAssertFalse(board.flow.asksToSwap, "no automatic switch-sides prompt after ending set")
     }
 
     func testWatchEndingASetTheRulesDecideIsAPlainSetEnd() async {

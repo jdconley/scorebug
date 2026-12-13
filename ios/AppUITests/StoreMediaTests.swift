@@ -122,11 +122,7 @@ final class StoreMediaTests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         if preview { Thread.sleep(forTimeInterval: 2) } else { shot(app, "set-point") }
         confirm.tap()
-        let swap = app.buttons["swap.yes"]
-        XCTAssertTrue(swap.waitForExistence(timeout: 5))
         try container()
-        Thread.sleep(forTimeInterval: 2)
-        swap.tap()
         Thread.sleep(forTimeInterval: 3)
         if preview { mark("end") }
     }

@@ -46,11 +46,12 @@ scoring screens use Team 1, Team 2 and the team names.
    row while running (or **Open camera** when no camera is connected yet) or **Start stream** (adult
    member) while off. Tap the status row (or active camera row) for the stream's details: **Open
    camera** / **Take over camera**, **Also on YouTube**, **Show camera between matches**, **Add 2
-   hours** and **End stream** (owners). Below, **Today**: the match on air, the next one, later ones (time,
-   court, tournament) and those ended in the last day with their final score. Tap a match to score
-   it; swipe or hold an upcoming one to edit or delete it; **Reorder** drags the ones at any time
-   (timed ones keep time order). **Add match** opens the match editor. **Recordings** is at the
-   end. **Score** and **Camera** stay at the bottom edge.
+   hours** and **End stream** (owners). Below, matches are grouped by day (**Today**, **Tomorrow**,
+   **Yesterday**, etc.): the match on air, the next one, later ones (time, court, tournament) and
+   those ended in the last day with their final score. Tap a match to score it; swipe or hold an
+   upcoming one to edit or delete it; **Reorder** drags the ones at any time (timed ones keep time
+   order). **Add matches** opens the compact match entry sheet. **Recordings** is at the end.
+   **Score** and **Camera** stay at the bottom edge.
 3. **Team.** Tap the people button on Home. Near the top, **Watch link** shows the team's permanent
    `scorebug.live/<slug>` URL, a scannable QR code (tap for the full-screen sheet), **Share** and
    (for owners) **Change link**. Below, the owner can optionally connect a YouTube channel with
@@ -62,12 +63,13 @@ scoring screens use Team 1, Team 2 and the team names.
 4. **Links.** `https://scorebug.live/invite/<code>` opens a team invite and
    `https://scorebug.live/join/<code>` joins one match as a scorer. The app always asks before it
    joins. The Worker serves the `apple-app-site-association` file for these universal links.
-5. **Match editor.** Team 1 starts as your team. Set each team's name, short name (up to 8
-   characters, filled in from the name) and color, an optional time, court and tournament (the
-   latest match's tournament to start), the format (best of 3 or best of 5, starting from the team's
-   latest) and the scoreboard style on the stream (Bar, Lower third or Set card). **Add to schedule**
-   or **Start now** (scores it on this phone and puts it on air). An upcoming match opens the same
-   editor with **Save changes** and **Delete match**.
+5. **Match editor.** Compact entry built for both pool play (batching several matches ahead of time)
+   and bracket play (one match at a time). Shared tournament-day settings sit in a collapsible header
+   (your team, day, court, tournament, format and scoreboard style, prefilled from the team and latest
+   match). Each compact opponent card collects only opponent name, short name (auto-filled from the
+   name), color and optional time, with **Add another match** to queue multiple matches at once.
+   **Add to schedule** / **Add N matches** schedules them in order; a single match also offers
+   **Start now**. An upcoming match opens the same editor with **Save changes** and **Delete match**.
 6. **Camera (landscape).** Opening it makes this phone the team's camera (a relaunch resumes the
    claim without taking it back). Over the picture: at the top, leave (until filming), the status
    (**LIVE** when the team stream is live and this phone is sending it, **REC** when it only
@@ -87,23 +89,23 @@ scoring screens use Team 1, Team 2 and the team names.
    the status bar. When another
    phone takes the camera, the status reads "Streaming moved to <phone>" with **Take over**; this
    phone keeps recording (REC, still rolling over at each match end) until its shutter stops it.
-   **•••** has **Swap sides**, **End set**,
+   **•••** has **Switch sides**, **End set**,
    **End match**, **Invite scorer** (a QR code, a six-character code and a share link), **Share
    watch link** (the team's permanent `scorebug.live/<slug>` link and QR code) and **How it works**,
    the animation shown the first time. While a teammate has the camera preview open on a scoring
    phone or Watch, the camera phone also uploads small 480×270 preview JPEGs at 1–2 fps.
 7. **Set point.** The scorer confirms the set ("Cascade wins set 3?"): **End set** or **End match**,
-   **Undo last point**, or **Keep playing**. After a set ends: "Teams switching sides?" with **Yes,
-   switch** or **Keep sides**.
+   **Undo last point**, or **Keep playing**. Switching sides is rare, so it lives in **•••** rather
+   than interrupting between sets.
 8. **Scorer.** A team member taps **Score** on Home (or a match in the list). Anyone else joins one
    match with the code or the link. The scorer is portrait. At the top: leave, the stream's status
-   (`Live · Good`, `Live · Poor`, `Starting…`, `Off` or `No camera`) and **•••** (**End set**,
-   **End match**, **Share watch link**). Below, the match picker: every match not over, the one on
-   air or else the next one first (a code scorer has only its match). For team members, a
+   (`Live · Good`, `Live · Poor`, `Starting…`, `Off` or `No camera`) and **•••** (**Switch sides**,
+   **End set**, **End match**, **Share watch link**). Below, the match picker: every match not over,
+   the one on air or else the next one first (a code scorer has only its match). For team members, a
    collapsible **Camera** preview sits between the picker and the board (collapsed by default;
    expanded, it polls at 2 fps only while open, stays capped at 180 pt so the score halves keep
    their room on SE, and offers **Watch stream** while live). Once the match has started,
-   two large team-colored halves, **Undo**, **Swap sides** and the same set-point prompts. Between
+   two large team-colored halves, **Undo** and the set-point prompt. Between
    matches, the next one ("Next · 9:30 AM · Court 3") with **Start match**, which puts it on air;
    if another match is still going it asks "End Eagles vs Hawks first?" (**End it** or **Keep
    both**). After a match ends, **Done** moves on to the next one. Scoring works offline: taps
@@ -145,10 +147,9 @@ left, **Stream** on the right, with no page dots):
   (`setsToWin`), and a single colored bottom status line (`Live · Good`, `Offline · 3 waiting`,
   `iPhone away`) that also opens the **Stream** page. The Digital Crown never changes the score.
 - **Prompts:** non-scrolling Set Point (winner-colored card `SET 2 TO WILDCATS? 25–23`, `[Play on]`
-  / `[End set]`, Undo top-leading) and Switch Sides (`SWITCH SIDES?` with color chips, `[Keep]` /
-  `[Switch]`) fit 40 mm without scrolling.
-- **Match menu (`•••`):** Switch sides, End set N (with leader detail and confirmation), End match
-  (with confirmation), Change match, and Take over scoring when another device holds the seat.
+  / `[End set]`, Undo top-leading) fits 40 mm without scrolling.
+- **Match menu (`•••`):** End set N (with leader detail and confirmation), Change match, Switch sides,
+  End match (with confirmation), and Take over scoring when another device holds the seat.
 - **Match picker:** shown between matches or via Change match — a **Next** hero card (time, court,
   team color bars, green **Start match** button) and **Later** rows that promote to the hero on tap.
 - **Stream:** 16:9 live camera preview frame (up to ~1 fps, relayed by the paired iPhone only while

@@ -141,7 +141,7 @@ struct CameraScreen: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!board.canScore || board.flow.prompt != nil || board.flow.asksToSwap)
+                .disabled(!board.canScore || board.flow.prompt != nil)
                 .accessibilityLabel("Point to \(board.info(slot)?.name ?? "team")")
                 .accessibilityIdentifier("live.tap.\(side.rawValue)")
             }
@@ -227,10 +227,10 @@ struct CameraScreen: View {
     /// The lenses and the shutter, side by side on the right.
     private static let lensColumn = ZoomControl.width + lensSpacing + ShutterFace.size
 
-    /// A card over the picture: set point, switching sides, the final.
+    /// A card over the picture: set point or the final.
     private var hasModal: Bool {
         guard let board else { return false }
-        return board.isEnded || board.flow.prompt != nil || board.flow.asksToSwap
+        return board.isEnded || board.flow.prompt != nil
     }
 
     @ViewBuilder private var toast: some View {
@@ -308,7 +308,7 @@ struct CameraScreen: View {
     private var menu: some View {
         Menu {
             if let board, board.isActive {
-                Button { board.swapSides() } label: { Label("Swap sides", systemImage: "arrow.left.arrow.right") }
+                Button { board.swapSides() } label: { Label("Switch sides", systemImage: "arrow.left.arrow.right") }
                     .accessibilityIdentifier("live.swap")
                 Button { question = .endSet } label: { Label("End set", systemImage: "flag.checkered") }
                     .disabled(!board.canEndSet)
@@ -389,9 +389,6 @@ struct CameraScreen: View {
         } else if let board, let prompt = board.flow.prompt {
             Theme.ground.opacity(0.6).ignoresSafeArea()
             SetPointCard(board: board, prompt: prompt)
-        } else if let board, board.flow.asksToSwap {
-            Theme.ground.opacity(0.6).ignoresSafeArea()
-            SwapSidesCard(board: board)
         }
     }
 

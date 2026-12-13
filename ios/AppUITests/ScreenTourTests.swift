@@ -379,9 +379,10 @@ final class ScreenTourTests: XCTestCase {
         let team2 = app.textFields["newMatch.team2.name"]
         XCTAssertTrue(team2.waitForExistence(timeout: 5))
         team2.tap(); team2.typeText("Rainier 14 Blue\n")
-        app.swipeUp()
         app.buttons["newMatch.addTime"].tap()
+        app.buttons["newMatch.details"].tap()
         let court = app.textFields["newMatch.court"]
+        XCTAssertTrue(court.waitForExistence(timeout: 5))
         court.tap(); court.typeText("Court 4\n")
         let tournament = app.textFields["newMatch.tournament"]
         tournament.tap(); tournament.typeText("Pacific NW Qualifier\n")
@@ -650,10 +651,8 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(endSet.waitForExistence(timeout: 5))
         shot(app, "end-set-confirm")
         endSet.tap()
-        // Teams usually change ends after a set.
-        let swap = app.buttons["swap.yes"]
-        XCTAssertTrue(swap.waitForExistence(timeout: 10))
-        swap.tap()
+        // No automatic side-switch prompt; Switch sides lives in the More menu.
+        XCTAssertTrue(app.buttons["scorer.menu"].waitForExistence(timeout: 5))
 
         // Starting the second match while the first is going asks to end the first.
         pick(app, "Cascade 14 Black vs Summit")

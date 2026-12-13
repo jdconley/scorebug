@@ -150,7 +150,9 @@ struct WatchMatchPickerView: View {
         let date = Date(timeIntervalSince1970: epochSeconds)
         let time = date.formatted(date: .omitted, time: .shortened)
         if Calendar.current.isDateInToday(date) { return time }
-        let day = Calendar.current.isDateInTomorrow(date) ? "Tom" : date.formatted(.dateTime.weekday(.abbreviated))
+        let day = Calendar.current.isDateInTomorrow(date) ? "Tom"
+            : Calendar.current.isDateInYesterday(date) ? "Yest"
+            : date.formatted(.dateTime.weekday(.abbreviated))
         return "\(day) \(time)"
     }
 }

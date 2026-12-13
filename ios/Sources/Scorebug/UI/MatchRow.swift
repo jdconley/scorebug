@@ -123,10 +123,12 @@ struct MatchRow: View {
 
     static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
 
-    /// "Tue" for a match not today.
+    /// "Tomorrow", "Yesterday", or "Tue" for a match not today.
     static func day(_ date: Date) -> String? {
-        Calendar.current.isDateInToday(date) ? nil
-            : Calendar.current.isDateInTomorrow(date) ? "Tomorrow" : date.formatted(.dateTime.weekday(.abbreviated))
+        if Calendar.current.isDateInToday(date) { return nil }
+        if Calendar.current.isDateInTomorrow(date) { return "Tomorrow" }
+        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+        return date.formatted(.dateTime.weekday(.abbreviated))
     }
 
     static func spoken(_ match: MatchSnapshot, place: Place) -> String {

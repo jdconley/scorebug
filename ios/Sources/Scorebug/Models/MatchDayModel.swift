@@ -401,6 +401,47 @@ import ScorebugCore
 
     // MARK: Schedule
 
+    /// One scheduled match in a batch creation request, with a stable client ID for idempotent retries.
+    struct ScheduledDraft: Equatable {
+        var id: String
+        var draft: NewMatchDraft
+        var scheduledAt: Date?
+        var court: String?
+        var tournament: String?
+    }
+
+    /// Adds one or more matches to the schedule in order. Returns the IDs that were created on
+    /// the server so the caller can retain only unsaved items if a later creation fails.
+    @discardableResult func saveBatch(_ items: [ScheduledDraft]) async -> Set<String> {
+        guard case .team(let access, _, _) = source, !busy, !items.isEmpty else { return [] }
+        for item in items {
+            guard item.draft.isValid else {
+                problem = item.draft.issues.first?.message
+                return []
+            }
+        }
+        busy = true; problem = nil; problemIsConnection = false
+        defer { busy = false }
+        var saved: Set<String> = []
+        for item in items {
+            let creation = item.draft.creation(id: item.id, deviceId: access.deviceId, start: false,
+                                               scheduledAt: item.scheduledAt, tournament: item.tournament,
+                                               court: item.court)
+            do {
+                let response = try await team(access).create(creation, token: access.token)
+                guard response.credential.gameId == item.id, response.snapshot.id == item.id,
+                      response.credential.deviceId == access.deviceId else { throw MatchClientError.invalidResponse }
+                saved.insert(item.id)
+            } catch {
+                problem = FriendlyError.message(error)
+                break
+            }
+        }
+        busy = false
+        if !saved.isEmpty { await refresh() }
+        return saved
+    }
+
     /// Adds a match to the schedule (`editing` nil) or changes an upcoming one.
     @discardableResult func save(_ draft: NewMatchDraft, scheduledAt: Date?, court: String?, tournament: String?,
                                  editing id: String?) async -> Bool {
