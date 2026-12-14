@@ -18,6 +18,8 @@ import UniformTypeIdentifiers
     @Published private(set) var stream: WatchRemote.StreamInfo?
     @Published private(set) var matches: [WatchRemote.MatchItem] = []
     @Published private(set) var hasDay = false
+    /// True once this Watch has either a persisted last-known state or a live envelope from the iPhone.
+    @Published private(set) var hasKnownState = false
     @Published private(set) var connection: Connection = .starting { didSet { updateLinkIssue() } }
     /// Link trouble (iPhone away, offline, syncing) has lasted `issueGrace` with the Watch raised.
     /// Lowering the wrist drops reachability and every tap queues for a moment, so the raw
@@ -35,6 +37,7 @@ import UniformTypeIdentifiers
     @Published private(set) var demoScreen: String?
     #endif
 
+    private let cache: WatchEnvelopeCache
     private var newest: Double = 0
     private var lastUpdate = Date.distantPast
     /// Showing a fixed state for simulator screenshots: no phone, nothing to refresh.
@@ -46,8 +49,22 @@ import UniformTypeIdentifiers
     private var isActive = false
     private var issueTimer: Task<Void, Never>?
 
+    init(cache: WatchEnvelopeCache = WatchEnvelopeCache()) {
+        self.cache = cache
+        super.init()
+        if let cached = cache.load() {
+            state = cached.state
+            stream = cached.stream
+            matches = cached.matches
+            hasDay = cached.hasDay
+            hasKnownState = true
+        }
+    }
+
     /// The iPhone has been out of reach long enough to say so.
     var showsPhoneAway: Bool { showsLinkIssues && connection != .reachable }
+    /// Waiting for a live confirmation from the iPhone on launch or wake.
+    var isUpdating: Bool { !demo && connection != .reachable && !showsPhoneAway }
 
     /// Call on every scene-phase change. Warnings are hidden while the wrist is down and the
     /// grace period starts over on each raise.
@@ -124,10 +141,10 @@ import UniformTypeIdentifiers
         guard !demo, WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated else { return }
-        apply(session.receivedApplicationContext)
         if hasPendingPoint { flushPoint() }
         guard isActive else { return }
-        // A reachable radio and a cached scoreboard don't prove the phone app responded.
+        // Only live messages/replies update displayed state: receivedApplicationContext is
+        // delivered asynchronously and can lag behind live replies, reverting the score on load.
         if reachable { send(.hello, haptic: nil) } else { connection = .phoneAway }
     }
 
@@ -189,7 +206,7 @@ import UniformTypeIdentifiers
             let payload = UncheckedMessage(value: reply)
             Task { @MainActor in
                 if !isBackground { self.actionsInFlight -= 1 }
-                let envelope = self.apply(payload.value, live: true)
+                let envelope = self.apply(payload.value)
                 if case .heldPoint = intent, envelope?.heldPointAccepted != true {
                     self.failAction(envelope?.heldPointAccepted == false
                         ? "Score changed. Point not added."
@@ -208,17 +225,15 @@ import UniformTypeIdentifiers
     }
 
     @discardableResult
-    fileprivate func apply(_ message: [String: Any], live: Bool = false) -> WatchRemote.Envelope? {
+    fileprivate func apply(_ message: [String: Any]) -> WatchRemote.Envelope? {
         if let decoded = WatchRemote.decodeFrame(message) {
             if decoded.capturedAt >= (frame?.capturedAt ?? .distantPast) { frame = decoded }
             return nil
         }
         guard let envelope = WatchRemote.decode(WatchRemote.Envelope.self, from: message),
               envelope.state.map({ $0.version == WatchRemote.version }) ?? true else { return nil }
-        if live {
-            connection = .reachable
-            lastUpdate = Date()
-        }
+        connection = .reachable
+        lastUpdate = Date()
         // A newer push can overtake the reply. Still check the original acknowledgement.
         guard envelope.sentAt >= newest else { return envelope }
         newest = envelope.sentAt
@@ -228,8 +243,12 @@ import UniformTypeIdentifiers
         stream = envelope.stream
         matches = envelope.matches
         hasDay = envelope.hasDay
+        hasKnownState = true
 
-        if !demo { playTransitionHaptics(from: previous, to: envelope.state) }
+        if !demo {
+            cache.save(envelope)
+            playTransitionHaptics(from: previous, to: envelope.state)
+        }
         return envelope
     }
 
@@ -275,6 +294,7 @@ import UniformTypeIdentifiers
         stream = envelope.stream
         matches = envelope.matches
         hasDay = envelope.hasDay
+        hasKnownState = true
         demoScreen = env["SCOREBUG_WATCH_DEMO_SCREEN"]
         connection = demoScreen == "away" ? .phoneAway : .reachable
         showsLinkIssues = true
@@ -340,13 +360,13 @@ extension WatchLink: WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
-        let payload = UncheckedMessage(value: context)
-        Task { @MainActor in self.apply(payload.value) }
+        // Ignored intentionally: applicationContext can lag behind live sendMessage updates and
+        // must never overwrite the Watch's last-known score. Fresh state arrives via live replies.
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         let payload = UncheckedMessage(value: message)
-        Task { @MainActor in self.apply(payload.value, live: true) }
+        Task { @MainActor in self.apply(payload.value) }
     }
 }
 

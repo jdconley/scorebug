@@ -115,27 +115,33 @@ struct WatchScoreView: View {
     }
 
     private var statusLine: some View {
-        let status = WatchStatus(showsPhoneAway: link.showsPhoneAway, showsLinkIssues: link.showsLinkIssues)
+        let status = WatchStatus(showsPhoneAway: link.showsPhoneAway, showsLinkIssues: link.showsLinkIssues,
+                                 isUpdating: link.isUpdating)
         let footer = status.footer(for: state, stream: link.stream)
         let text: String
         let icon: String
         let color: Color
+        let pulses: Bool
         switch footer {
+        case .updating:
+            (text, icon, color, pulses) = ("Updating…", "arrow.triangle.2.circlepath", WatchTheme.statusText, true)
         case .stream(let label):
-            (text, icon, color) = (label, "antenna.radiowaves.left.and.right", WatchTheme.muted)
+            (text, icon, color, pulses) = (label, "antenna.radiowaves.left.and.right", WatchTheme.muted, false)
         case .warning(let label), .discarded(let label):
-            (text, icon, color) = (label, "exclamationmark.triangle.fill", WatchTheme.fair)
+            (text, icon, color, pulses) = (label, "exclamationmark.triangle.fill", WatchTheme.fair, false)
         case .phoneAway:
-            (text, icon, color) = ("iPhone away", "iphone.slash", WatchTheme.poor)
+            (text, icon, color, pulses) = ("iPhone away", "iphone.slash", WatchTheme.poor, false)
         case .noSignal:
-            (text, icon, color) = ("Stream down", "video.slash.fill", WatchTheme.poor)
+            (text, icon, color, pulses) = ("Stream down", "video.slash.fill", WatchTheme.poor, false)
         }
         let opensNotice = if case .discarded = footer { true } else { false }
         return Button {
             if opensNotice { showsDiscarded = true } else { onOpenStream() }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .symbolEffect(.pulse, isActive: pulses)
                 Text(text)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)

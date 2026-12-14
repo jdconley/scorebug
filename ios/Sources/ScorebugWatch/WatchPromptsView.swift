@@ -39,6 +39,17 @@ struct WatchSetPointView: View {
                         .monospacedDigit()
                         .minimumScaleFactor(0.55)
                         .lineLimit(1)
+                    if link.showsPhoneAway || link.isUpdating {
+                        HStack(spacing: 4) {
+                            Image(systemName: link.showsPhoneAway ? "iphone.slash" : "arrow.triangle.2.circlepath")
+                                .font(.system(size: 10, weight: .semibold))
+                                .symbolEffect(.pulse, isActive: link.isUpdating)
+                            Text(link.showsPhoneAway ? "iPhone away" : "Updating…")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .opacity(0.85)
+                        .padding(.top, 2)
+                    }
                 }
                 .foregroundStyle(ink)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

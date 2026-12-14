@@ -76,6 +76,7 @@ struct WatchStreamView: View {
 
     private var emptyPreviewText: String {
         if link.showsPhoneAway { return "Open Scorebug on your iPhone." }
+        if link.isUpdating { return "Updating…" }
         if !canWatchCamera { return "No camera access" }
         return "No picture yet"
     }
@@ -96,7 +97,7 @@ struct WatchStreamView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Spacer(minLength: 4)
-            if !link.showsPhoneAway, streamState == .live, health == .good || health == .fair || health == .poor {
+            if !link.showsPhoneAway, !link.isUpdating, streamState == .live, health == .good || health == .fair || health == .poor {
                 Text("LIVE")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(WatchTheme.poor)
@@ -106,6 +107,7 @@ struct WatchStreamView: View {
 
     private var healthDotColor: Color {
         if link.showsPhoneAway { return WatchTheme.poor }
+        if link.isUpdating { return WatchTheme.muted }
         return switch streamState {
         case .live: WatchTheme.healthColor(health)
         case .starting: WatchTheme.fair
@@ -115,6 +117,7 @@ struct WatchStreamView: View {
 
     private var healthTitle: String {
         if link.showsPhoneAway { return "iPhone away" }
+        if link.isUpdating { return "Updating…" }
         return switch streamState {
         case .live: WatchTheme.healthWord(health)
         case .starting: "Starting"
@@ -141,6 +144,7 @@ struct WatchStreamView: View {
     }
 
     private var phoneSyncText: String {
+        if link.isUpdating { return "Updating…" }
         guard let state = link.state, link.showsLinkIssues else { return "Connected" }
         if state.connection != .online {
             return state.queuedCount > 0 ? "Offline · \(state.queuedCount) waiting" : "Offline"

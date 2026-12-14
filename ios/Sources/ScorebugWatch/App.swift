@@ -92,7 +92,9 @@ struct WatchRootView: View {
     }
 
     @ViewBuilder private var liveContent: some View {
-        if let state = link.state, !state.ended, let prompt = state.prompt {
+        if !link.hasKnownState && !link.showsPhoneAway {
+            WatchLoadingView(link: link)
+        } else if let state = link.state, !state.ended, let prompt = state.prompt {
             WatchSetPointView(link: link, state: state, prompt: prompt)
         } else if hasActiveDay {
             // Horizontal page TabView (verticalPage + NavigationStack crashes on watchOS 27.0).
@@ -129,6 +131,29 @@ struct WatchRootView: View {
     }
 }
 
+struct WatchLoadingView: View {
+    @ObservedObject var link: WatchLink
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ProgressView()
+                .tint(WatchTheme.statusText)
+            Text("Updating…")
+                .font(.system(size: 16, weight: .bold))
+                .multilineTextAlignment(.center)
+            Text("Checking score with iPhone.")
+                .font(.system(size: 13))
+                .foregroundStyle(WatchTheme.muted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { link.refresh() }
+    }
+}
+
 struct WatchIdleView: View {
     @ObservedObject var link: WatchLink
     let ended: Bool
@@ -146,6 +171,17 @@ struct WatchIdleView: View {
                 .foregroundStyle(WatchTheme.muted)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            if link.isUpdating {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11, weight: .semibold))
+                        .symbolEffect(.pulse)
+                    Text("Updating…")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(WatchTheme.statusText)
+                .padding(.top, 2)
+            }
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
