@@ -12,6 +12,9 @@ struct ScorerScreen: View {
     @ObservedObject var watch: PhoneWatchLink
     @StateObject private var day: MatchDayModel
     @State private var confirmLeave = false
+    @State private var confirmEndStream = false
+    @State private var recapSawStream = false
+    @State private var endingStream = false
     @State private var question: MatchQuestion?
     @State private var sharingLink = false
     @State private var watching = false
@@ -46,7 +49,14 @@ struct ScorerScreen: View {
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
         .screenBackground()
-        .overlay { if let board = day.board { BoardPrompts(board: board, done: done) } }
+        .overlay { if let board = day.board { BoardPrompts(board: board, recap: scorerRecap, done: done) } }
+        .confirmationDialog("End the team stream?", isPresented: $confirmEndStream, titleVisibility: .visible) {
+            Button("End stream", role: .destructive) { Task { await day.endStream() } }
+                .accessibilityIdentifier("scorer.endStream.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Viewers will see the stream end. Any phone filming keeps recording locally.")
+        }
         .confirmationDialog("Stop scoring on this phone?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Stop scoring", role: .destructive) { app.finish() }
         } message: {
@@ -72,6 +82,14 @@ struct ScorerScreen: View {
             await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
         }
         .onChange(of: app.teams) { _, _ in updateTeam() }
+        .onChange(of: day.board?.isEnded) { _, ended in
+            if ended == true {
+                recapSawStream = !isGuest && (day.stream?.state == .live || day.stream?.state == .starting || day.stream?.state == .ending)
+            } else {
+                recapSawStream = false
+                endingStream = false
+            }
+        }
         .onDisappear { watch.unfollow(day) }
     }
 
@@ -82,6 +100,43 @@ struct ScorerScreen: View {
 
     /// A finished match: a guest is done; a team scorer goes on to the next match.
     private func done() { if isGuest { app.finish() } else { day.select(nil) } }
+
+    private var scorerRecap: MatchOverRecap? {
+        guard !isGuest else { return nil }
+        let streamState = day.stream?.state
+        let streamActive = streamState == .live || streamState == .starting || streamState == .ending
+        guard recapSawStream || streamActive else { return nil }
+        let streamRecap = MatchOverRecap.Stream(
+            state: {
+                if endingStream && (streamState == .live || streamState == .starting) { return .ending }
+                switch streamState {
+                case .live:
+                    return .live(cameraName: day.stream?.camera?.deviceName, isCameraHere: false)
+                case .starting:
+                    return .starting
+                case .ending:
+                    return .ending
+                case .off, .unknown, nil:
+                    return .off
+                }
+            }(),
+            canEnd: day.canEndStream,
+            end: {
+                endingStream = true
+                Task { await day.endStream(); endingStream = false }
+            }
+        )
+        return MatchOverRecap(
+            nextMatch: day.nextUpcoming,
+            camera: nil,
+            stream: streamRecap,
+            stopAll: {
+                endingStream = true
+                Task { await day.endStream(); endingStream = false }
+            },
+            leave: nil
+        )
+    }
 
     // MARK: Top bar
 
@@ -112,7 +167,7 @@ struct ScorerScreen: View {
         #else
         let hasDebug = false
         #endif
-        if board != nil || team != nil || hasDebug {
+        if board != nil || team != nil || day.canEndStream || hasDebug {
             Menu {
                 if let board {
                     Button { board.swapSides() } label: { Label("Switch sides", systemImage: "arrow.left.arrow.right") }
@@ -122,6 +177,12 @@ struct ScorerScreen: View {
                         .accessibilityIdentifier("scorer.endSet")
                     Button(role: .destructive) { question = .endMatch } label: { Label("End match", systemImage: "stop.circle") }
                         .accessibilityIdentifier("scorer.endMatch")
+                }
+                if day.canEndStream {
+                    Button(role: .destructive) { confirmEndStream = true } label: {
+                        Label("End team stream", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    .accessibilityIdentifier("scorer.endStream")
                 }
                 if team != nil {
                     WatchLinkMenuItem { sharingLink = true }.accessibilityIdentifier("scorer.watchLink")
@@ -498,6 +559,7 @@ private struct ScoringBoard: View {
 /// Set point and the final, over the whole screen.
 private struct BoardPrompts: View {
     @ObservedObject var board: ScoreboardModel
+    var recap: MatchOverRecap? = nil
     let done: () -> Void
 
     var body: some View {
@@ -508,9 +570,9 @@ private struct BoardPrompts: View {
                     DiscardedNoticeCard(summary: summary, identifier: "scorer.discarded") {
                         board.acknowledgeDiscarded()
                     }
-                    .frame(maxWidth: 400)
+                    .frame(maxWidth: 420)
                 }
-                MatchOverCard(board: board, done: done)
+                MatchOverCard(board: board, recap: recap, done: done)
             }
             .padding(20)
         } else if let prompt = board.flow.prompt {

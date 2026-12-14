@@ -227,34 +227,348 @@ struct SetPointCard: View {
     }
 }
 
-/// Final result card shown when the match ends.
+/// Live status and one-tap wrap-up controls shown on the post-match recap card.
+struct MatchOverRecap {
+    struct Camera {
+        enum State: Equatable {
+            case recording(matchSaved: Bool, saving: Bool)
+            case stopping
+            case off(saving: Bool)
+        }
+        let state: State
+        let stop: () -> Void
+    }
+
+    struct Stream {
+        enum State: Equatable {
+            case live(cameraName: String?, isCameraHere: Bool)
+            case starting
+            case ending
+            case off
+        }
+        let state: State
+        let canEnd: Bool
+        let end: () -> Void
+    }
+
+    let nextMatch: MatchSnapshot?
+    let camera: Camera?
+    let stream: Stream?
+    let stopAll: (() -> Void)?
+    let leave: (() -> Void)?
+
+    var hasStatusRows: Bool { camera != nil || stream != nil }
+
+    var cameraIsRecording: Bool {
+        if case .recording = camera?.state { return true }
+        return false
+    }
+
+    var streamCanBeEnded: Bool {
+        guard let stream, stream.canEnd else { return false }
+        switch stream.state {
+        case .live, .starting: return true
+        case .ending, .off: return false
+        }
+    }
+
+    var isBusy: Bool {
+        if case .stopping = camera?.state { return true }
+        if case .ending = stream?.state { return true }
+        return false
+    }
+
+    var cameraIsOff: Bool {
+        if case .off = camera?.state { return true }
+        return false
+    }
+}
+
+/// Final result and post-match wrap-up card shown when a match ends.
 struct MatchOverCard: View {
     @ObservedObject var board: ScoreboardModel
+    var recap: MatchOverRecap? = nil
     let done: () -> Void
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var compact: Bool { verticalSizeClass == .compact }
+
     var body: some View {
-        VStack(spacing: 16) {
-            Text(board.snapshot.map(SetPointFlow.isDecided) == true ? "Final" : "Match ended").font(.title3.weight(.bold))
-            let headline = board.snapshot.map(MatchSummary.headline) ?? (team1: 0, team2: 0, caption: nil)
-            HStack(spacing: 18) {
-                TeamChip(team: board.info(.team1), size: 26, dim: headline.team1 < headline.team2)
-                Text("\(headline.team1) – \(headline.team2)").font(Theme.score(44)).monospacedDigit()
-                    .accessibilityIdentifier("matchOver.score")
-                TeamChip(team: board.info(.team2), size: 26, trailingBar: true, dim: headline.team2 < headline.team1)
+        let headline = board.snapshot.map(MatchSummary.headline) ?? (team1: 0, team2: 0, caption: nil)
+        let title = board.snapshot.map(SetPointFlow.isDecided) == true ? "Final" : "Match ended"
+        VStack(spacing: compact ? 12 : 16) {
+            header(title: title)
+            VStack(spacing: compact ? 4 : 6) {
+                HStack(spacing: compact ? 14 : 18) {
+                    TeamChip(team: board.info(.team1), size: compact ? 24 : 26, dim: headline.team1 < headline.team2)
+                    Text("\(headline.team1) – \(headline.team2)")
+                        .font(Theme.score(compact ? 40 : 44)).monospacedDigit()
+                        .lineLimit(1).fixedSize()
+                        .accessibilityIdentifier("matchOver.score")
+                    TeamChip(team: board.info(.team2), size: compact ? 24 : 26, trailingBar: true, dim: headline.team2 < headline.team1)
+                }
+                if let caption = headline.caption {
+                    Text(caption).font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
+                }
+                if let snapshot = board.snapshot, !snapshot.completedSets.isEmpty {
+                    Text(MatchSummary.setScores(snapshot))
+                        .font(compact ? .footnote.weight(.medium) : .subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .monospacedDigit()
+                }
             }
-            if let caption = headline.caption {
-                Text(caption).font(.subheadline).foregroundStyle(Theme.muted)
+            if let recap, recap.hasStatusRows {
+                statusPanel(recap)
             }
-            if let snapshot = board.snapshot, !snapshot.completedSets.isEmpty {
-                Text(MatchSummary.setScores(snapshot)).font(.subheadline).foregroundStyle(Theme.muted)
+            actions
+        }
+        .padding(.horizontal, compact ? 18 : 22)
+        .padding(.vertical, compact ? 14 : 22)
+        .frame(maxWidth: recap?.hasStatusRows == true ? (compact ? 470 : 420) : 400)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.line, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("matchOver.card")
+    }
+
+    @ViewBuilder private func header(title: String) -> some View {
+        if let recap, recap.hasStatusRows {
+            HStack(spacing: 8) {
+                Text(title.uppercased())
+                    .font(.caption.weight(.bold)).kerning(1)
+                    .foregroundStyle(Theme.secondary)
+                Spacer(minLength: 8)
+                if let next = recap.nextMatch {
+                    Text(Self.nextSummary(next))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("matchOver.nextHint")
+                } else {
+                    Text("No more matches scheduled")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("matchOver.lastHint")
+                }
             }
+        } else {
+            Text(title).font(.title3.weight(.bold))
+        }
+    }
+
+    private func statusPanel(_ recap: MatchOverRecap) -> some View {
+        let showIndividualStops = recap.cameraIsRecording && recap.streamCanBeEnded
+        return VStack(spacing: 0) {
+            if let camera = recap.camera {
+                cameraRow(camera, showButton: showIndividualStops)
+            }
+            if recap.camera != nil && recap.stream != nil {
+                Rectangle().fill(Theme.line).frame(height: 1)
+            }
+            if let stream = recap.stream {
+                streamRow(stream, showButton: showIndividualStops, cameraOff: recap.cameraIsOff, hasNext: recap.nextMatch != nil)
+            }
+        }
+        .background(Theme.ground.opacity(0.45), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line, lineWidth: 1)
+        }
+        .accessibilityIdentifier("matchOver.status")
+    }
+
+    private func cameraRow(_ camera: MatchOverRecap.Camera, showButton: Bool) -> some View {
+        let title: String
+        let detail: String?
+        switch camera.state {
+        case .recording(let matchSaved, let saving):
+            title = "Camera recording"
+            detail = saving ? "Saving match to Photos…"
+                : matchSaved ? "Match saved to Photos"
+                : "Saves match when stopped"
+        case .stopping:
+            title = "Stopping camera…"
+            detail = nil
+        case .off(let saving):
+            title = "Camera off"
+            detail = saving ? "Saving match to Photos…" : "Match saved to Photos"
+        }
+        return statusRow(title: title, detail: detail, id: "matchOver.cameraRow") {
+            switch camera.state {
+            case .recording: StatusDot(color: Theme.live)
+            case .stopping, .off(saving: true): ProgressView().controlSize(.mini).tint(Theme.text)
+            case .off(saving: false):
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ok)
+            }
+        } trailing: {
+            if showButton, case .recording = camera.state {
+                quickPill("Stop", id: "matchOver.stopCamera", action: camera.stop)
+            }
+        }
+    }
+
+    private func streamRow(_ stream: MatchOverRecap.Stream, showButton: Bool, cameraOff: Bool, hasNext: Bool) -> some View {
+        let title: String
+        let detail: String?
+        switch stream.state {
+        case .live(let cameraName, let isCameraHere):
+            title = "Team stream live"
+            if isCameraHere {
+                detail = cameraOff
+                    ? (hasNext ? "Break screen on · Ready for next match" : "Viewers see break screen")
+                    : "Viewers see break screen"
+            }
+            else if let cameraName { detail = "Camera: \(cameraName)" }
+            else { detail = "Live to viewers" }
+        case .starting:
+            title = "Team stream starting…"
+            detail = nil
+        case .ending:
+            title = "Ending team stream…"
+            detail = nil
+        case .off:
+            title = "Team stream off"
+            detail = nil
+        }
+        return statusRow(title: title, detail: detail, id: "matchOver.streamRow") {
+            switch stream.state {
+            case .live: StatusDot(color: Theme.live)
+            case .starting, .ending: ProgressView().controlSize(.mini).tint(Theme.text)
+            case .off:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ok)
+            }
+        } trailing: {
+            switch stream.state {
+            case .live, .starting:
+                if showButton, stream.canEnd {
+                    quickPill("End", id: "matchOver.endStream", action: stream.end)
+                } else if !stream.canEnd {
+                    Text("Owner ends").font(.caption.weight(.medium)).foregroundStyle(Theme.secondary)
+                }
+            case .ending, .off:
+                EmptyView()
+            }
+        }
+    }
+
+    private func statusRow<Leading: View, Trailing: View>(
+        title: String,
+        detail: String?,
+        id: String,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(spacing: 10) {
+            leading().frame(width: 16, alignment: .center)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                if let detail {
+                    Text(detail).font(.caption.weight(.medium)).foregroundStyle(Theme.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            trailing()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, compact ? 8 : 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(id)
+    }
+
+    private func quickPill(_ title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(Theme.live)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(Theme.raised, in: Capsule())
+                .overlay { Capsule().stroke(Theme.line, lineWidth: 1) }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .fixedSize()
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private var actions: some View {
+        let height: CGFloat = compact ? 44 : 48
+        if let recap, recap.cameraIsRecording || recap.streamCanBeEnded {
+            let bothActive = recap.cameraIsRecording && recap.streamCanBeEnded
+            let stopTitle = bothActive
+                ? "Stop camera & stream"
+                : recap.cameraIsRecording ? "Stop camera" : "End stream"
+            let keepTitle = bothActive
+                ? "Keep both on"
+                : recap.cameraIsRecording ? "Keep recording" : "Keep stream up"
+            let stopAction: () -> Void = {
+                if bothActive, let stopAll = recap.stopAll { stopAll() }
+                else if recap.cameraIsRecording { recap.camera?.stop() }
+                else { recap.stream?.end() }
+            }
+            let hasNext = recap.nextMatch != nil
+            if hasNext {
+                HStack(spacing: 10) {
+                    Button(action: stopAction) {
+                        Text(stopTitle).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 6)
+                    }
+                    .buttonStyle(BigButtonStyle(kind: .destructive, height: height))
+                    .disabled(recap.isBusy)
+                    .accessibilityIdentifier("matchOver.stopAll")
+
+                    Button(action: done) {
+                        Text(keepTitle).lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 6)
+                    }
+                    .buttonStyle(BigButtonStyle(kind: .primary, height: height))
+                    .accessibilityIdentifier("matchOver.done")
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Button(action: done) {
+                        Text(keepTitle).lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 6)
+                    }
+                    .buttonStyle(BigButtonStyle(kind: .raised, height: height))
+                    .accessibilityIdentifier("matchOver.done")
+
+                    Button(action: stopAction) {
+                        Text(stopTitle).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 6)
+                    }
+                    .buttonStyle(BigButtonStyle(kind: .primary, height: height))
+                    .disabled(recap.isBusy)
+                    .accessibilityIdentifier("matchOver.stopAll")
+                }
+            }
+        } else if let recap, recap.nextMatch == nil, recap.cameraIsOff, let leave = recap.leave {
+            HStack(spacing: 10) {
+                Button(action: leave) {
+                    Text("Leave camera").lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 6)
+                }
+                .buttonStyle(BigButtonStyle(kind: .raised, height: height))
+                .accessibilityIdentifier("matchOver.leave")
+
+                Button("Done", action: done)
+                    .buttonStyle(BigButtonStyle(kind: .primary, height: height))
+                    .accessibilityIdentifier("matchOver.done")
+            }
+        } else {
             Button("Done", action: done)
-                .buttonStyle(BigButtonStyle(height: 48))
+                .buttonStyle(BigButtonStyle(height: height))
                 .accessibilityIdentifier("matchOver.done")
         }
-        .padding(22)
-        .frame(maxWidth: 400)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
+    }
+
+    private static func nextSummary(_ match: MatchSnapshot) -> String {
+        let matchup = "\(match.teams.home.shortName) vs \(match.teams.away.shortName)"
+        if let when = match.scheduledAt {
+            return "Next up: \(matchup) · \(MatchRow.time(when))"
+        }
+        return "Next up: \(matchup)"
     }
 }
 
