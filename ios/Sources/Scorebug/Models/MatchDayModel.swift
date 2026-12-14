@@ -82,6 +82,9 @@ import ScorebugCore
     /// Bumped by every selection change, so a slow join never installs a board for an old one.
     private var selectionGeneration = 0
     private var settling: Task<Void, Never>?
+    /// A match pinned automatically when it ended remotely (e.g. from Apple Watch or another
+    /// scorer), so the post-match recap card stays visible until dismissed or a new match starts.
+    private var autoPinnedEndedID: String?
 
     init(source: Source, guestSession: String? = nil, clientFactory: @escaping AppModel.ClientFactory = { MatchHTTPClient(endpoint: $0) },
          outbox: MatchOutbox = .standard, boards: Bool = true,
@@ -111,6 +114,8 @@ import ScorebugCore
 
     var onAir: MatchSnapshot? { stream.flatMap { stream in matches.first { $0.isOnAir(in: stream) } } }
     var next: MatchSnapshot? { stream.flatMap { stream in matches.first { $0.isNext(in: stream) } } }
+    /// The next scheduled match to play, even while `selected` is pinned to a finished match.
+    var nextUpcoming: MatchSnapshot? { next ?? matches.first { $0.status == .upcoming } }
 
     var role: TeamRole? { if case .team(_, _, let role) = source { role } else { nil } }
     var teamName: String? { if case .team(_, let name, _) = source { name } else { nil } }
@@ -258,6 +263,7 @@ import ScorebugCore
     }
 
     func select(_ id: String?) {
+        autoPinnedEndedID = nil
         guard id != selectedID else { return }
         selectedID = id
         selectionGeneration += 1
@@ -294,13 +300,26 @@ import ScorebugCore
 
     private func apply(_ shown: (matches: [MatchSnapshot], stream: TeamStreamView?), defaultRules: MatchRules?,
                        plan: TeamPlanView? = nil, serverTime: Date?, serverOffset: TimeInterval?) {
+        if let pinned = autoPinnedEndedID, let onAir = shown.stream?.onAirMatchId, onAir != pinned {
+            if selectedID == pinned { selectedID = nil }
+            autoPinnedEndedID = nil
+        }
+        if boards, selectedID == nil, let activeID = board?.gameId, board?.isEnded == false,
+           shown.stream?.onAirMatchId == nil,
+           shown.matches.first(where: { $0.id == activeID })?.status == .ended {
+            selectedID = activeID
+            autoPinnedEndedID = activeID
+        }
         matches = shown.matches
         stream = shown.stream
         if let plan { self.plan = plan }
         self.serverTime = serverTime
         self.serverOffset = serverOffset
         self.defaultRules = defaultRules
-        if let selectedID, !matches.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
+        if let selectedID, !matches.contains(where: { $0.id == selectedID }) {
+            self.selectedID = nil
+            autoPinnedEndedID = nil
+        }
     }
 
     /// The board follows the selection: none for an upcoming match (or one in a status this build

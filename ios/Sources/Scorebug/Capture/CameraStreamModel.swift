@@ -494,10 +494,11 @@ extension PublishingVideoProfile {
 extension FilmModel {
     /// Saves the video under way, named after the last match on air during it (else
     /// "<Team> warmup"). The shutter, leaving the camera and the app going to the background
-    /// all save this way.
-    func stop(namedBy streaming: CameraStreamModel) async {
+    /// all save this way. When `discardIfPostMatchRollover` is true, an automatic post-match
+    /// rollover tail with no new match on air is discarded instead of saved to Photos.
+    func stop(namedBy streaming: CameraStreamModel, discardIfPostMatchRollover: Bool = false) async {
         guard canStop else { return }
-        await stop(title: streaming.currentTitle)
+        await stop(title: streaming.currentTitle, discardIfPostMatchRollover: discardIfPostMatchRollover)
     }
 }
 

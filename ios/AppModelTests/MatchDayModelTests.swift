@@ -896,6 +896,33 @@ import XCTest
         XCTAssertEqual(relaunched.route, .home)
         XCTAssertEqual(makeTestApp(server: server, store: store, defaults: defaults).route, .home)
     }
+
+    func testRemoteMatchEndPinsEndedMatchUntilDismissedOrNextMatchStarts() async throws {
+        await server.addMatch(makeSnapshot(id: "m1", status: .active, scorer: "watch-phone", teams: ("Eagles", "Hawks"), order: 1), team: "t1")
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, teams: ("Eagles", "Owls"), order: 2), team: "t1")
+        await server.setStream("t1") { $0.state = .live; $0.onAir = "m1" }
+        let day = makeDay()
+        await day.refresh()
+        XCTAssertEqual(day.selected?.id, "m1")
+        XCTAssertNil(day.selectedID)
+        XCTAssertEqual(day.board?.isEnded, false)
+        XCTAssertEqual(day.nextUpcoming?.id, "m2")
+
+        // Another device (Watch or scorer phone) ends m1 remotely.
+        await server.end("m1")
+        await day.refresh()
+        XCTAssertEqual(day.selectedID, "m1", "the ended match stays pinned so the post-match recap card appears")
+        XCTAssertEqual(day.board?.gameId, "m1")
+        XCTAssertEqual(day.board?.isEnded, true)
+        XCTAssertEqual(day.nextUpcoming?.id, "m2")
+
+        // If another device starts m2 while the tripod phone wasn't touched, the auto-pin clears.
+        await server.startMatch("m2")
+        await day.refresh()
+        XCTAssertNil(day.selectedID, "starting a new match automatically clears the remote end pin")
+        XCTAssertEqual(day.selected?.id, "m2")
+        XCTAssertEqual(day.board?.gameId, "m2")
+    }
 }
 
 /// Holds one schedule reply, read from the server already, until released: a slow poll.

@@ -306,6 +306,46 @@ private let uhd = ArchiveProfile(CameraFormat(resolution: .uhd2160, framesPerSec
         XCTAssertEqual(film.recordings.filter { $0.status == .inPhotos }.count, 1)
     }
 
+    func testStopDiscardingPostMatchRolloverKeepsMatchAndDropsShortTail() async throws {
+        let root = testRecordingRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let importer = FakeImporter()
+        let source = FilmTestSource()
+        let film = FilmModel(library: RecordingLibrary(rootDirectory: root, importer: importer),
+                             sourceFactory: { source }, sinkFactory: testArchiveSink)
+        await film.start()
+        XCTAssertFalse(film.isPostMatchRollover)
+        let rolled = TestFlag()
+        let rolling = Task {
+            await film.rollover(closing: "Eagles vs Hawks", endedAt: { nil }, tailTitle: "Eagles warmup")
+            rolled.set()
+        }
+        try await self.film(source) { rolled.value }
+        await rolling.value
+        XCTAssertTrue(film.isPostMatchRollover, "rollover with no next match marks the new file as a post-match tail")
+        await eventually { film.savingIDs.isEmpty }
+        XCTAssertEqual(film.message, "Saved to Photos: Eagles vs Hawks")
+
+        await film.stop(title: "Eagles warmup", discardIfPostMatchRollover: true)
+        XCTAssertEqual(film.state, .idle)
+        XCTAssertFalse(film.isPostMatchRollover)
+        let imports = await importer.imports
+        XCTAssertEqual(imports.count, 1, "only the match video goes to Photos; the post-match tail is discarded")
+        XCTAssertTrue(imports.first?.fileName.hasSuffix(" Eagles vs Hawks.mp4") == true)
+        XCTAssertEqual(film.recordings.count, 1)
+        XCTAssertEqual(film.message, "Saved to Photos: Eagles vs Hawks", "discarding the tail preserves the saved match notice")
+    }
+
+    func testStopDiscardingPostMatchRolloverNeverDropsMatchBeforeRollover() async throws {
+        let (film, importer) = savingFilm()
+        await film.start()
+        XCTAssertFalse(film.isPostMatchRollover)
+        await film.stop(title: "Eagles vs Hawks", discardIfPostMatchRollover: true)
+        await eventually { await importer.imports.count == 1 }
+        let name = await importer.imports.first?.fileName
+        XCTAssertTrue(name?.hasSuffix(" Eagles vs Hawks.mp4") == true, "stopping before rollover still saves the match")
+    }
+
     func testRefusedPhotosAccessLeavesASaveButton() async throws {
         let (film, importer) = savingFilm()
         await importer.refuse()

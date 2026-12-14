@@ -18,6 +18,10 @@ struct CameraScreen: View {
     @StateObject private var preview = PreviewHandle()
     @State private var confirmStop = false
     @State private var confirmLeave = false
+    @State private var confirmEndStream = false
+    @State private var recapSawCamera = false
+    @State private var recapSawStream = false
+    @State private var endingStream = false
     @State private var question: MatchQuestion?
     @State private var inviting = false
     @State private var sharingLink = false
@@ -75,11 +79,28 @@ struct CameraScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .confirmationDialog("Stop recording?", isPresented: $confirmStop, titleVisibility: .visible) {
+            if live.hasPostMatchTail {
+                Button("Stop without saving", role: .destructive) {
+                    Task { await live.stopRecording(discardPostMatchTail: true) }
+                }
+                .accessibilityIdentifier("live.stopDiscard")
+            }
             Button("Stop recording") { Task { await live.stopRecording() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(live.light == .live ? "The video goes to Photos. Viewers see the break screen until you start again."
-                : "The video goes to Photos.")
+            if live.hasPostMatchTail {
+                Text("The match was already saved to Photos. Discard the clip recorded since then, or save it?")
+            } else {
+                Text(live.light == .live ? "The video goes to Photos. Viewers see the break screen until you start again."
+                    : "The video goes to Photos.")
+            }
+        }
+        .confirmationDialog("End the team stream?", isPresented: $confirmEndStream, titleVisibility: .visible) {
+            Button("End stream", role: .destructive) { Task { await day.endStream() } }
+                .accessibilityIdentifier("live.endStream.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Viewers will see the stream end. Local recording keeps going until you stop the camera.")
         }
         .confirmationDialog("Leave the camera?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { leave() }
@@ -106,9 +127,17 @@ struct CameraScreen: View {
             await ControlPollSchedule.run(interval: { .seconds(2) }, poll: { await day.refresh() })
         }
         .onChange(of: app.teams) { _, _ in updateTeam() }
-        // A match that ends here stays selected so its final shows; Done moves on.
+        // A match that ends here stays selected so its recap shows; Done moves on.
         .onChange(of: board?.isEnded) { _, ended in
-            if ended == true, let id = board?.gameId { day.select(id) }
+            if ended == true, let id = board?.gameId {
+                day.select(id)
+                recapSawCamera = live.isFilming || !live.film.savingIDs.isEmpty
+                recapSawStream = day.stream?.state == .live || day.stream?.state == .starting || day.stream?.state == .ending
+            } else {
+                recapSawCamera = false
+                recapSawStream = false
+                endingStream = false
+            }
         }
         .onDisappear {
             watch.unfollow(day)
@@ -318,6 +347,12 @@ struct CameraScreen: View {
                 Button { inviting = true } label: { Label("Invite scorer", systemImage: "person.badge.plus") }
                     .accessibilityIdentifier("live.invite")
             }
+            if day.canEndStream {
+                Button(role: .destructive) { confirmEndStream = true } label: {
+                    Label("End team stream", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .accessibilityIdentifier("live.endStream")
+            }
             if team != nil {
                 WatchLinkMenuItem { sharingLink = true }.accessibilityIdentifier("live.watchLink")
             }
@@ -377,19 +412,69 @@ struct CameraScreen: View {
     @ViewBuilder private var modal: some View {
         if let board, board.isEnded {
             Theme.ground.opacity(0.6).ignoresSafeArea()
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 if let summary = board.discardedSummary {
                     DiscardedNoticeCard(summary: summary, scrim: true, identifier: "live.discarded") {
                         board.acknowledgeDiscarded()
                     }
-                    .frame(maxWidth: 400)
+                    .frame(maxWidth: 470)
                 }
-                MatchOverCard(board: board) { day.select(nil) }
+                MatchOverCard(board: board, recap: matchOverRecap) { day.select(nil) }
             }
+            .padding(.horizontal, 16)
         } else if let board, let prompt = board.flow.prompt {
             Theme.ground.opacity(0.6).ignoresSafeArea()
             SetPointCard(board: board, prompt: prompt)
         }
+    }
+
+    private var matchOverRecap: MatchOverRecap {
+        let showCamera = recapSawCamera || live.isFilming
+        let cameraRecap: MatchOverRecap.Camera? = showCamera ? .init(
+            state: {
+                if live.film.state == .stopping { return .stopping }
+                if live.isRecording {
+                    return .recording(matchSaved: live.film.isPostMatchRollover, saving: !live.film.savingIDs.isEmpty)
+                }
+                return .off(saving: !live.film.savingIDs.isEmpty)
+            }(),
+            stop: { Task { await live.stopRecording(discardPostMatchTail: true) } }
+        ) : nil
+
+        let streamState = day.stream?.state
+        let streamActive = streamState == .live || streamState == .starting || streamState == .ending
+        let showStream = recapSawStream || streamActive
+        let streamRecap: MatchOverRecap.Stream? = showStream ? .init(
+            state: {
+                if endingStream && (streamState == .live || streamState == .starting) { return .ending }
+                switch streamState {
+                case .live:
+                    return .live(cameraName: day.stream?.camera?.deviceName, isCameraHere: !live.isMoved)
+                case .starting:
+                    return .starting
+                case .ending:
+                    return .ending
+                case .off, .unknown, nil:
+                    return .off
+                }
+            }(),
+            canEnd: day.canEndStream,
+            end: {
+                endingStream = true
+                Task { await day.endStream(); endingStream = false }
+            }
+        ) : nil
+
+        return MatchOverRecap(
+            nextMatch: day.nextUpcoming,
+            camera: cameraRecap,
+            stream: streamRecap,
+            stopAll: {
+                if day.canEndStream { endingStream = true }
+                Task { await live.stopRecordingAndStream(); endingStream = false }
+            },
+            leave: filming ? nil : { leave() }
+        )
     }
 
     // MARK: Actions

@@ -42,6 +42,10 @@ struct CurrentCapture: Sendable {
     @Published private(set) var notice: Message?
     var message: String? { notice?.text }
     @Published private(set) var recordings: [RecordingEntry] = []
+    /// True when the active file started automatically from a match-end rollover with no new match
+    /// on air yet. Stopping from the post-match recap discards this trailing clip instead of
+    /// dumping a short warmup video into Photos.
+    @Published private(set) var isPostMatchRollover = false
     /// Recordings being moved into Photos right now.
     @Published private(set) var savingIDs: Set<String> = []
     /// Recordings being deleted right now.
@@ -140,6 +144,7 @@ struct CurrentCapture: Sendable {
         guard canStart else { return }
         state = .starting
         notice = nil
+        isPostMatchRollover = false
         elapsedSeconds = 0
         queueItems = 0
         queueBytes = 0
@@ -206,13 +211,23 @@ struct CurrentCapture: Sendable {
     /// ordinary rollover. Finding out may take a server read: it runs alongside the switch, and
     /// only the save waits for it, so neither the switch nor a stop does. It is cancelled when the
     /// rollover gives up.
-    func rollover(closing title: String, endedAt: @escaping @MainActor () async -> Date?, tailTitle: String) async {
+    /// A new match went on air while this file records, so it now holds match footage and must be
+    /// saved rather than discarded as a post-match tail.
+    func markMatchOnAir() {
+        isPostMatchRollover = false
+    }
+
+    func rollover(closing title: String, endedAt: @escaping @MainActor () async -> Date?, tailTitle: String,
+                  startsMatchOnAir: Bool = false) async {
         while let running = rolloverTask {
             await running.value
             if rolloverTask == running { rolloverTask = nil }
         }
         guard state == .recording, let rolling, let old = draft else { return }
-        let task = Task { await self.roll(rolling, from: old, closing: title, endedAt: endedAt, tailTitle: tailTitle) }
+        let task = Task {
+            await self.roll(rolling, from: old, closing: title, endedAt: endedAt, tailTitle: tailTitle,
+                            startsMatchOnAir: startsMatchOnAir)
+        }
         rolloverTask = task
         await task.value
         if rolloverTask == task { rolloverTask = nil }
@@ -227,7 +242,8 @@ struct CurrentCapture: Sendable {
     private static let log = Logger(subsystem: "live.scorebug", category: "recordings")
 
     private func roll(_ rolling: RollingArchiveSink, from old: RecordingDraft, closing title: String,
-                      endedAt: @escaping @MainActor () async -> Date?, tailTitle: String) async {
+                      endedAt: @escaping @MainActor () async -> Date?, tailTitle: String,
+                      startsMatchOnAir: Bool) async {
         pendingTitle = title
         let ended = Task { await endedAt() }
         // The next file's folder is made only now, and removed if the switch doesn't happen.
@@ -242,7 +258,7 @@ struct CurrentCapture: Sendable {
             // The switch happened: the next file is recording. The old one keeps what it got and
             // is left in Recordings to recover.
             ended.cancel()
-            adopt(next, closing: old, title: title)
+            adopt(next, closing: old, title: title, startsMatchOnAir: startsMatchOnAir)
             try? await library.finish(id: old.id, failure: "This video didn't close properly. Recover what was recorded.")
             notice = .problem("\(title) didn't close properly. Recover it in Recordings.")
             return
@@ -255,7 +271,7 @@ struct CurrentCapture: Sendable {
             if state == .recording { notice = .problem(Self.rolloverFailed) }
             return
         }
-        adopt(next, closing: old, title: title)
+        adopt(next, closing: old, title: title, startsMatchOnAir: startsMatchOnAir)
         do { try await library.finish(id: old.id, failure: nil) }
         catch { ended.cancel(); notice = .problem("\(title) wasn't saved: \(error.localizedDescription)"); return }
         savingIDs.insert(old.id)
@@ -282,17 +298,19 @@ struct CurrentCapture: Sendable {
     }
     private static let rolloverFailed = "Couldn't start a new video. Still recording."
 
-    private func adopt(_ next: RecordingDraft, closing old: RecordingDraft, title: String) {
+    private func adopt(_ next: RecordingDraft, closing old: RecordingDraft, title: String, startsMatchOnAir: Bool) {
         pendingTitle = nil
         draft = next
         elapsedSeconds = 0
+        isPostMatchRollover = !startsMatchOnAir
         onRecordingTitled?(old.id, title)
     }
 
     /// One shutdown joins startup, source quiescence, draining and durable status.
     /// A stop while permission/capture preparation is pending cancels that start.
-    /// The last file is saved to Photos as `title` (else the name `recordingTitle` knows).
-    func stop(title: String? = nil) async {
+    /// The last file is saved to Photos as `title` (else the name `recordingTitle` knows), unless
+    /// `discardIfPostMatchRollover` is true and the active file is an automatic post-match tail.
+    func stop(title: String? = nil, discardIfPostMatchRollover: Bool = false) async {
         if let shutdown { await shutdown.value; return }
         guard canStop else { return }
         let wasStarting = state == .starting
@@ -321,18 +339,23 @@ struct CurrentCapture: Sendable {
             }
             // The session has finished, so a rollover in flight has switched files or given up.
             await rolloverTask?.value
+            let discardingTail = discardIfPostMatchRollover && isPostMatchRollover && failure == nil
             if let draft {
-                do { try await library.finish(id: draft.id, failure: failure) }
-                catch { failure = error.localizedDescription }
+                if discardingTail {
+                    await library.discard(id: draft.id)
+                } else {
+                    do { try await library.finish(id: draft.id, failure: failure) }
+                    catch { failure = error.localizedDescription }
+                }
             }
             #if DEBUG
-            if let closedDiagnostics, closedDiagnostics.recordingID == draft?.id,
+            if !discardingTail, let closedDiagnostics, closedDiagnostics.recordingID == draft?.id,
                let writer = archivePressureWriter {
                 // Export remains part of this joined stop. A diagnostic I/O error
                 // must never replace the recording outcome or permit early restart.
                 try? await writer(closedDiagnostics)
             }
-            if let closedFileStatistics, closedFileStatistics.closed, let id = draft?.id,
+            if !discardingTail, let closedFileStatistics, closedFileStatistics.closed, let id = draft?.id,
                let writer = fileFixtureStatisticsWriter {
                 try? await writer(id, closedFileStatistics)
             }
@@ -342,18 +365,21 @@ struct CurrentCapture: Sendable {
             self.recorder = nil
             let finishedID = draft?.id
             let finishedTitle = finishedID.flatMap { pendingTitle ?? title ?? recordingTitle?($0) }
-            if let finishedID, let finishedTitle { onRecordingTitled?(finishedID, finishedTitle) }
+            if !discardingTail, let finishedID, let finishedTitle { onRecordingTitled?(finishedID, finishedTitle) }
             draft = nil
             rolling = nil
             rolloverTask = nil
             pendingTitle = nil
             startup = nil
+            isPostMatchRollover = false
             state = failure == nil ? .idle : .failed
-            notice = failure.map(Message.problem) ?? Message(text: "Saving to Photos…", kind: .progress)
-            // Into Photos on its own, so the stop (and the screen waiting on it) never waits for it.
-            if failure == nil, let finishedID {
-                savingIDs.insert(finishedID)
-                Task { await self.moveToPhotos(id: finishedID, title: finishedTitle) }
+            if !discardingTail {
+                notice = failure.map(Message.problem) ?? Message(text: "Saving to Photos…", kind: .progress)
+                // Into Photos on its own, so the stop (and the screen waiting on it) never waits for it.
+                if failure == nil, let finishedID {
+                    savingIDs.insert(finishedID)
+                    Task { await self.moveToPhotos(id: finishedID, title: finishedTitle) }
+                }
             }
             await refreshRecordings()
         }

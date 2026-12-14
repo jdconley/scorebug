@@ -55,14 +55,19 @@ import ScorebugCore
         // goes on after another phone takes the camera: only the streaming moves, and this phone
         // keeps recording until its shutter stops it.
         streaming.onAirChanged = { [weak self] from, to in
-            guard let self, let from else { return }
-            let title = self.streaming.closingTitle(for: from)
-            // A late end can arrive with the next match already on air (both made offline): then the
-            // footage after the end is that match's start, and is named as its own file will be.
-            let tailTitle = to.map { self.streaming.closingTitle(for: $0) } ?? self.streaming.warmupTitle
-            Task {
-                await self.film.rollover(closing: title, endedAt: { [weak self] in await self?.endedAt(of: from) },
-                                         tailTitle: tailTitle)
+            guard let self else { return }
+            if let from {
+                let title = self.streaming.closingTitle(for: from)
+                // A late end can arrive with the next match already on air (both made offline): then the
+                // footage after the end is that match's start, and is named as its own file will be.
+                let tailTitle = to.map { self.streaming.closingTitle(for: $0) } ?? self.streaming.warmupTitle
+                let startsNext = to != nil
+                Task {
+                    await self.film.rollover(closing: title, endedAt: { [weak self] in await self?.endedAt(of: from) },
+                                             tailTitle: tailTitle, startsMatchOnAir: startsNext)
+                }
+            } else if to != nil {
+                self.film.markMatchOnAir()
             }
         }
         // News shows for a moment ("Saved to Photos: …"); a problem stays up as a banner.
@@ -98,9 +103,18 @@ import ScorebugCore
         if film.state == .recording { hasFilmed = true }
     }
 
-    /// Saves the video, named after the last match on air during it.
-    func stopRecording() async {
-        await film.stop(namedBy: streaming)
+    /// Saves the video, named after the last match on air during it (or discards an automatic
+    /// post-match rollover tail when `discardPostMatchTail` is true).
+    func stopRecording(discardPostMatchTail: Bool = false) async {
+        await film.stop(namedBy: streaming, discardIfPostMatchRollover: discardPostMatchTail)
+    }
+
+    /// Stops recording (discarding any short automatic post-match rollover tail) and ends the team
+    /// stream in parallel, used from the post-match recap card.
+    func stopRecordingAndStream() async {
+        async let stoppedCamera: Void = stopRecording(discardPostMatchTail: true)
+        async let endedStream: Void = day.endStream()
+        _ = await (stoppedCamera, endedStream)
     }
 
     /// Leaves the camera: saves the video and stops being the team's camera.
@@ -141,6 +155,8 @@ import ScorebugCore
     var isRecording: Bool { film.state == .recording || film.state == .starting }
     /// Recording, or saving what was just recorded.
     var isFilming: Bool { isRecording || film.state == .stopping }
+    /// Recording an automatic post-match rollover clip with no new match on air yet.
+    var hasPostMatchTail: Bool { isRecording && film.isPostMatchRollover }
     /// Moved or not: a phone that isn't the camera records only.
     var canPressShutter: Bool { isRecording || (film.canStart && camera.state == .ready) }
     /// A match in progress scores on tap; before that, a tap focuses.

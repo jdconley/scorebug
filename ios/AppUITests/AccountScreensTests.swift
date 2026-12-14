@@ -231,4 +231,167 @@ final class AccountScreensTests: XCTestCase {
         app.swipeUp()
         shot("paywall-bottom")
     }
+
+    /// Captures the post-match recap card in landscape (CameraScreen: with next match, last match,
+    /// and after stopping camera & stream) and portrait (ScorerScreen with stream live).
+    func testPostMatchRecapTour() throws {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let app = XCUIApplication()
+        app.launchEnvironment["SCOREBUG_TEST_RESET"] = "1"
+        app.launchEnvironment["SCOREBUG_TEST_API_URL"] = localWorker.absoluteString
+        app.launch()
+        acceptAdultTerms(app)
+
+        XCTAssertTrue(app.buttons["welcome.createTeam"].waitForExistence(timeout: 15))
+        app.buttons["welcome.createTeam"].tap()
+        let teamName = app.textFields["createTeam.name"]
+        XCTAssertTrue(teamName.waitForExistence(timeout: 5))
+        teamName.tap()
+        teamName.typeText("Omni 18 National")
+        app.buttons["createTeam.submit"].tap()
+
+        // Create a team invite while on TeamView so a coach token can seed matches and report the stream live.
+        let code = inviteCode(app)
+        let coach = try apiSignIn("coach+\(stamp)@example.com", name: "Coach", invite: code)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let teamId = try shownTeamId(app)
+
+        @discardableResult
+        func addMatch(awayName: String, awayShort: String, color: String, at: Date?) throws -> String {
+            let matchId = UUID().uuidString.lowercased()
+            var body: [String: Any] = [
+                "id": matchId,
+                "deviceId": "coach-phone-\(stamp)",
+                "start": false,
+                "teams": [
+                    "home": ["name": "Omni 18 National", "shortName": "OMNI", "color": "#2563eb"],
+                    "away": ["name": awayName, "shortName": awayShort, "color": color],
+                ],
+                "rules": ["bestOf": 3, "pointsToWin": 25, "decidingPointsToWin": 15, "winBy": 2, "pointCap": NSNull()],
+                "court": "Court 3",
+            ]
+            if let at { body["scheduledAt"] = ISO8601DateFormatter().string(from: at) }
+            _ = try call("POST", "/v1/teams/\(teamId)/matches", token: coach, body: body)
+            return matchId
+        }
+
+        func remoteScoreAndEnd(matchId: String, points: (Int, Int)) throws {
+            let deviceId = "coach-phone-\(stamp)"
+            let joined = try call("POST", "/v1/teams/\(teamId)/matches/\(matchId)/join", token: coach, body: ["deviceId": deviceId])
+            let cred = try XCTUnwrap(joined["credential"] as? [String: Any])
+            let matchToken = try XCTUnwrap(cred["token"] as? String)
+            var snap = try XCTUnwrap(joined["snapshot"] as? [String: Any])
+            func sendOp(_ op: [String: Any]) throws {
+                let rev = (snap["revision"] as? Int) ?? 0
+                let epoch = ((snap["scorer"] as? [String: Any])?["epoch"] as? Int) ?? 1
+                var req = URLRequest(url: URL(string: "/v1/matches/\(matchId)/commands", relativeTo: localWorker)!)
+                req.httpMethod = "POST"
+                req.setValue("Bearer \(matchToken)", forHTTPHeaderField: "Authorization")
+                req.setValue(coach, forHTTPHeaderField: "X-Scorebug-Session")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try JSONSerialization.data(withJSONObject: [
+                    "commandId": UUID().uuidString.lowercased(),
+                    "gameId": matchId,
+                    "deviceId": deviceId,
+                    "expectedRevision": rev,
+                    "scorerEpoch": epoch,
+                    "issuedAt": ISO8601DateFormatter().string(from: Date()),
+                    "operation": op,
+                ])
+                let (data, response) = try send(req, follow: true)
+                XCTAssertLessThan(response.statusCode, 400, "commands: \(String(decoding: data, as: UTF8.self))")
+                let res = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                snap = try XCTUnwrap(res["snapshot"] as? [String: Any])
+            }
+            if (snap["status"] as? String) == "upcoming" { try sendOp(["type": "start_match"]) }
+            else { try sendOp(["type": "take_over"]) }
+            for _ in 0..<points.0 { try sendOp(["type": "award_point", "side": "home"]) }
+            for _ in 0..<points.1 { try sendOp(["type": "award_point", "side": "away"]) }
+            try sendOp(["type": "end_match", "reason": "Finished"])
+        }
+
+        let halfHour = 1800.0
+        let soon = Date(timeIntervalSince1970: ((Date().timeIntervalSince1970 + 1800) / halfHour).rounded(.up) * halfHour)
+        let m1 = try addMatch(awayName: "Summit 18 Red", awayShort: "SUMMIT", color: "#dc2626", at: soon)
+        let m2 = try addMatch(awayName: "Cascade 18 Black", awayShort: "CASCADE", color: "#0ea5e9", at: soon.addingTimeInterval(5400))
+
+        // Start the team stream and report it live via the stand-in container.
+        _ = try call("POST", "/v1/teams/\(teamId)/stream/start", token: coach, body: [:])
+        let container1 = try streamContainer(team: teamId, token: coach)
+        try container1()
+
+        // Open Camera (landscape).
+        XCTAssertTrue(app.buttons["schedule.camera"].waitForExistence(timeout: 15))
+        app.buttons["schedule.camera"].tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let tutorial = app.buttons["live.tutorial"]
+        if tutorial.waitForExistence(timeout: 10) { tutorial.tap() }
+
+        let shutter = app.buttons["live.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 10))
+        shutter.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        try container1()
+
+        // Start Match 1 on camera, then end it remotely (verifying remote end auto-pins the recap card).
+        let startMatch = app.buttons["live.startMatch"]
+        XCTAssertTrue(try waitFeeding(startMatch, container1, timeout: 15))
+        startMatch.tap()
+        XCTAssertTrue(try waitFeeding(app.buttons["live.tap.left"], container1, timeout: 15))
+        try remoteScoreAndEnd(matchId: m1, points: (25, 18))
+
+        let stopAll = app.buttons["matchOver.stopAll"]
+        XCTAssertTrue(try waitFeeding(stopAll, container1, timeout: 15))
+        Thread.sleep(forTimeInterval: 2.5)
+        try container1()
+        shot("recap-camera-with-next")
+
+        // Between-matches gap: stop camera (discards short tail) while keeping the team stream up!
+        let stopCamera = app.buttons["matchOver.stopCamera"]
+        XCTAssertTrue(stopCamera.waitForExistence(timeout: 5))
+        stopCamera.tap()
+        Thread.sleep(forTimeInterval: 2.0)
+        try container1()
+        shot("recap-camera-gap")
+
+        // Tap "Keep stream up" -> closes recap without starting Match 2.
+        app.buttons["matchOver.done"].tap()
+        XCTAssertTrue(try waitFeeding(startMatch, container1, timeout: 15))
+        shutter.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        startMatch.tap()
+        XCTAssertTrue(try waitFeeding(app.buttons["live.tap.left"], container1, timeout: 15))
+        try remoteScoreAndEnd(matchId: m2, points: (25, 21))
+
+        XCTAssertTrue(try waitFeeding(stopAll, container1, timeout: 15))
+        Thread.sleep(forTimeInterval: 2.5)
+        try container1()
+        shot("recap-camera-last-match")
+
+        // Tap "Stop camera & stream" -> one tap shuts down both cleanly!
+        stopAll.tap()
+        let leaveBtn = app.buttons["matchOver.leave"]
+        XCTAssertTrue(leaveBtn.waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("recap-camera-stopped")
+
+        // Leave camera back to Schedule, start stream again, add Match 3, test Portrait Scorer recap.
+        leaveBtn.tap()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["schedule.score"].waitForExistence(timeout: 15))
+        let m3 = try addMatch(awayName: "Rainier 18 Blue", awayShort: "RAINIER", color: "#16a34a", at: nil)
+        _ = try call("POST", "/v1/teams/\(teamId)/stream/start", token: coach, body: [:])
+        let container2 = try streamContainer(team: teamId, token: coach)
+        try container2()
+
+        app.buttons["schedule.score"].tap()
+        let scorerStart = app.buttons["scorer.startMatch"]
+        XCTAssertTrue(try waitFeeding(scorerStart, container2, timeout: 15))
+        scorerStart.tap()
+        XCTAssertTrue(try waitFeeding(app.buttons["score.left"], container2, timeout: 15))
+        try remoteScoreAndEnd(matchId: m3, points: (25, 19))
+
+        XCTAssertTrue(try waitFeeding(app.buttons["matchOver.stopAll"], container2, timeout: 15))
+        shot("recap-scorer-portrait")
+    }
 }

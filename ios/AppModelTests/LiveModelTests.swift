@@ -342,4 +342,49 @@ import XCTest
         let (live, _, _) = await makeModel()
         XCTAssertTrue(live.tapsScore)
     }
+
+    func testStopRecordingAndStreamDiscardsPostMatchTailAndEndsStream() async throws {
+        await server.setStream("t1") { $0.state = .live }
+        let (live, _, importer) = await makeModel()
+        await live.day.refresh()
+        await live.claimCamera(deviceName: "Tripod iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+        XCTAssertFalse(live.hasPostMatchTail)
+
+        await server.end("m1")
+        await live.streaming.poll()
+        try await feedUntilImported(importer, count: 1)
+        await eventually { live.film.savingIDs.isEmpty }
+        XCTAssertTrue(live.hasPostMatchTail, "after rollover with no next match, the new clip is a post-match tail")
+
+        await live.stopRecordingAndStream()
+        XCTAssertFalse(live.isRecording)
+        XCTAssertEqual(live.day.stream?.state, .off, "the team stream ends alongside the camera")
+        let imports = await importer.imports
+        XCTAssertEqual(imports.count, 1, "no short post-match warmup clip is saved to Photos")
+        XCTAssertTrue(imports.first?.fileName.hasSuffix(" Eagles vs Hawks.mp4") == true)
+    }
+
+    func testNewMatchComingOnAirClearsPostMatchTailFlag() async throws {
+        await server.addMatch(makeSnapshot(id: "m2", status: .upcoming, scorer: "camera-phone", teams: ("Eagles", "Falcons")), team: "t1")
+        let (live, _, importer) = await makeModel()
+        await live.claimCamera(deviceName: "Tripod iPhone", resume: false)
+        await live.camera.open()
+        await live.startRecording()
+
+        await server.end("m1")
+        await live.streaming.poll()
+        try await feedUntilImported(importer, count: 1)
+        XCTAssertTrue(live.hasPostMatchTail)
+
+        await server.setStream("t1") { $0.onAir = "m2" }
+        await live.streaming.poll()
+        XCTAssertFalse(live.hasPostMatchTail, "starting a new match turns the file into real match footage")
+
+        await live.stopRecording(discardPostMatchTail: true)
+        await eventually { await importer.imports.count == 2 }
+        let names = await importer.imports.map(\.fileName)
+        XCTAssertTrue(names[1].hasSuffix(" Eagles vs Falcons.mp4") == true, String(describing: names))
+    }
 }
