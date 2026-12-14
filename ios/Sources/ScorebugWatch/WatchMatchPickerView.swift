@@ -60,7 +60,7 @@ struct WatchMatchPickerView: View {
                             .buttonStyle(.borderedProminent)
                             .tint(WatchTheme.good)
                             .foregroundStyle(.black)
-                            .disabled(link.sending || link.connection == .phoneAway)
+                            .disabled(link.sending || link.isUpdating || link.connection == .phoneAway)
                             .padding(.top, 4)
                         }
                         .padding(.vertical, 4)
@@ -93,7 +93,7 @@ struct WatchMatchPickerView: View {
                     }
                 }
             }
-            .navigationTitle("Matches")
+            .navigationTitle(link.isUpdating ? "Updating…" : "Matches")
         }
     }
 

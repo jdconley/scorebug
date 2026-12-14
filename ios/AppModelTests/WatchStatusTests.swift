@@ -56,6 +56,71 @@ final class WatchStatusTests: XCTestCase {
         XCTAssertEqual(status.footer(for: score, stream: nil), .stream("Stream off"))
     }
 
+    func testUpdatingStatusShowsUntilLiveReplyOrPhoneAway() {
+        let updating = WatchStatus(showsPhoneAway: false, showsLinkIssues: false, isUpdating: true)
+        XCTAssertEqual(updating.footer(for: score, stream: nil), .updating)
+
+        var degraded = score
+        degraded.canScore = false
+        degraded.streamHealth = .poor
+        XCTAssertEqual(updating.footer(for: degraded, stream: nil), .updating)
+
+        let away = WatchStatus(showsPhoneAway: true, showsLinkIssues: true, isUpdating: false)
+        XCTAssertEqual(away.footer(for: score, stream: nil), .phoneAway)
+
+        let live = WatchStatus(showsPhoneAway: false, showsLinkIssues: false, isUpdating: false)
+        XCTAssertEqual(live.footer(for: score, stream: nil), .stream("Live"))
+    }
+
+    func testEnvelopeCacheRestoresLastKnownStateAndStripsHeldPointAck() throws {
+        let suite = "live.scorebug.tests.watch-cache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let cache = WatchEnvelopeCache(defaults: defaults, maxAge: 600)
+        let savedAt = Date(timeIntervalSince1970: 1_765_000_000)
+        XCTAssertNil(cache.load(now: savedAt))
+
+        var envelope = WatchRemote.Envelope(
+            state: score,
+            stream: WatchRemote.StreamInfo(state: .live, health: .good, rung: .p1080, backlogMs: 120,
+                                           cameraName: "Bench iPhone", canWatchCamera: true),
+            matches: [],
+            hasDay: true,
+            sentAt: 1_765_000_000)
+        envelope.heldPointAccepted = true
+
+        cache.save(envelope, now: savedAt)
+        let restored = try XCTUnwrap(cache.load(now: savedAt.addingTimeInterval(300)))
+        XCTAssertEqual(restored.state, score)
+        XCTAssertEqual(restored.stream, envelope.stream)
+        XCTAssertTrue(restored.hasDay)
+        XCTAssertNil(restored.heldPointAccepted, "Cached state must never carry a held-point acknowledgement")
+
+        // Replacing with an idle/closed day clears the old score rather than resurrecting it.
+        let closed = WatchRemote.Envelope(state: nil, stream: nil, matches: [], hasDay: false, sentAt: 1_765_000_400)
+        cache.save(closed, now: savedAt.addingTimeInterval(400))
+        let afterClose = try XCTUnwrap(cache.load(now: savedAt.addingTimeInterval(500)))
+        XCTAssertNil(afterClose.state)
+        XCTAssertFalse(afterClose.hasDay)
+
+        // Expired cache falls back to the loading state instead of flashing old numbers.
+        XCTAssertNil(cache.load(now: savedAt.addingTimeInterval(1_100)))
+    }
+
+    func testEnvelopeCacheIgnoresFutureVersion() throws {
+        let suite = "live.scorebug.tests.watch-cache-version.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let cache = WatchEnvelopeCache(defaults: defaults)
+        var future = score
+        future.version = WatchRemote.version + 1
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        cache.save(WatchRemote.Envelope(state: future, hasDay: true, sentAt: 1), now: now)
+        XCTAssertNil(cache.load(now: now))
+    }
+
     func testUnsentTapCanOnlyLandOnTheSameScorableBoard() {
         let point = WatchRemote.HeldPoint(team: .team2, score: score)
         var updated = score

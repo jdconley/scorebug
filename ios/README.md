@@ -160,7 +160,10 @@ left, **Stream** on the right, with no page dots):
 
 Taps go to the iPhone over WatchConnectivity (`WatchBridge` / `PhoneWatchLink`) and run through the
 iPhone's own match day and operation logs, so the Watch holds no server credential. It needs the
-iPhone in range. On wake the Watch gives the phone five seconds to respond before showing
+iPhone in range. The Watch persists only the last live state it received from the iPhone (ignoring
+lagged WatchConnectivity `applicationContext` updates that could revert the score after a relaunch).
+On launch or wake it shows that last-known state (or a loading state if none is cached) marked
+**Updating…** until a live reply arrives, and gives the phone five seconds to respond before showing
 **iPhone away**. A live update clears that warning. Brief waits for the iPhone to sync a score
 with the server stay off the Score page. The Stream page shows the queue in detail.
 
