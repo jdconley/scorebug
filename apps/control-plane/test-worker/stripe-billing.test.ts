@@ -195,20 +195,23 @@ describe('verifyStripeWebhook & realStripe', () => {
 
   it('realStripe sends form-encoded Checkout and Portal requests with Bearer auth', async () => {
     const requests: { url: string; auth: string | null; body: string }[] = [];
-    const client = realStripe({ STRIPE_SECRET_KEY: 'sk_live_test' }, (async (
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ) => {
-      const headers = new Headers(init?.headers);
-      requests.push({
-        url: String(input),
-        auth: headers.get('authorization'),
-        body: String(init?.body ?? ''),
-      });
-      if (String(input).endsWith('/checkout/sessions'))
-        return Response.json({ id: 'cs_1', url: 'https://checkout.stripe.com/cs_1' });
-      return Response.json({ url: 'https://billing.stripe.com/bps_1' });
-    }) as typeof fetch);
+    const client = realStripe(
+      {
+        STRIPE_SECRET_KEY: 'sk_live_test',
+        STRIPE_PORTAL_CONFIGURATION_ID: 'bpc_scorebug_test',
+      },
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        requests.push({
+          url: String(input),
+          auth: headers.get('authorization'),
+          body: String(init?.body ?? ''),
+        });
+        if (String(input).endsWith('/checkout/sessions'))
+          return Response.json({ id: 'cs_1', url: 'https://checkout.stripe.com/cs_1' });
+        return Response.json({ url: 'https://billing.stripe.com/bps_1' });
+      }) as typeof fetch,
+    );
 
     const checkout = await client.createCheckoutSession({
       priceId: 'price_pro_yr',
@@ -232,10 +235,11 @@ describe('verifyStripeWebhook & realStripe', () => {
       returnUrl: 'https://scorebug.live/billing',
     });
     expect(portal).toEqual({ url: 'https://billing.stripe.com/bps_1' });
-    expect(requests[1]!.url).toBe('https://api.stripe.com/v1/billing/portal/sessions');
+    expect(requests[1]!.url).toBe('https://api.stripe.com/v1/billing_portal/sessions');
     const portalForm = new URLSearchParams(requests[1]!.body);
     expect(portalForm.get('customer')).toBe('cus_123');
     expect(portalForm.get('return_url')).toBe('https://scorebug.live/billing');
+    expect(portalForm.get('configuration')).toBe('bpc_scorebug_test');
   });
 });
 

@@ -1,4 +1,5 @@
 import ScorebugCore
+import StoreKit
 import SwiftUI
 
 /// Home is the team's day: its one stream, today's matches, and the two jobs a phone takes on
@@ -8,12 +9,14 @@ struct HomeView: View {
     @ObservedObject var store: StoreModel
     @ObservedObject var film: FilmModel
     let camera: CameraModel
+    @Environment(\.requestReview) private var requestReview
     @StateObject private var home = HomeModel()
     @State private var teamID: String?
     @State private var joining = false
     @State private var settings = false
     @State private var creatingTeam = false
     @State private var path = NavigationPath()
+    @State private var reviewTask: Task<Void, Never>?
 
     enum Destination: Hashable { case team(String), recordings }
 
@@ -64,15 +67,53 @@ struct HomeView: View {
             // A first team just made on Welcome: show its page, where the invites are.
             if let id = app.teamToOpen { app.teamToOpen = nil; show(id); path.append(Destination.team(id)) }
             OrientationLock.set(.portrait, rotateTo: .portrait)
+            scheduleReviewPromptIfReady()
+        }
+        .onDisappear {
+            reviewTask?.cancel()
+            reviewTask = nil
+        }
+        .onReceive(app.reviewPrompt.$hasPendingOpportunity) { _ in
+            scheduleReviewPromptIfReady()
         }
         .onChange(of: path.isEmpty) { _, home in
             // Back from Team, where the YouTube channel may have changed.
-            if home { Task { await self.home.loadChannels(app) } }
+            if home {
+                Task { await self.home.loadChannels(app) }
+                scheduleReviewPromptIfReady()
+            } else {
+                reviewTask?.cancel()
+            }
+        }
+        .onChange(of: joining || settings || creatingTeam) { _, sheetOpen in
+            if sheetOpen { reviewTask?.cancel() } else { scheduleReviewPromptIfReady() }
         }
         .onChange(of: app.teams) { old, new in
             // A team just joined or made: its day is the one to see.
             if !old.isEmpty, let added = new.first(where: { team in !old.contains { $0.id == team.id } }) { show(added.id) }
             Task { await home.loadChannels(app) }
+        }
+    }
+
+    private var canPresentReviewPrompt: Bool {
+        app.route == .home &&
+            path.isEmpty &&
+            !joining &&
+            !settings &&
+            !creatingTeam &&
+            app.pendingLink == nil &&
+            app.error == nil &&
+            home.error == nil &&
+            !film.canStop
+    }
+
+    private func scheduleReviewPromptIfReady() {
+        guard app.reviewPrompt.isReadyToPrompt, canPresentReviewPrompt else { return }
+        reviewTask?.cancel()
+        reviewTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, canPresentReviewPrompt, app.reviewPrompt.consumeIfReady() else { return }
+            requestReview()
         }
     }
 

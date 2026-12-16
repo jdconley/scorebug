@@ -53,6 +53,7 @@ import ScorebugCore
     @Published private(set) var server: ScoringEndpoint
 
     let preferences: AppPreferences
+    let reviewPrompt: ReviewPromptController
     let deviceId: String
     private let store: SecureStore
     private let clientFactory: ClientFactory
@@ -72,6 +73,7 @@ import ScorebugCore
          newID: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.store = store
         self.preferences = preferences
+        self.reviewPrompt = ReviewPromptController(preferences: preferences)
         self.server = server
         self.clientFactory = clientFactory
         self.browser = browser

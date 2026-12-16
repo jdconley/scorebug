@@ -387,9 +387,16 @@ private struct StreamDetailsSheet: View {
             }
             .confirmationDialog("End the stream?", isPresented: $confirmEnd, titleVisibility: .visible) {
                 Button("End stream", role: .destructive) {
+                    let wasLive = day.stream?.state == .live
+                    let streamKey = "\(team.id):\(Int(Date().timeIntervalSince1970 / 3600))"
                     Task {
                         await day.endStream()
-                        if day.stream?.state != .live, day.stream?.state != .starting { dismiss() }
+                        if day.stream?.state != .live, day.stream?.state != .starting {
+                            if wasLive, day.problem == nil {
+                                app.reviewPrompt.record(.streamEnded(id: streamKey))
+                            }
+                            dismiss()
+                        }
                     }
                 }
                 .accessibilityIdentifier("schedule.endStream.confirm")

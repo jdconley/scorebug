@@ -371,6 +371,12 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Scorebug Live")
             VStack(spacing: 0) {
+                Link(destination: ReviewPromptController.writeReviewURL) {
+                    SettingsRow(symbol: "star", title: "Rate Scorebug Live")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.rate")
+                Divider().overlay(Theme.line).padding(.leading, 58)
                 serviceLink("Support", path: "support", symbol: "questionmark.circle")
                 Divider().overlay(Theme.line).padding(.leading, 58)
                 serviceLink("Privacy policy", path: "privacy", symbol: "hand.raised")

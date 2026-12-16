@@ -130,6 +130,7 @@ struct CameraScreen: View {
         // A match that ends here stays selected so its recap shows; Done moves on.
         .onChange(of: board?.isEnded) { _, ended in
             if ended == true, let id = board?.gameId {
+                app.reviewPrompt.record(.matchCompleted(id: id))
                 day.select(id)
                 recapSawCamera = live.isFilming || !live.film.savingIDs.isEmpty
                 recapSawStream = day.stream?.state == .live || day.stream?.state == .starting || day.stream?.state == .ending
@@ -137,6 +138,11 @@ struct CameraScreen: View {
                 recapSawCamera = false
                 recapSawStream = false
                 endingStream = false
+            }
+        }
+        .onChange(of: live.toast) { _, toast in
+            if let toast, toast.saved {
+                app.reviewPrompt.record(.recordingSaved(id: toast.text))
             }
         }
         .onDisappear {

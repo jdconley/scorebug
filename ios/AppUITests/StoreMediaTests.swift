@@ -72,10 +72,23 @@ final class StoreMediaTests: XCTestCase {
         let team2 = app.textFields["newMatch.team2.name"]
         XCTAssertTrue(team2.waitForExistence(timeout: 5))
         team2.tap(); team2.typeText("Mustangs 14 Orange\n")
-        if !preview { shot(app, "new-match") }
-        app.swipeUp()
-        if !preview { shot(app, "styles") }
-        app.buttons["newMatch.start"].tap()
+        if !preview {
+            shot(app, "new-match")
+            let details = app.buttons["newMatch.details"]
+            if details.waitForExistence(timeout: 3) {
+                details.tap()
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            app.swipeUp()
+            shot(app, "styles")
+            let startMatch = app.buttons["newMatch.start"]
+            if !startMatch.isHittable { app.swipeUp() }
+            startMatch.tap()
+        } else {
+            let startMatch = app.buttons["newMatch.start"]
+            if !startMatch.isHittable { app.swipeUp() }
+            startMatch.tap()
+        }
         let left = app.buttons["score.left"], right = app.buttons["score.right"]
         XCTAssertTrue(left.waitForExistence(timeout: 20))
         for point in 1...21 {

@@ -84,6 +84,9 @@ struct ScorerScreen: View {
         .onChange(of: app.teams) { _, _ in updateTeam() }
         .onChange(of: day.board?.isEnded) { _, ended in
             if ended == true {
+                if let matchId = day.board?.gameId {
+                    app.reviewPrompt.record(.matchCompleted(id: matchId))
+                }
                 recapSawStream = !isGuest && (day.stream?.state == .live || day.stream?.state == .starting || day.stream?.state == .ending)
             } else {
                 recapSawStream = false

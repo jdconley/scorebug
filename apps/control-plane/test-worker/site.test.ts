@@ -14,11 +14,11 @@ async function htmlPage(path: string, status = 200) {
   return { response, body: await response.text() };
 }
 
-const APP_STORE_URL = 'https://apps.apple.com/app/scorebug/id1234567890';
+const APP_STORE_URL = 'https://apps.apple.com/us/app/id6835267544';
 
-/** The site as served once APP_STORE_URL is set. */
-async function withAppStore(path: string) {
-  const live = { ...env, APP_STORE_URL };
+/** The site as served with a specific APP_STORE_URL (empty for Coming soon). */
+async function withAppStore(path: string, appStoreUrl = APP_STORE_URL) {
+  const live = { ...env, APP_STORE_URL: appStoreUrl };
   const app = createWorkerApp({ env: live, google: new FakeGoogle() });
   return (await app.fetch(new Request(`https://scorebug.live${path}`), live)).text();
 }
@@ -33,7 +33,7 @@ describe('home page', () => {
     expect(body).toContain('Apple');
     expect(body).toContain('Scorebug Live · Volleyball streaming and scoring');
     expect(body).toContain('Share one watch link');
-    expect(body).toMatch(/YouTube and\s+Apple Watch are optional/);
+    expect(body).toMatch(/YouTube and\s+Apple Watch\s+are optional/);
     expect(body).toContain('Film on your iPhone');
     expect(body).toMatch(/Apple Watch/);
     expect(body).toMatch(/YouTube/);
@@ -68,16 +68,17 @@ describe('home page', () => {
   });
 
   it('says Coming soon until the App Store link is set', async () => {
-    const { body } = await htmlPage('/');
+    const body = await withAppStore('/', '');
     expect(body).toContain('Coming soon to the App Store');
     expect(body).not.toContain('apps.apple.com');
   });
 
   it('links to the App Store once it is set', async () => {
-    const body = await withAppStore('/');
+    const { body } = await htmlPage('/');
     expect(body).toContain(
       `<a class="button" href="${APP_STORE_URL}">Get Scorebug Live on the App Store</a>`,
     );
+    expect(body).toContain('href="/pricing"');
     expect(body).not.toContain('Coming soon');
   });
 });
@@ -137,7 +138,8 @@ describe('privacy policy', () => {
     expect(body).toContain('reports older than 30 days');
     expect(body).toContain('Age and permissions');
     expect(body).toContain('Teen email addresses are hidden');
-    expect(body).toContain('Last updated December 12, 2026');
+    expect(body).toContain('Last updated December 16, 2026');
+    expect(body).toContain('Stripe');
     expect(body).not.toMatch(BETA_WORDS);
   });
 });
@@ -168,9 +170,9 @@ describe('link pages', () => {
     const { response, body } = await htmlPage('/invite/abcd-efgh');
     expect(body).toContain('Open in Scorebug Live');
     expect(body).toContain('ABCD-EFGH');
-    expect(body).toContain('Coming soon to the App Store');
+    expect(body).toContain('Get Scorebug Live on the App Store');
     expect(body).not.toMatch(BETA_WORDS);
-    expect(await withAppStore('/invite/abcd-efgh')).toContain('Get Scorebug Live on the App Store');
+    expect(await withAppStore('/invite/abcd-efgh', '')).toContain('Coming soon to the App Store');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
     expect(response.headers.get('x-robots-tag')).toBe('noindex');

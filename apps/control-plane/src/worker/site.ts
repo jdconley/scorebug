@@ -301,7 +301,9 @@ const home = (c: Context<AppEnv>) =>
         ${clip('stream', 'A volleyball court on the team stream, with the Scorebug scoreboard counting up to 25–22', 1280, 720)}
         <figcaption>Viewers see the score on the video. Your recording stays clean.</figcaption>
       </figure>
-      <div class="actions">${appStoreButton(c)}</div>
+      <div class="actions">
+        ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
+      </div>
       <ol class="steps">
         <li>
           <span class="n">1</span>
@@ -368,12 +370,15 @@ const home = (c: Context<AppEnv>) =>
       <p>
         Scorebug is free to download on iPhone and iPad for scoring, schedules, and local match
         recording. Every team includes a free trial stream; ongoing live streaming uses an optional
-        auto-renewing Team Streaming plan (HD 720p or Pro 1080p) managed through Apple
-        Subscriptions. Adults can create teams, film and stream. Ages 13–17 can join and score with
-        a parent or guardian’s permission. No account is needed to watch in a browser. YouTube and
-        Apple Watch are optional.
+        auto-renewing Team Streaming plan (HD 720p, Pro 1080p, or multi-court Club Packs) available
+        through Apple Subscriptions in the app or online at
+        <a href="/pricing">scorebug.live/pricing</a>. Adults can create teams, film and stream. Ages
+        13–17 can join and score with a parent or guardian’s permission. No account is needed to
+        watch in a browser. YouTube and Apple Watch are optional.
       </p>
-      <div class="actions">${appStoreButton(c)}</div>
+      <div class="actions">
+        ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
+      </div>
       <p class="muted">
         Questions? See <a href="/support">support</a>, the <a href="/privacy">privacy policy</a> and
         the <a href="/terms">terms of service</a>.
@@ -485,8 +490,10 @@ const support = (c: Context<AppEnv>) =>
       <p>
         Scorebug is free to download for scoring, schedules, and saving local match recordings to
         Photos. Every team gets one free trial stream. Ongoing team live streaming uses an optional
-        auto-renewing Team Streaming subscription—HD (720p) or Pro (1080p)—purchased and managed
-        through Apple Subscriptions. See the <a href="/terms">terms</a>.
+        auto-renewing Team Streaming subscription—HD (720p), Pro (1080p), or multi-court Club
+        Packs—purchased and managed through Apple Subscriptions in the app or online at
+        <a href="/pricing">scorebug.live/pricing</a> and
+        <a href="/billing">scorebug.live/billing</a>. See the <a href="/terms">terms</a>.
       </p>
 
       <h2>Who can see the stream?</h2>

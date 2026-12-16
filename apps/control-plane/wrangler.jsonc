@@ -25,7 +25,7 @@
     "PUBLIC_URL": "https://scorebug.live",
     "APP_AUTH_REDIRECT": "scorebug://auth",
     // The app's App Store page, for the site's buttons. Empty shows "Coming soon".
-    "APP_STORE_URL": "",
+    "APP_STORE_URL": "https://apps.apple.com/us/app/id6835267544",
     // The iPhone app (team ID and bundle ID): App Attest and Sign in with Apple check it.
     "APPLE_APP_ID": "B222J9J7B8.live.scorebug.app",
     // A public value: Google shows it on every consent screen.
@@ -43,7 +43,8 @@
     "BILLING_ENFORCED": "true",
     // The Sign in with Apple Services ID for scorebug.live's web sign-in. Empty hides Apple there.
     "APPLE_WEB_SERVICES_ID": "live.scorebug.web",
-    // Public Stripe Price IDs for web checkout on scorebug.live/pricing (Conley Chaos LLC live).
+    // Public Stripe Billing Portal config & Price IDs for web checkout on scorebug.live/pricing (Conley Chaos LLC live).
+    "STRIPE_PORTAL_CONFIGURATION_ID": "bpc_1UnPT99oPEi3NguvzDWjjduC",
     "STRIPE_PRICE_HD_MONTHLY": "price_1Um5mr9oPEi3Nguvz7yMlVjo",
     "STRIPE_PRICE_HD_YEARLY": "price_1Um5mr9oPEi3NguvzYz3vxcv",
     "STRIPE_PRICE_PRO_MONTHLY": "price_1Um5ms9oPEi3NguvEa0SzJi8",

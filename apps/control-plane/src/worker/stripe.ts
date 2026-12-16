@@ -199,7 +199,7 @@ export async function verifyStripeWebhook(
 
 /** Real Stripe client backed by `fetch()` and `verifyStripeWebhook`. */
 export function realStripe(
-  env: Pick<Env, 'STRIPE_SECRET_KEY'>,
+  env: Pick<Env, 'STRIPE_SECRET_KEY' | 'STRIPE_PORTAL_CONFIGURATION_ID'>,
   fetchImpl: typeof fetch = fetch,
 ): StripeClient {
   async function postForm<T>(path: string, params: URLSearchParams): Promise<T> {
@@ -253,7 +253,9 @@ export function realStripe(
         return_url: input.returnUrl,
         locale: 'en',
       });
-      const data = await postForm<{ url?: unknown }>('/billing/portal/sessions', params);
+      const configuration = env.STRIPE_PORTAL_CONFIGURATION_ID?.trim();
+      if (configuration) params.set('configuration', configuration);
+      const data = await postForm<{ url?: unknown }>('/billing_portal/sessions', params);
       if (typeof data.url !== 'string' || !data.url) throw new StripeError('bad_response');
       return { url: data.url };
     },

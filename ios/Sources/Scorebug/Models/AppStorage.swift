@@ -149,4 +149,9 @@ final class AppPreferences {
         get { read("scorebug.recordingTitles") ?? [:] }
         set { write(newValue, "scorebug.recordingTitles") }
     }
+    /// App Store review prompt milestones and cooldown state.
+    var reviewPromptState: ReviewPromptState {
+        get { read("scorebug.reviewPrompt") ?? ReviewPromptState() }
+        set { write(newValue, "scorebug.reviewPrompt") }
+    }
 }

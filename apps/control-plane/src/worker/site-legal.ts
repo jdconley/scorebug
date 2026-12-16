@@ -2,7 +2,7 @@
 // handling changes (what's stored, who processes it, how long it's kept), update these too.
 import { html } from 'hono/html';
 
-export const LEGAL_UPDATED = 'December 12, 2026';
+export const LEGAL_UPDATED = 'December 16, 2026';
 
 const GOOGLE_PRIVACY = 'https://policies.google.com/privacy';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';
@@ -50,10 +50,11 @@ export const privacyBody = (contact: string) => html`
       ID and name and the OAuth tokens Google issues for it. Refresh tokens are stored encrypted.
     </li>
     <li>
-      <strong>Subscriptions.</strong> If you purchase an optional Team Streaming plan through Apple,
-      we store verified App Store transaction identifiers, product ID, subscription status, and
-      renewal or expiration dates to provide streaming access. We do not receive your payment card
-      or billing details from Apple.
+      <strong>Subscriptions.</strong> If you purchase an optional Team Streaming or Club plan
+      through Apple or on the web through Stripe, we store verified subscription and customer
+      identifiers, plan tier, subscription status, and renewal or expiration dates to provide
+      streaming access. We do not receive or store your payment card details—payment processing is
+      handled by Apple or Stripe.
     </li>
     <li>
       <strong>Safety reports.</strong> A report through the team page records the team, reason and
@@ -115,12 +116,13 @@ export const privacyBody = (contact: string) => html`
   <h2>Sharing</h2>
   <p>
     We don't sell your data or share it for advertising. We use Cloudflare for hosting and video,
-    Apple for app verification and sign-in, and Google for sign-in and YouTube. If you authorize an
-    AI agent, it can see teams and matches or manage upcoming matches according to the permissions
-    you grant. The agent provider's privacy policy applies to the data you share with it. Team
-    members see names, team roles and match details. Adult members can see other adults’ email
-    addresses. Teen email addresses are hidden from the team roster. A parent can see the name and
-    approval time of each account they authorized. We'd disclose data if the law required it.
+    Apple for app verification, sign-in and App Store billing, Stripe for web billing, and Google
+    for sign-in and YouTube. If you authorize an AI agent, it can see teams and matches or manage
+    upcoming matches according to the permissions you grant. The agent provider's privacy policy
+    applies to the data you share with it. Team members see names, team roles and match details.
+    Adult members can see other adults’ email addresses. Teen email addresses are hidden from the
+    team roster. A parent can see the name and approval time of each account they authorized. We'd
+    disclose data if the law required it.
   </p>
 
   <h2>Removing access and deleting your data</h2>
@@ -137,7 +139,7 @@ export const privacyBody = (contact: string) => html`
       adult account withdraws its permissions. Teen accounts remain available for deletion.
       Recordings on your iPhone stay there until you delete them. Deleting your Scorebug account
       unlinks any subscription record from your account; to stop auto-renewal, cancel in Apple
-      Subscriptions.
+      Subscriptions or at <a href="/billing">scorebug.live/billing</a> for web plans.
     </li>
     <li>
       Remove Scorebug's access to your Google account and YouTube channel at any time at
@@ -196,14 +198,18 @@ export const termsBody = (contact: string) => html`
   <p>
     Scoring, team schedules, local match recording to Photos, and watching shared team links in a
     browser are free. Every team also includes one free trial stream. Ongoing live streaming
-    requires an optional auto-renewing Team Streaming subscription—HD (720p) or Pro (1080p)—billed
-    monthly or yearly through Apple’s App Store.
+    requires an optional auto-renewing Team Streaming subscription—HD (720p) or Pro (1080p) billed
+    monthly or yearly through Apple’s App Store or online at
+    <a href="/pricing">scorebug.live/pricing</a>, or an annual multi-court Club Pack billed online
+    through Stripe.
   </p>
   <p>
-    Payment is charged to your Apple Account at confirmation of purchase. Subscriptions renew
-    automatically unless cancelled at least 24 hours before the end of the current period. You can
-    manage or cancel your subscription at any time in Apple Subscriptions in your device settings.
-    Billing and refunds are handled by Apple under App Store terms.
+    For App Store purchases, payment is charged to your Apple Account at confirmation of purchase,
+    renews automatically unless cancelled at least 24 hours before the end of the current period,
+    and is managed or refunded by Apple in Apple Subscriptions under App Store terms. For web
+    purchases billed via Stripe, subscriptions renew automatically at the end of each billing period
+    until cancelled at <a href="/billing">scorebug.live/billing</a>; cancellations take effect at
+    the end of the current paid period.
   </p>
   <p>
     Scorebug may change, break, or stop at any time, including in the middle of a match. It's

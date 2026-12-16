@@ -47,9 +47,10 @@ export interface Env {
   VIDEO_PROFILE: string;
   /** When "true", enforce Team Streaming plans (trial, HD, Pro, comp) on stream start. */
   BILLING_ENFORCED?: string;
-  /** Optional Stripe secrets and Price IDs for web checkout & Customer Portal on scorebug.live. */
+  /** Optional Stripe secrets, Portal configuration, and Price IDs for web checkout on scorebug.live. */
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PORTAL_CONFIGURATION_ID?: string;
   STRIPE_PRICE_HD_MONTHLY?: string;
   STRIPE_PRICE_HD_YEARLY?: string;
   STRIPE_PRICE_PRO_MONTHLY?: string;
