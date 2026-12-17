@@ -21,7 +21,7 @@ import type { Person, Provider } from './directory.js';
 import type { AppEnv, Env } from './env.js';
 import { GoogleOAuthError, type GoogleOAuth } from './google.js';
 import { limited } from './http.js';
-import { CONTACT_EMAIL, HEAD, TOKENS, type Body } from './site.js';
+import { CONTACT_EMAIL, GITHUB_URL, HEAD, TOKENS, type Body } from './site.js';
 import { randomToken, sha256Base64url, signState, STATE_TTL_MS, type OAuthState } from './state.js';
 import {
   applyStripeWebhookEvent,
@@ -294,6 +294,7 @@ function billingPage(
               <a href="/billing" aria-current="${opts.path === BILLING_PATH ? 'page' : 'false'}"
                 >Billing</a
               >
+              <a href="${GITHUB_URL}">GitHub</a>
             </nav>
           </div>
         </header>
@@ -303,7 +304,8 @@ function billingPage(
             <nav>
               <a href="/">Home</a><a href="/pricing">Pricing</a><a href="/billing">Billing</a
               ><a href="/support">Support</a><a href="/privacy">Privacy policy</a
-              ><a href="/terms">Terms</a><a href="mailto:${CONTACT_EMAIL}">Contact</a>
+              ><a href="/terms">Terms</a><a href="${GITHUB_URL}">GitHub</a
+              ><a href="mailto:${CONTACT_EMAIL}">Contact</a>
             </nav>
             <div>© 2026 Conley Chaos LLC</div>
           </div>

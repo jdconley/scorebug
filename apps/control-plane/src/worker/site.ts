@@ -12,6 +12,7 @@ import { privacyBody, termsBody } from './site-legal.js';
 import { normalizeTeamInviteCode } from './state.js';
 
 export const CONTACT_EMAIL = 'hello@conleychaos.com';
+export const GITHUB_URL = 'https://github.com/jdconley/scorebug';
 export const APP_ID = 'B222J9J7B8.live.scorebug.app';
 const YOUTUBE_FEATURES = 'https://www.youtube.com/features';
 const GOOGLE_PERMISSIONS = 'https://myaccount.google.com/permissions';
@@ -208,6 +209,7 @@ export function page(
             <nav aria-label="Primary">
               <a href="/pricing">Pricing</a>
               <a href="/billing">Billing</a>
+              <a href="${GITHUB_URL}">GitHub</a>
             </nav>
           </div>
         </header>
@@ -217,7 +219,7 @@ export function page(
             <nav>
               <a href="/">Home</a><a href="/pricing">Pricing</a><a href="/support">Support</a
               ><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a
-              ><a href="mailto:${CONTACT_EMAIL}">Contact</a>
+              ><a href="${GITHUB_URL}">GitHub</a><a href="mailto:${CONTACT_EMAIL}">Contact</a>
             </nav>
             <div>© 2026 Conley Chaos LLC</div>
           </div>
@@ -380,8 +382,9 @@ const home = (c: Context<AppEnv>) =>
         ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
       </div>
       <p class="muted">
-        Questions? See <a href="/support">support</a>, the <a href="/privacy">privacy policy</a> and
-        the <a href="/terms">terms of service</a>.
+        Open source on <a href="${GITHUB_URL}">GitHub</a>. Questions? See
+        <a href="/support">support</a>, the <a href="/privacy">privacy policy</a> and the
+        <a href="/terms">terms of service</a>.
       </p>`,
   );
 

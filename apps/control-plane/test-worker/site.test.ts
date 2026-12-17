@@ -41,6 +41,7 @@ describe('home page', () => {
     expect(body).toContain('href="/privacy"');
     expect(body).toContain('href="/terms"');
     expect(body).toContain('href="/support"');
+    expect(body).toContain('href="https://github.com/jdconley/scorebug"');
     expect(body).toContain('href="/favicon.ico"');
     expect(body).toContain('href="/apple-touch-icon.png"');
     expect(body).not.toMatch(BETA_WORDS);

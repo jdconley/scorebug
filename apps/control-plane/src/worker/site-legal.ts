@@ -190,8 +190,9 @@ export const termsBody = (contact: string) => html`
   <p class="muted">Last updated ${LEGAL_UPDATED}</p>
   <p>
     These terms cover the Scorebug Live app ("Scorebug") and the service at scorebug.live, run by
-    Conley Chaos LLC ("we"). By using Scorebug you agree to them. Scorebug's source code is open
-    under the MIT license; these terms are about the hosted service.
+    Conley Chaos LLC ("we"). By using Scorebug you agree to them. Scorebug's source code is
+    <a href="https://github.com/jdconley/scorebug">open under the MIT license</a>; these terms are
+    about the hosted service.
   </p>
 
   <h2>Free features and Team Streaming subscriptions</h2>
