@@ -155,7 +155,7 @@ about every 2 seconds.
 Without a channel the stream runs with no broadcast.
 
 **Guards.** The stream ends itself 14 hours after it starts (`MAX_STREAM_MS`). Owners are warned
-30 minutes before (`endingSoon`) and can extend it by two hours. `LIVE_STREAM_CAP` (5) bounds
+30 minutes before (`endingSoon`) and can extend it by two hours. `LIVE_STREAM_CAP` (20) bounds
 the team streams running at once across all teams; a start past it is refused with `busy`. A
 team object alarm runs every 30 seconds while the stream is not off. It renews the container
 (which the platform stops after 5 minutes without a renewal) and the stream's live slot, restarts

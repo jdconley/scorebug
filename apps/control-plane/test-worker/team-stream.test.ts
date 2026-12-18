@@ -172,7 +172,7 @@ it('a failed live output undoes the broadcast', async () => {
 it('with the service cap full, a start makes no YouTube calls', async () => {
   const owner = await liveReadyTeam(h);
   const now = Date.now();
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < Number(env.LIVE_STREAM_CAP); i++)
     await env.DB.prepare('INSERT INTO live_slots VALUES(?,?,?,?)')
       .bind(`other-${i}`, 't', now, now)
       .run();
