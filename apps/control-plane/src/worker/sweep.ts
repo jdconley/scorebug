@@ -12,6 +12,9 @@ export type SweepResult = {
   teams: number;
   deletedInputs: number;
   failedTeams: number;
+  failedDeletes: number;
+  /** Cloudflare Stream would not list its inputs, so leftovers were not looked for. */
+  listFailed: boolean;
   revokedConnections: number;
   expiredGrants: number;
 };
@@ -33,10 +36,12 @@ export async function sweep(
     env.DB.prepare('DELETE FROM guardian_codes WHERE expires_at<=?').bind(now),
     env.DB.prepare('DELETE FROM safety_reports WHERE reported_at<?').bind(now - 30 * DAY_MS),
   ]);
+  let listFailed = false;
   let inputs: { uid: string; name: string | null; createdAt: number }[] = [];
   try {
     inputs = await adapters.stream.listInputs();
   } catch (error) {
+    listFailed = true;
     console.error('sweep_stream_list_failed', String(error));
   }
   const ours = inputs.flatMap((input) => {
@@ -66,6 +71,7 @@ export async function sweep(
     }
   }
   let deletedInputs = 0;
+  let failedDeletes = 0;
   for (const input of ours) {
     if (referenced.has(input.uid) || unreachable.has(input.teamId)) continue;
     if (now - input.createdAt < INPUT_GRACE_MS) continue;
@@ -74,6 +80,7 @@ export async function sweep(
       await adapters.stream.deleteInput(input.uid);
       deletedInputs++;
     } catch (error) {
+      failedDeletes++;
       console.error('sweep_input_delete_failed', input.uid, String(error));
     }
   }
@@ -115,6 +122,8 @@ export async function sweep(
     teams: teams.size,
     deletedInputs,
     failedTeams: unreachable.size,
+    failedDeletes,
+    listFailed,
     revokedConnections,
     expiredGrants,
   };

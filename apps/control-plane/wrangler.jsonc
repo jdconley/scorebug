@@ -1,6 +1,7 @@
 // Scorebug's hosted API on Cloudflare Workers, served at https://scorebug.live.
 // Secrets (set with `wrangler secret put`, never committed):
 //   GOOGLE_CLIENT_SECRET, SERVER_SECRET (>= 32 characters),
+//   ALERT_EMAIL (where owner alerts go; a verified Email Routing destination address),
 //   ADMIN_EMAILS (comma-separated; a secret so no address is committed to this public repo),
 //   STREAM_API_TOKEN (Stream:Edit on the account below),
 //   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET (optional; enables web checkout on scorebug.live),
@@ -65,9 +66,18 @@
   // Tokens are stored only by hash; props are encrypted with a key the token wraps.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "f562033395924afd935ba14bf73b3c45" }],
   "durable_objects": {
-    "bindings": [{ "name": "TEAM", "class_name": "TeamObject" }],
+    "bindings": [
+      { "name": "TEAM", "class_name": "TeamObject" },
+      { "name": "ALERTS", "class_name": "AlertObject" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TeamObject"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["TeamObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["AlertObject"] },
+  ],
+  // Owner alerts (alerts.ts). The sender's domain has Email Routing on; with no Email Sending
+  // set up, Cloudflare delivers only to the account's verified destination addresses.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["alerts@conleychaos.com"] }],
   // Each team object runs at most one team stream container at a time (one stream per
   // team): the home-daemon worker image, pulling the camera's RTMPS playback and pushing the
   // composed RTMPS to the team's view input.

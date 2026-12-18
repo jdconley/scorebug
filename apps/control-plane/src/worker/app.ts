@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
+import { routePath } from 'hono/route';
 import {
   accountDeleteRoutes,
   deleteAccountAppleCallback,
   deleteAccountGoogleCallback,
 } from './account-delete.js';
 import { adminCallback, adminRoutes } from './admin-page.js';
+import { raiseAlert } from './alerts.js';
 import { agentAuthorizeRoutes, agentGoogleCallback } from './agent-authorize.js';
 import { agentMcp } from './agent-mcp.js';
 import { agentOAuthRoutes } from './agent-oauth.js';
@@ -61,6 +63,13 @@ export function createWorkerApp(deps: WorkerDeps): Hono<AppEnv> {
     await next();
     if (c.res.headers.get('content-type')?.startsWith('application/json'))
       c.header('Cache-Control', 'no-store');
+    // The route's pattern, not the path: paths carry invite codes and team names.
+    if (c.res.status >= 500)
+      raiseAlert(c.env, {
+        key: 'server_error',
+        subject: `server error ${c.res.status}`,
+        text: `${c.req.method} ${routePath(c, -1)} answered ${c.res.status}.\n\nThe Worker logs in the Cloudflare dashboard have the error (try "unhandled_error").`,
+      });
   });
   app.get('/healthz', (c) => c.json({ ok: true }));
   // Public pages need no secrets, so they stay up even if the server is misconfigured.

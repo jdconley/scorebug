@@ -1,0 +1,52 @@
+name: Uptime
+
+# The outside-in check: is scorebug.live up, seen from outside Cloudflare? A failed run is the
+# alert. GitHub emails it to whoever last changed the cron line. GitHub may start scheduled runs
+# late, and turns the schedule off after 60 days without a commit (it emails first).
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  # Test the alert: run it by hand with a URL that does not answer.
+  workflow_dispatch:
+    inputs:
+      url:
+        description: URL to check
+        default: https://scorebug.live/healthz
+
+permissions:
+  actions: read
+
+concurrency:
+  group: uptime-${{ github.event_name }}
+
+jobs:
+  healthz:
+    name: scorebug.live answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      URL: ${{ inputs.url || 'https://scorebug.live/healthz' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check, four tries over a minute
+        run: |
+          for try in 1 2 3 4; do
+            if body=$(curl -fsS --max-time 10 "$URL") && [ "$body" = '{"ok":true}' ]; then
+              echo "up"
+              exit 0
+            fi
+            echo "try $try failed"
+            if [ "$try" -lt 4 ]; then sleep 20; fi
+          done
+          # One email every three hours while it stays down, not one a run.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            told=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/uptime.yml/runs" \
+              -f event=schedule -f status=failure -f created=">=$since" --jq .total_count || echo 0)
+            if [ "$told" -gt 0 ]; then
+              echo "::warning title=Still down::$URL is down. A run in the last 3 hours already said so."
+              exit 0
+            fi
+          fi
+          echo "::error title=scorebug.live is down::$URL did not answer {\"ok\":true} in four tries."
+          exit 1
