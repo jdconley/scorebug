@@ -33,7 +33,7 @@
     // Owns the per-team Stream live inputs and outputs.
     "CF_ACCOUNT_ID": "7663a29f39aae38f68c8bc109f605079",
     // Service-wide live cap: concurrent team streams across every team, to bound the bill.
-    "LIVE_STREAM_CAP": "5",
+    "LIVE_STREAM_CAP": "20",
     // Intake estimate: 6 s SRT recovery (SRT_LATENCY_MS) plus ~1 s through Stream.
     // The container adds its own camera buffer when scheduling scene changes.
     "SCORE_DELAY_MS": "7000",
