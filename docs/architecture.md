@@ -81,6 +81,10 @@ and served at `scorebug.live`. It handles:
   stop an orphaned container and remove an orphaned live output, deletes Stream inputs no
   team keeps (a leftover per-match input, or one named for a deleted team), and drops
   stale live slots. Each orphan it finds is logged as an error.
+- **Owner alerts.** `alerts.ts` emails the owner about safety reports, server errors, streams that
+  fail, a full service and a failed sweep, through one rate-limiting `AlertObject`. A GitHub
+  Actions schedule (`uptime.yml`) checks `/healthz` from outside. The
+  [control-plane README](../apps/control-plane/README.md#alerts) lists every alert.
 
 ### D1 (`apps/control-plane/migrations`)
 

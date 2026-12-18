@@ -1,11 +1,13 @@
 import { resetFakes } from './fake-media.js';
-import { beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { setAlertMailerForTests } from '../src/worker/alerts.js';
 import { count, harness, ownerWithTeam, type Harness } from './helpers.js';
 
 let h: Harness;
 beforeEach(() => {
   h = harness();
 });
+afterEach(() => setAlertMailerForTests(undefined));
 
 const cookieValue = (setCookie: string, name: string) =>
   setCookie.match(new RegExp(`${name}=([^;]*)`))?.[1] ?? '';
@@ -141,4 +143,21 @@ it('routes viewer reports to admins and can stop, suspend and resolve with same-
   expect((await change('restore')).status).toBe(303);
   expect((await change('resolve')).status).toBe(303);
   expect(await count('safety_reports')).toBe(0);
+});
+
+it('only an admin can send a test alert, which says what happened', async () => {
+  const mails: string[] = [];
+  setAlertMailerForTests(async (subject) => void mails.push(subject));
+  const send = (cookie: string, origin = 'https://scorebug.live') =>
+    h.call('/admin/test-alert', { method: 'POST', headers: { origin, cookie } });
+  expect((await send('')).status).toBe(403);
+  const cookie = await adminCookie();
+  expect((await send(cookie, 'https://example.com')).status).toBe(403);
+  expect(mails).toEqual([]);
+  const sent = await send(cookie);
+  expect(sent.status).toBe(200);
+  expect(await sent.text()).toContain('Result: sent');
+  expect(mails).toEqual(['Scorebug: test alert']);
+  setAlertMailerForTests(undefined);
+  expect(await (await send(cookie)).text()).toContain('Result: not_configured');
 });

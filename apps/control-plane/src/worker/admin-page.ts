@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
+import { deliverAlert } from './alerts.js';
 import { isAdmin, type AdminCallback } from './auth-routes.js';
 import { isBillingEnforced, personEntitlement, resolveTeamPlan } from './billing.js';
 import { ADMIN_DEVICE_NAME, type Person } from './directory.js';
@@ -205,6 +206,28 @@ export function adminRoutes() {
     return c.redirect('/admin', 303);
   });
 
+  app.post('/test-alert', async (c) => {
+    const admin = await adminPerson(c);
+    if (!admin || c.req.header('origin') !== new URL(c.env.PUBLIC_URL).origin)
+      return refused(c, 'Administrator access required.');
+    const result = await deliverAlert(c.env, {
+      key: 'test',
+      always: true,
+      subject: 'test alert',
+      text: `Alerts from ${c.env.PUBLIC_URL} reach you.`,
+    });
+    return respond(
+      c,
+      200,
+      page(
+        'Scorebug admin',
+        html`<h1>Test alert</h1>
+          <p class="lede">Result: ${result}</p>
+          <p><a href="/admin">Back to the admin page</a></p>`,
+      ),
+    );
+  });
+
   app.get('/', async (c) => {
     const admin = await adminPerson(c);
     if (!admin) {
@@ -289,6 +312,12 @@ export function adminRoutes() {
         'Scorebug admin',
         html`<h1>Scorebug admin</h1>
           <p class="lede">Signed in as ${admin.email}</p>
+          <section>
+            <h2>Alerts</h2>
+            <form method="post" action="/admin/test-alert">
+              <button>Send a test alert</button>
+            </form>
+          </section>
           <section>
             <h2>Open reports (${reports.length})</h2>
             ${reports.map((r) => html`<p><a href="#team-${r.team_id}">${teams.find((t) => t.id === r.team_id)?.name}</a> · ${r.reason} · ${new Date(r.reported_at).toISOString()}</p>`)}

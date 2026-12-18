@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { html } from 'hono/html';
+import { raiseAlert } from './alerts.js';
 import type { AppEnv } from './env.js';
 import { limited } from './http.js';
 import { page, PUBLIC_HEADERS, CONTACT_EMAIL } from './site.js';
@@ -36,11 +37,19 @@ export function safetyRoutes() {
       if (limit) return limit;
       const reason = (await c.req.parseBody()).reason;
       if (typeof reason !== 'string' || !reasons.includes(reason)) return c.body(null, 400);
-      await c.env.DB.prepare(
+      const inserted = await c.env.DB.prepare(
         'INSERT OR IGNORE INTO safety_reports(team_id,reason,reported_at) VALUES(?,?,?)',
       )
         .bind(team.id, reason, c.var.directory.now())
         .run();
+      // A repeat of a report still open for this team adds nothing to review.
+      if (inserted.meta.changes > 0)
+        raiseAlert(c.env, {
+          key: 'safety_report',
+          always: true,
+          subject: `${reason === 'Child safety' ? 'CHILD SAFETY report' : `safety report (${reason})`}: ${team.name}`,
+          text: `A viewer reported a team.\n\nCategory: ${reason}\nTeam: ${team.name}\n\nReview it: ${c.env.PUBLIC_URL}/admin#team-${team.id}`,
+        });
     }
     return c.html(
       page(

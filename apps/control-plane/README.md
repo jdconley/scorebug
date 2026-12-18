@@ -74,6 +74,7 @@ Secrets, set with `wrangler secret put` and never committed:
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret                                                                                                               |
 | `SERVER_SECRET`        | At least 32 characters. Signs OAuth state, keys code hashes and match credentials, and derives the key that seals YouTube tokens in D1   |
 | `ADMIN_EMAILS`         | Comma-separated emails that may open `/admin`                                                                                            |
+| `ALERT_EMAIL`          | Where owner alerts go: one verified destination address in Cloudflare Email Routing. Without it alerts are only logged                   |
 | `STREAM_API_TOKEN`     | Cloudflare API token with Stream:Edit on `CF_ACCOUNT_ID`                                                                                 |
 | `APPLE_SIGN_IN_KEY_ID` | Key ID of a Sign in with Apple key (developer portal → Keys) for `APPLE_APP_ID`                                                          |
 | `APPLE_SIGN_IN_KEY`    | That key's `.p8` (PEM). Signs the client secret that trades the app's code for a refresh token and revokes it when an account is deleted |
@@ -85,6 +86,7 @@ Rotating `SERVER_SECRET` makes stored YouTube connections unreadable; they then
 show as needing a reconnect.
 
 Bindings: `DB` (D1), `TEAM` (the `TeamObject` namespace and its container),
+`ALERTS` (the `AlertObject`), `EMAIL` (sends the alerts),
 `OAUTH_KV` (agent OAuth clients, grants and tokens), `ASSETS` (`public/`), and the
 rate limits `AUTH_LIMIT` and `REDEEM_LIMIT`. A daily cron trigger runs the sweep in
 `src/worker/sweep.ts` and purges expired agent grants from `OAUTH_KV`.
@@ -103,6 +105,35 @@ Services ID, which only the developer portal can make:
 Grouping it under the app's primary App ID gives a person the same Apple user ID on
 the web as in the app, so the web finds their account. The client secret is signed
 with the `APPLE_SIGN_IN_KEY` secret.
+
+## Alerts
+
+The Worker emails the owner (`ALERT_EMAIL`, from `alerts@conleychaos.com`) about problems
+(`src/worker/alerts.ts`):
+
+| Alert                                                       | When                                                                                                                   |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `CHILD SAFETY report: <team>`, `safety report (<category>)` | A viewer reports a team. A repeat of a category still open for that team is not a new report                           |
+| `server error <status>`                                     | Any response of 500 or above. Names the route, not the path                                                            |
+| `stream failed to start`, `stream container did not start`  | Stream, YouTube, the container or an unexpected error stopped a start. Not when the team must reconnect YouTube or pay |
+| `stream died and is restarting`                             | The container exited while the stream was on                                                                           |
+| `stream never went live`, `stream went silent`              | The container runs, but had no live output, or sent no status, for 5 minutes                                           |
+| `stream refused, service full`                              | `LIVE_STREAM_CAP` streams were running (`busy`)                                                                        |
+| `the daily sweep failed`                                    | The sweep or the grant purge threw, or the sweep could not list or delete Stream inputs or reach a team                |
+
+Safety reports always send at once. Every other fault emails at most once an hour (streams: per
+team), and all of them together at most 30 times in 24 hours; the next email says how many were
+muted. One Durable Object, `AlertObject`, keeps count. Emails carry the team's name and a link to
+`/admin`, never anything about the viewer. Sending happens in the background with three tries; a
+failure is logged as `alert_undelivered` and never affects the request. "Send a test alert" on
+`/admin` checks the whole path.
+
+**Uptime** is checked from outside Cloudflare by `.github/workflows/uptime.yml`: about every 5
+minutes (GitHub may run it late) it fetches `https://scorebug.live/healthz`, four tries over a
+minute. A failed run is the alert: GitHub emails whoever last changed its cron line, at most every
+3 hours while the site stays down. GitHub turns the schedule off after 60 days without a commit
+(it emails first); turn it back on under Actions → Uptime. To test the alert, run the workflow by
+hand with a URL that does not answer.
 
 ## Agent API end-to-end check
 

@@ -5,6 +5,8 @@ GOOGLE_CLIENT_SECRET=
 STREAM_API_TOKEN=
 SERVER_SECRET=local-dev-server-secret-0123456789abcdef
 ADMIN_EMAILS=you@example.com
+# Optional: owner alerts. `wrangler dev` writes the email to a local file instead of sending it.
+ALERT_EMAIL=
 # Optional Stripe web checkout configuration (leave blank to run without Stripe).
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=

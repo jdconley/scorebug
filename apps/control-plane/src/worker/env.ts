@@ -1,4 +1,5 @@
 import type { Directory, Person } from './directory.js';
+import type { AlertObject } from './alerts.js';
 import type { TeamObject } from './team-object.js';
 
 /** Bindings from wrangler.jsonc, plus the secrets set with `wrangler secret put`. */
@@ -9,6 +10,10 @@ export interface Env {
   /** Files in public/ (fonts and icons). Cloudflare serves them before the Worker runs. */
   ASSETS: Fetcher;
   TEAM: DurableObjectNamespace<TeamObject>;
+  /** The one object that emails the owner about problems, and rate-limits it. */
+  ALERTS: DurableObjectNamespace<AlertObject>;
+  /** Sends from ALERT_FROM (alerts.ts) to verified Email Routing destinations only. */
+  EMAIL: SendEmail;
   /** 20 requests / 60 s per client IP: /v1/auth/*. */
   AUTH_LIMIT: RateLimit;
   /** 10 requests / 60 s per client IP: match code redemption and team invite accept. */
@@ -21,6 +26,9 @@ export interface Env {
   APP_STORE_URL: string;
   /** Comma-separated emails that may open /admin. A secret, so no address is committed. */
   ADMIN_EMAILS: string;
+  /** Where owner alerts go: a verified Email Routing destination. A secret, so no address is
+   * committed. Without it alerts are only logged. */
+  ALERT_EMAIL?: string;
   /** `<team ID>.<bundle ID>` of the iPhone app: App Attest's app ID and, after the dot, the
    * audience of Sign in with Apple identity tokens. */
   APPLE_APP_ID: string;

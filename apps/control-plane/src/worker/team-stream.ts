@@ -13,6 +13,7 @@ import type {
 import type { MatchChange, MatchStore } from '../matches-store.js';
 import type { SqlDb } from '../sql.js';
 import { streamHealth } from '../stream-health.js';
+import { raiseAlert } from './alerts.js';
 import { containerInstanceForProfile, defaultVideoProfile } from './billing.js';
 import { Channels } from './channels.js';
 import type { Env } from './env.js';
@@ -35,6 +36,9 @@ export const MAX_STREAM_MS = 14 * 60 * 60 * 1000;
 export const WARNING_MS = 30 * 60 * 1000;
 export const EXTEND_MS = 2 * 60 * 60 * 1000;
 export const ALARM_MS = 30 * 1000;
+/** The container reports every 2 s. Not live this long after the start, or silent this long
+ * while live, means the stream is stuck. */
+export const STALLED_MS = 5 * 60 * 1000;
 /** The platform stops a container the team object stops renewing (every alarm) after this. */
 export const CONTAINER_TIMEOUT_MS = 5 * 60 * 1000;
 /**
@@ -54,6 +58,12 @@ export type StartRefusal =
   | 'youtube_unavailable'
   | 'stream_limit_reached'
   | 'team_limit_reached';
+/** Refusals that are our fault or a provider's, not the team's to fix: the owner hears. */
+const FAILED_STARTS: Partial<Record<StartRefusal, string>> = {
+  container_unavailable: 'The container runtime was not available.',
+  stream_unavailable: 'Cloudflare Stream refused or did not answer.',
+  youtube_unavailable: 'YouTube refused or did not answer.',
+};
 export type StartResult = { ok: true } | { ok: false; error: StartRefusal };
 /** Why a stream ended: its owner ended it, it hit the cap, or its team was deleted. */
 export type EndReason = 'owner' | 'time_limit' | 'team_deleted';
@@ -436,7 +446,10 @@ export class TeamStream {
 
   private async startNow(options: StreamStartOptions): Promise<StartResult> {
     if (this.load().state !== 'off') return { ok: false, error: 'stream_live' };
-    if (!this.deps.container) return { ok: false, error: 'container_unavailable' };
+    if (!this.deps.container) {
+      this.alertFailedStart('container_unavailable');
+      return { ok: false, error: 'container_unavailable' };
+    }
     const videoProfile = options.videoProfile ?? defaultVideoProfile(this.deps.env);
     const maxStreamMs = options.maxStreamMs ?? MAX_STREAM_MS;
     const undo: (() => Promise<void>)[] = [];
@@ -447,6 +460,7 @@ export class TeamStream {
     const refuse = async (error: StartRefusal): Promise<StartResult> => {
       await unwind();
       console.warn('team_stream_refused', error);
+      this.alertFailedStart(error);
       return { ok: false, error };
     };
     try {
@@ -528,8 +542,33 @@ export class TeamStream {
       return { ok: true };
     } catch (error) {
       await unwind();
+      this.alert('stream failed to start', 'It stopped with an unexpected error.');
       throw error;
     }
+  }
+
+  /** Tell the service's owner about this team's stream, at most hourly for one `key`. */
+  private alert(problem: string, detail: string, key = `stream:${this.deps.team()}`): void {
+    const { env } = this.deps;
+    const describe = async () => {
+      const name = await this.teamName().catch(() => 'unknown team');
+      return {
+        key,
+        subject: `${problem}: ${name}`,
+        text: `${detail}\n\nTeam: ${name}\n${env.PUBLIC_URL}/admin#team-${this.deps.team()}`,
+      };
+    };
+    raiseAlert(env, describe());
+  }
+  private alertFailedStart(error: StartRefusal): void {
+    const detail = FAILED_STARTS[error];
+    if (detail) this.alert('stream failed to start', detail);
+    if (error === 'busy')
+      this.alert(
+        'stream refused, service full',
+        `All ${this.cap} live streams (LIVE_STREAM_CAP) are in use, so this team could not start.`,
+        'busy',
+      );
   }
 
   private async teamName(): Promise<string> {
@@ -633,6 +672,7 @@ export class TeamStream {
     } catch (error) {
       // The alarm tries again; the row says it should be running.
       console.error('container_start_failed', String(error));
+      this.alert('stream container did not start', 'It is tried again every 30 seconds.');
     }
   }
 
@@ -791,8 +831,19 @@ export class TeamStream {
     const container = this.deps.container;
     if (container && !container.running) {
       console.warn('container_restart', row.streamId);
+      this.alert('stream died and is restarting', 'Its container exited while the stream was on.');
       await this.startContainer();
-    } else await container?.renew(CONTAINER_TIMEOUT_MS);
+    } else {
+      await container?.renew(CONTAINER_TIMEOUT_MS);
+      const heard = row.state === 'starting' ? row.startedAt : (row.workerStatus?.at ?? null);
+      if (heard !== null && now - heard >= STALLED_MS) {
+        console.error('team_stream_stalled', row.streamId, row.state);
+        this.alert(
+          row.state === 'starting' ? 'stream never went live' : 'stream went silent',
+          `Its container is running but has ${row.state === 'starting' ? 'had no live output since the start' : 'not reported'} for ${STALLED_MS / 60_000} minutes or more.`,
+        );
+      }
+    }
     if (row.streamId && !(await this.channels.claimSlot(row.streamId, this.team, this.cap)))
       console.error('team_stream_slot_lost', row.streamId);
   }
