@@ -23,6 +23,10 @@ export async function pkce(): Promise<{ verifier: string; challenge: string }> {
   return { verifier, challenge: b64url(new Uint8Array(digest)) };
 }
 
+/** The Origin a browser sends when a form on `page` posts back to this site. */
+export const formOrigin = (page: Response) =>
+  page.headers.get('referrer-policy') === 'no-referrer' ? 'null' : ORIGIN;
+
 let ipCounter = 0;
 /** A fresh client IP per call, so the per-IP rate limits do not leak between tests. */
 export const freshIp = () => `198.51.100.${(ipCounter++ % 250) + 1}`;
