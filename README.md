@@ -9,9 +9,10 @@ YouTube channel to broadcast publicly there too.
 
 ## Status
 
-Scorebug is free. Create or join a team without signing in. Sign in with Apple or Google
-to keep your teams across devices. The app is in internal TestFlight ahead of its
-[App Store release](ios/AppStore/README.md).
+Scorebug Live is on the [App Store](https://apps.apple.com/us/app/scorebug-live/id6835267544) in
+the US. It's free to download, and scoring, recording and watching are free. Every team gets one
+free trial stream; after that, streaming needs a [plan](https://scorebug.live/pricing). Create or
+join a team without signing in. Sign in with Apple or Google to keep your teams across devices.
 
 ## How it works
 
@@ -48,6 +49,7 @@ apps/home-daemon/     Team stream worker: the container that composes the video 
 packages/protocol/    Shared TypeScript contracts and JSON fixtures
 vendor/HaishinKit/    Pinned HaishinKit streaming library for the iPhone app
 scripts/              Contract and container tests run in CI
+marketing/            Launch film and social media kit
 docs/                 Architecture, API, development and field-test guides
 ```
 

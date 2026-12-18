@@ -117,6 +117,22 @@ const STYLE = raw(`${TOKENS}
   footer.site nav a { color: var(--muted); }
   :focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
 
+  /* The home page's opening: the film, wider than the text column, on the brand's two glows. */
+  body:has(.hero) { background: radial-gradient(closest-side, rgba(37, 99, 235, 0.34), transparent) -40vw 480px / 80vw 620px no-repeat,
+      radial-gradient(closest-side, rgba(249, 115, 22, 0.24), transparent) 60vw 60px / 80vw 620px no-repeat, var(--ground); }
+  .hero { width: min(1120px, 100vw - 40px); margin: 0 0 48px 50%; transform: translateX(-50%); text-align: center; }
+  .hero h1 { font-size: clamp(44px, 7vw, 84px); line-height: 0.98; margin-bottom: 14px; text-wrap: balance; }
+  .hero .lede { max-width: 620px; margin: 0 auto; text-wrap: balance; }
+  .hero .actions { display: flex; flex-wrap: wrap; justify-content: center; margin: 24px 0 32px; }
+  .hero video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 20px;
+    border: 1px solid var(--line); background: var(--surface); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5); }
+  @media (max-width: 560px) {
+    main:has(.hero) { padding-top: 28px; }
+    .hero .actions { flex-direction: column; margin: 20px 0 24px; }
+    .hero video { width: 100vw; margin-left: -20px; border-radius: 0; border-width: 1px 0; }
+    header.site .brand img { display: none; }
+  }
+
   /* The agent API's consent page and the pages around it (agent-pages.ts). */
   .card { max-width: 460px; margin: 0 auto; padding: 28px 22px 22px; background: var(--surface);
     border: 1px solid var(--line); border-radius: 24px; }
@@ -172,6 +188,12 @@ export const HEAD = html`<meta charset="utf-8" />
   <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />`;
 
+/** Safari's App Store banner on iPhone and iPad, once the app's store page is set. */
+function smartBanner(appStoreUrl: string | undefined) {
+  const id = /\/id(\d+)/.exec(appStoreUrl ?? '')?.[1];
+  return id ? html`<meta name="apple-itunes-app" content="app-id=${id}" />` : '';
+}
+
 /** A site page. `noindex` pages (a link that doesn't work) carry no canonical URL. */
 export function page(
   c: Context,
@@ -190,10 +212,16 @@ export function page(
             ? html`<meta name="robots" content="noindex, nofollow" />`
             : html`<link rel="canonical" href="${canonical}" />`
         }
+        ${smartBanner(c.env.APP_STORE_URL)}
+        <meta property="og:type" content="website" />
         <meta property="og:site_name" content="Scorebug Live" />
         <meta property="og:title" content="${opts.title}" />
         <meta property="og:description" content="${opts.description}" />
-        <meta property="og:image" content="${c.env.PUBLIC_URL}/media/stream.jpg" />
+        <meta property="og:url" content="${canonical}" />
+        <meta property="og:image" content="${c.env.PUBLIC_URL}/media/og-home.jpg" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta name="twitter:card" content="summary_large_image" />
         <style>
           ${STYLE}
         </style>
@@ -232,7 +260,7 @@ export function page(
 function appStoreButton(c: Context<AppEnv>) {
   const url = c.env.APP_STORE_URL?.trim();
   return url
-    ? html`<a class="button" href="${url}">Get Scorebug Live on the App Store</a>`
+    ? html`<a class="button" href="${url}">Download on the App Store</a>`
     : html`<span class="button secondary soon">Coming soon to the App Store</span>`;
 }
 
@@ -294,17 +322,28 @@ const home = (c: Context<AppEnv>) =>
         'Stream volleyball with the score on screen. Share one team watch link, score from your iPhone or Apple Watch and save each match to Photos.',
       path: '/',
     },
-    html`<h1>Live volleyball with the score on screen</h1>
-      <p class="lede">
-        Film from courtside with Scorebug Live. Give families one link to bookmark for your whole
-        season. They can check the schedule and watch every match in a browser.
-      </p>
-      <figure>
-        ${clip('stream', 'A volleyball court on the team stream, with the Scorebug scoreboard counting up to 25–22', 1280, 720)}
-        <figcaption>Viewers see the score on the video. Your recording stays clean.</figcaption>
-      </figure>
-      <div class="actions">
-        ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
+    html`<div class="hero">
+        <h1>Live volleyball with the score on screen</h1>
+        <p class="lede">
+          Film from courtside with Scorebug Live. Families get one link to watch every match, all
+          season, in a browser.
+        </p>
+        <div class="actions">
+          ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
+        </div>
+        <video
+          src="/media/film.mp4"
+          poster="/media/film.jpg"
+          width="1280"
+          height="720"
+          autoplay
+          muted
+          loop
+          controls
+          playsinline
+          preload="metadata"
+          aria-label="The Scorebug Live film: a match streamed from an iPhone, scored by tap and from an Apple Watch, and watched by Grandma 800 miles away"
+        ></video>
       </div>
       <ol class="steps">
         <li>
@@ -316,7 +355,7 @@ const home = (c: Context<AppEnv>) =>
               Save each match to Photos in 1080p or 4K on supported devices.
             </p>
             <div class="shot">
-              ${picture('app-live', 'Scorebug filming a match: live, with the score at the bottom', 640, 294)}
+              ${clip('app', 'Scorebug filming a match while live: tapping a side of the screen adds a point', 1280, 591)}
             </div>
           </div>
         </li>
@@ -347,7 +386,7 @@ const home = (c: Context<AppEnv>) =>
               plays next. You can also broadcast publicly on your team’s YouTube channel.
             </p>
             <div class="shot">
-              ${clip('app', 'Scoring the end of a set in Scorebug while live', 1280, 591)}
+              ${clip('stream', 'A volleyball court on the team stream, with the Scorebug scoreboard counting up to 25–22', 1280, 720)}
             </div>
           </div>
         </li>

@@ -53,32 +53,38 @@ describe('home page', () => {
     const media = [...body.matchAll(/\/media\/([\w@-]+\.\w+)/g)].map((m) => m[1]);
     expect(new Set(media)).toEqual(
       new Set([
+        'film.mp4',
+        'film.jpg',
+        'og-home.jpg',
         'stream.mp4',
         'stream.jpg',
         'app.mp4',
         'app.jpg',
         'watch.webp',
         'watch.png',
-        ...['app-live', 'app-scorer', 'style-bar', 'style-lowerThird', 'style-setCard'].flatMap(
-          (name) => ['webp', 'jpg'].flatMap((ext) => [`${name}.${ext}`, `${name}@2x.${ext}`]),
+        ...['app-scorer', 'style-bar', 'style-lowerThird', 'style-setCard'].flatMap((name) =>
+          ['webp', 'jpg'].flatMap((ext) => [`${name}.${ext}`, `${name}@2x.${ext}`]),
         ),
       ]),
     );
+    expect(body).toMatch(/<video[^>]*src="\/media\/film\.mp4"[^>]*muted[^>]*controls/);
     expect(body).toMatch(/<video[^>]*src="\/media\/stream\.mp4"[^>]*muted/);
-    expect(body).toContain('content="https://scorebug.live/media/stream.jpg"');
+    expect(body).toContain('content="https://scorebug.live/media/og-home.jpg"');
   });
 
   it('says Coming soon until the App Store link is set', async () => {
     const body = await withAppStore('/', '');
     expect(body).toContain('Coming soon to the App Store');
     expect(body).not.toContain('apps.apple.com');
+    expect(body).not.toContain('apple-itunes-app');
   });
 
   it('links to the App Store once it is set', async () => {
     const { body } = await htmlPage('/');
     expect(body).toContain(
-      `<a class="button" href="${APP_STORE_URL}">Get Scorebug Live on the App Store</a>`,
+      `<a class="button" href="${APP_STORE_URL}">Download on the App Store</a>`,
     );
+    expect(body).toContain('<meta name="apple-itunes-app" content="app-id=6835267544" />');
     expect(body).toContain('href="/pricing"');
     expect(body).not.toContain('Coming soon');
   });
@@ -171,7 +177,7 @@ describe('link pages', () => {
     const { response, body } = await htmlPage('/invite/abcd-efgh');
     expect(body).toContain('Open in Scorebug Live');
     expect(body).toContain('ABCD-EFGH');
-    expect(body).toContain('Get Scorebug Live on the App Store');
+    expect(body).toContain('Download on the App Store');
     expect(body).not.toMatch(BETA_WORDS);
     expect(await withAppStore('/invite/abcd-efgh', '')).toContain('Coming soon to the App Store');
     expect(response.headers.get('cache-control')).toBe('no-store');
