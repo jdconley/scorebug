@@ -24,7 +24,6 @@ image() { # <src> <name> <display-width>
     magick "$TMP/$name$suffix.png" -quality 80 "$OUT/$name$suffix.jpg"
   done
 }
-image "$IPHONE/live.png" app-live 640
 image "$IPHONE/scorer.png" app-scorer 220
 magick "$WATCH/score.png" -strip "$OUT/watch.png"; cwebp -quiet -q 85 "$OUT/watch.png" -o "$OUT/watch.webp"
 

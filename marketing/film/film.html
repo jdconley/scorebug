@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Scorebug Live sizzle film</title>
+    <link rel="stylesheet" href="film.css" />
+  </head>
+  <body>
+    <div id="stage">
+      <div id="ground">
+        <i class="glow blue"></i><i class="glow orange"></i><svg id="lines"></svg>
+      </div>
+
+      <section id="s-gym">
+        <div id="gym"><img src="assets/gym.jpg" alt="" /></div>
+        <div id="gym-shade"></div>
+        <img id="bug" alt="" />
+        <img id="style" alt="" />
+        <div id="live"><i></i>LIVE</div>
+      </section>
+
+      <section id="s-phone">
+        <div id="phone" class="device">
+          <canvas id="app" width="1920" height="886"></canvas><b id="tap"></b>
+        </div>
+      </section>
+
+      <section id="s-split">
+        <div class="half blue"><span>WILDCATS</span><em id="home">23</em></div>
+        <div class="half orange"><span>MUSTANGS</span><em id="away">20</em></div>
+        <b class="ripple" id="ripple"></b>
+      </section>
+
+      <section id="s-watch">
+        <div id="watch">
+          <i class="band top"></i><i class="band bottom"></i><i class="crown"></i>
+          <div class="case">
+            <div class="face">
+              <div class="bar">
+                <span class="round"
+                  ><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg
+                ></span>
+                <span class="time">9:41<small>Set 1</small></span>
+                <span class="round"
+                  ><svg viewBox="0 0 24 24" class="dots">
+                    <circle cx="5" cy="12" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="19" cy="12" r="2" /></svg
+                ></span>
+              </div>
+              <div class="tile blue"><span>WILDCATS</span><em>24</em></div>
+              <div class="tile orange"><span>MUSTANGS</span><em>22</em></div>
+              <div class="foot">Live ›</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="s-link">
+        <div id="pill"><i></i><span id="url"></span><u></u></div>
+        <div id="devices"></div>
+      </section>
+
+      <canvas id="confetti"></canvas>
+      <section id="s-win">
+        <img id="winbug" alt="" />
+        <div id="chat">
+          <small>Grandma</small>
+          <p>I SAW THAT!!!</p>
+          <p>The neighbors heard me too</p>
+        </div>
+      </section>
+
+      <div id="type"></div>
+      <canvas id="ball"></canvas>
+
+      <section id="s-end">
+        <img id="icon" src="assets/icon.png" alt="" />
+        <div id="mark">SCOREBUG <b>LIVE</b></div>
+        <div id="offer">YOUR FIRST STREAM IS FREE</div>
+        <div id="cta"><span>Free on the App Store</span><span>scorebug.live</span></div>
+      </section>
+      <div id="flash"></div>
+    </div>
+    <script type="module" src="film.js"></script>
+  </body>
+</html>
