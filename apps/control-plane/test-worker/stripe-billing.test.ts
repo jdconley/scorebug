@@ -12,13 +12,12 @@ import {
 import { browser } from './agent-client.js';
 import { FakeGoogle } from './fake-google.js';
 import { resetFakes } from './fake-media.js';
-import { harness, ownerWithTeam, type Harness } from './helpers.js';
+import { formOrigin, harness, ownerWithTeam, type Harness } from './helpers.js';
 
 type Json = Record<string, any>;
 const DAY = 24 * 60 * 60 * 1000;
 const WEBHOOK_SECRET = 'whsec_test_scorebug_secret_0123456789';
 const SERVICES_ID = 'live.scorebug.web';
-const ORIGIN = 'https://scorebug.live';
 
 const STRIPE_ENV = {
   BILLING_ENFORCED: 'true',
@@ -95,9 +94,9 @@ async function createTeen(h: Harness, parentToken: string) {
 
 async function webSignInGoogle(h: Harness, email: string) {
   const b = browser(h);
+  await b.go('/billing');
   const start = await b.go('/billing/start', {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN },
     body: new URLSearchParams({ provider: 'google' }),
   });
   expect(start.status).toBe(302);
@@ -110,9 +109,9 @@ async function webSignInGoogle(h: Harness, email: string) {
 
 async function webSignInApple(h: Harness, sub: string) {
   const b = browser(h);
+  await b.go('/billing');
   const start = await b.go('/billing/start', {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN },
     body: new URLSearchParams({ provider: 'apple' }),
   });
   expect(start.status).toBe(302);
@@ -529,9 +528,10 @@ describe('GET /pricing & web /billing dashboard', () => {
     const owner = await ownerWithTeam(h, 'web-buyer@example.com', 'Web Wildcats');
 
     // Signed-out POST /billing/checkout redirects to /billing?plan=...
+    const pricing = await h.call('/pricing');
     const signedOutCheckout = await h.call('/billing/checkout', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN },
+      headers: { origin: formOrigin(pricing) },
       body: new URLSearchParams({ plan: 'club_pro_5' }),
     });
     expect(signedOutCheckout.status).toBe(303);
@@ -564,7 +564,6 @@ describe('GET /pricing & web /billing dashboard', () => {
     // POST /billing/checkout redirects 303 to Stripe Checkout session URL.
     const checkoutResp = await b.go('/billing/checkout', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN },
       body: new URLSearchParams({ plan: 'club_pro_5' }),
     });
     expect(checkoutResp.status).toBe(303);
@@ -587,7 +586,6 @@ describe('GET /pricing & web /billing dashboard', () => {
 
     const portalResp = await b.go('/billing/portal', {
       method: 'POST',
-      headers: { origin: ORIGIN },
     });
     expect(portalResp.status).toBe(303);
     expect(portalResp.headers.get('location')).toBe(
@@ -601,12 +599,19 @@ describe('GET /pricing & web /billing dashboard', () => {
     // POST /billing/sign-out clears session cookie.
     const signOutResp = await b.go('/billing/sign-out', {
       method: 'POST',
-      headers: { origin: ORIGIN },
     });
     expect(signOutResp.status).toBe(303);
     expect(signOutResp.headers.get('location')).toBe('/billing');
     const afterSignOut = await b.go('/billing');
     expect(await afterSignOut.text()).toContain('Continue with Google');
+  });
+
+  it('refuses billing forms posted from another site', async () => {
+    for (const path of ['start', 'checkout', 'portal', 'sign-out'])
+      for (const origin of ['https://example.com', 'null'])
+        expect(
+          (await h.call(`/billing/${path}`, { method: 'POST', headers: { origin } })).status,
+        ).toBe(403);
   });
 
   it('supports Sign in with Apple on /billing and shows graceful setup-pending state when Stripe is unconfigured', async () => {
@@ -635,7 +640,6 @@ describe('GET /pricing & web /billing dashboard', () => {
 
     const checkoutResp = await b.go('/billing/checkout', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN },
       body: new URLSearchParams({ plan: 'pro_yearly' }),
     });
     expect(checkoutResp.status).toBe(503);
@@ -655,7 +659,6 @@ describe('GET /pricing & web /billing dashboard', () => {
 
     const checkoutResp = await b.go('/billing/checkout', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: ORIGIN },
       body: new URLSearchParams({ plan: 'pro_yearly' }),
     });
     expect(checkoutResp.status).toBe(403);
@@ -663,7 +666,6 @@ describe('GET /pricing & web /billing dashboard', () => {
 
     const portalResp = await b.go('/billing/portal', {
       method: 'POST',
-      headers: { origin: ORIGIN },
     });
     expect(portalResp.status).toBe(403);
     expect(await portalResp.text()).toContain('Adult account required');
