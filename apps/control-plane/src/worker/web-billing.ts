@@ -121,7 +121,8 @@ const PRIVATE_HEADERS: Record<string, string> = {
   'Content-Security-Policy': BILLING_CSP,
   'X-Frame-Options': 'DENY',
   'Cache-Control': 'no-store',
-  'Referrer-Policy': 'no-referrer',
+  // Not no-referrer: browsers then post this page's forms with `Origin: null`, which we refuse.
+  'Referrer-Policy': 'same-origin',
   'X-Robots-Tag': 'noindex',
   'X-Content-Type-Options': 'nosniff',
 };

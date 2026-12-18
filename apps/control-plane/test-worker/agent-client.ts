@@ -11,7 +11,7 @@ import {
   type StoredOAuthTokens,
 } from '@modelcontextprotocol/client';
 import { expect } from 'vitest';
-import { pkce, type Harness } from './helpers.js';
+import { formOrigin, pkce, type Harness } from './helpers.js';
 
 export const ORIGIN = 'https://scorebug.live';
 export const RESOURCE = `${ORIGIN}/mcp`;
@@ -72,14 +72,19 @@ export async function authorizeRequest(
   return { clientId, redirectUri, verifier, state, path: `/authorize?${query}` };
 }
 
-/** A browser for the harness: sends and keeps cookies, never follows redirects. */
+/** A browser for the harness: sends and keeps cookies, posts forms with the Origin the page it
+ * is on would give them, never follows redirects. */
 export function browser(h: Harness) {
   const cookies = new Map<string, string>();
+  let page: Response | undefined;
   async function go(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     if (cookies.size)
       headers.set('cookie', [...cookies].map(([name, value]) => `${name}=${value}`).join('; '));
+    if (init.method === 'POST' && page && !headers.has('origin'))
+      headers.set('origin', formOrigin(page));
     const response = await h.call(path, { ...init, headers });
+    if (response.headers.get('content-type')?.startsWith('text/html')) page = response;
     for (const line of response.headers.getSetCookie()) {
       const [pair = '', ...attributes] = line.split(';');
       const at = pair.indexOf('=');
