@@ -1,7 +1,7 @@
 import { resetFakes } from './fake-media.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { setAlertMailerForTests } from '../src/worker/alerts.js';
-import { count, harness, ownerWithTeam, type Harness } from './helpers.js';
+import { count, formOrigin, harness, ownerWithTeam, type Harness } from './helpers.js';
 
 let h: Harness;
 beforeEach(() => {
@@ -84,7 +84,7 @@ it('the page sends its security headers', async () => {
   const page = await h.call('/admin', { headers: { cookie } });
   expect(page.headers.get('content-security-policy')).toContain("default-src 'none'");
   expect(page.headers.get('cache-control')).toBe('no-store');
-  expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(page.headers.get('referrer-policy')).toBe('same-origin');
 });
 
 it('an admin whose first sign-in was Apple still gets in with Google', async () => {
@@ -109,8 +109,9 @@ it('routes viewer reports to admins and can stop, suspend and resolve with same-
     await h.call('/v1/teams/' + owner.teamId, { headers: h.auth(owner.token) })
   ).json()) as { team: { slug: string } };
   const report = '/support/report/' + team.slug;
-  const origin = 'https://scorebug.live';
-  expect((await h.call(report)).status).toBe(200);
+  const form = await h.call(report);
+  expect(form.status).toBe(200);
+  const origin = formOrigin(form);
   const send = (origin: string) =>
     h.call(report, {
       method: 'POST',
@@ -121,8 +122,9 @@ it('routes viewer reports to admins and can stop, suspend and resolve with same-
   expect((await send(origin)).status).toBe(200);
   expect(await count('safety_reports')).toBe(1);
   const cookie = await adminCookie();
-  expect(await (await h.call('/admin', { headers: { cookie } })).text()).toContain('Child safety');
-  const change = (action: string, from = origin, auth = cookie) =>
+  const page = await h.call('/admin', { headers: { cookie } });
+  expect(await page.text()).toContain('Child safety');
+  const change = (action: string, from = formOrigin(page), auth = cookie) =>
     h.call('/admin/moderate/' + owner.teamId, {
       method: 'POST',
       headers: { origin: from, cookie: auth },
@@ -148,16 +150,17 @@ it('routes viewer reports to admins and can stop, suspend and resolve with same-
 it('only an admin can send a test alert, which says what happened', async () => {
   const mails: string[] = [];
   setAlertMailerForTests(async (subject) => void mails.push(subject));
-  const send = (cookie: string, origin = 'https://scorebug.live') =>
+  const send = (cookie: string, origin: string) =>
     h.call('/admin/test-alert', { method: 'POST', headers: { origin, cookie } });
-  expect((await send('')).status).toBe(403);
   const cookie = await adminCookie();
+  const origin = formOrigin(await h.call('/admin', { headers: { cookie } }));
+  expect((await send('', origin)).status).toBe(403);
   expect((await send(cookie, 'https://example.com')).status).toBe(403);
   expect(mails).toEqual([]);
-  const sent = await send(cookie);
+  const sent = await send(cookie, origin);
   expect(sent.status).toBe(200);
   expect(await sent.text()).toContain('Result: sent');
   expect(mails).toEqual(['Scorebug: test alert']);
   setAlertMailerForTests(undefined);
-  expect(await (await send(cookie)).text()).toContain('Result: not_configured');
+  expect(await (await send(cookie, origin)).text()).toContain('Result: not_configured');
 });

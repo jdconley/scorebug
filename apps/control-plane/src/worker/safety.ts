@@ -15,7 +15,8 @@ const reasons = [
 const headers = {
   ...PUBLIC_HEADERS,
   'Cache-Control': 'no-store',
-  'Referrer-Policy': 'no-referrer',
+  // Not no-referrer: browsers then post this page's forms with `Origin: null`, which we refuse.
+  'Referrer-Policy': 'same-origin',
   'Content-Security-Policy': PUBLIC_HEADERS['Content-Security-Policy'].replace(
     "form-action 'none'",
     "form-action 'self'",
