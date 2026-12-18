@@ -63,7 +63,7 @@ const start = (who: Person) =>
 const alarm = (who: Person) => runDurableObjectAlarm(env.TEAM.getByName(who.teamId));
 const fillService = async () => {
   const now = Date.now();
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < Number(env.LIVE_STREAM_CAP); i++)
     await env.DB.prepare('INSERT INTO live_slots VALUES(?,?,?,?)')
       .bind(`other-${i}`, 't', now, now)
       .run();
@@ -225,7 +225,7 @@ it('a start refused by a full service alerts as busy', async () => {
   expect((await start(owner)).status).toBe(409);
   await mailed(1);
   expect(mails[0]!.subject).toBe('Scorebug: stream refused, service full: Wildcats');
-  expect(mails[0]!.text).toContain('All 5 live streams');
+  expect(mails[0]!.text).toContain(`All ${env.LIVE_STREAM_CAP} live streams`);
   await quiet();
   expect(mails).toHaveLength(1);
 });
