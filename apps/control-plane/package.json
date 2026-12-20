@@ -11,7 +11,7 @@
     "dev:worker": "pnpm --filter @scorebug/protocol build && wrangler dev"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "^1.4.0",
+    "@cloudflare/workers-oauth-provider": "^1.4.2",
     "@hono/zod-validator": "^0.9.1",
     "@modelcontextprotocol/server": "^2.4.0",
     "@scorebug/protocol": "workspace:*",
@@ -19,12 +19,12 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.8.4",
-    "@cloudflare/workers-types": "^5.20261117.1",
+    "@cloudflare/vitest-plugin": "^1.12.1",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^22.9.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0",
-    "wrangler": "^4.164.0"
+    "wrangler": "^4.175.0"
   }
 }
