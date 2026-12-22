@@ -6,7 +6,7 @@ import wave
 
 import numpy as np
 
-SR, DURATION, BEAT = 48000, 33.0, 0.5
+SR, DURATION, BEAT = 48000, 37.0, 0.5
 N = int(SR * DURATION)
 rng = np.random.default_rng(25)
 drums, bass, synth, fx = (np.zeros((N, 2)) for _ in range(4))
@@ -145,12 +145,13 @@ put(fx, 3.25, whistle(0.42), 0.3, 0.15)
 put(fx, 2.4, riser(1.6), 0.5)
 put(fx, 3.7, smack(1.3), 1.0)
 
-# The groove: 4-24 s, with a breath before each section.
+# The groove: 4-28 s, with a breath before each section. It drops out between matches (12-16 s),
+# where the screensaver has the room to itself.
 progression = [("E1", ("E3", "G3", "B3")), ("C2", ("E3", "G3", "C4")), ("G1", ("D3", "G3", "B3")), ("D2", ("D3", "F#3", "A3"))]
-for bar in range(2, 12):
+for bar in (2, 3, 4, 5, 8, 9, 10, 11, 12, 13):
     t0 = bar * 2.0
     root, voicing = progression[(bar - 2) % 4]
-    last = bar in (5, 7, 11)
+    last = bar in (3, 5, 9, 11, 13)
     for b in (0, 0.75, 1.5, 2, 2.75, 3.5):
         if last and b > 3:
             continue
@@ -167,13 +168,29 @@ for bar in range(2, 12):
         f = note(root) * (2 if s in (3, 6) else 1)
         put(bass, t0 + s * BEAT / 2, env(np.tanh(1.6 * band(saw(f, 0.24), 30, 620)), 0.003, 0.16), 0.8)
     for b in (0, 0.75, 1.5, 2.5, 3.25):
-        stab = chord(voicing, 0.5, 0.15, 1500 + 350 * (bar - 2))
+        stab = chord(voicing, 0.5, 0.15, 1500 + 250 * (bar - 2))
         put(synth, t0 + beat(b), stab, 0.6, -0.3)
         put(synth, t0 + beat(b) + 0.013, stab, 0.6, 0.3)
-    if bar >= 6:  # a lead hook from the split screen on
+    if bar >= 8:  # a lead hook once the show's over
         hook = {0: "B4", 1: "E5", 1.5: "D5", 2: "B4", 2.75: "G4", 3: "A4", 3.5: "B4"}
         for b, n in hook.items():
             put(synth, t0 + beat(b), env(band(saw(note(n), 0.35), 300, 4200), 0.004, 0.13), 0.34, 0.1)
+
+# Between matches: a ticking hat and a little arcade tune, then the volleyball finds the corner.
+for i in range(16):
+    put(drums, 12 + i * 0.25, hat(0.03 if i % 4 == 2 else 0.012), 0.16, 0.4 * (-1) ** i)
+for i, n in enumerate(("E5", "B5", "G5", "B5", "E5", "C6", "A5", "F#5") + ("G5", "B5", "E6", "B5", "G5", "D6", "B5", "E5")):
+    t = span(0.22)
+    put(synth, 12 + i * 0.25, env(np.tanh(3 * np.sin(2 * np.pi * note(n) * t)), 0.002, 0.07), 0.2, 0.35 * (-1) ** i)
+for i in range(8):
+    put(bass, 12 + i * BEAT, env(np.tanh(1.6 * band(saw(note("E1" if i < 4 else "C2"), 0.3), 30, 620)), 0.003, 0.14), 0.7)
+put(fx, 13.5, riser(0.5), 0.4)
+put(fx, 14.0, smack(1.2), 1.0, -0.5)
+put(fx, 14.0, boom(), 0.7)
+put(fx, 14.0, crowd(2.0, 0.08, 0.7), 0.4)
+for i, n in enumerate(("E5", "G5", "B5", "E6")):
+    t = span(0.5)
+    put(fx, 14.0 + i * 0.0833, np.tanh(2 * np.sin(2 * np.pi * note(n) * t)) * np.exp(-t / 0.12), 0.3, -0.4 + i * 0.25)
 
 # On the cuts.
 put(fx, 4.0, boom(), 1.0)
@@ -182,73 +199,87 @@ put(fx, 5.0, smack(0.8), 0.5, 0.1)
 put(fx, 5.5, smack(1.3), 1.0, -0.2)
 put(fx, 5.7, smack(1.6), 0.8, -0.35)
 put(fx, 5.8, crowd(2.2, 0.15, 0.7), 0.3)
-for at, pan in ((9.0, 0.4), (11.0, -0.4), (13.0, 0.5), (14.0, -0.5), (15.0, 0.5)):
-    put(fx, at, smack(0.9), 0.75, pan)
-for at in (8.0, 12.0, 16.0, 18.0, 22.0):
+put(fx, 8.0, smack(0.8), 0.6, 0.3)
+put(fx, 10.0, smack(0.6), 0.5, -0.5)  # the score still moves
+put(fx, 10.5, riser(0.5), 0.45)
+put(fx, 11.0, boom(), 0.9)
+put(fx, 11.0, smack(1.3), 1.0, -0.2)
+put(fx, 11.4, smack(1.6), 0.8, -0.35)
+put(fx, 11.4, crowd(1.2, 0.1, 0.4), 0.3)
+for at in (16.0, 20.0, 24.0):
     put(fx, at, boom(), 0.55)
     put(fx, at - 0.5, riser(0.5), 0.3)
-for i in range(22):  # typing the link
-    put(fx, 18.4 + i * 0.9 / 22, env(noise(0.05, 1800, 6000), 0.0005, 0.006), 0.3, rng.uniform(-0.2, 0.2))
-for i, at in enumerate((20.0, 20.5, 21.0)):  # each screen joins
+for i, at in enumerate((17.0, 17.5, 18.0)):  # each recording lands
+    put(fx, at, smack(0.7), 0.65, (i - 1) * 0.4)
+put(fx, 21.0, smack(0.9), 0.75, -0.4)
+put(fx, 22.5, smack(0.9), 0.75, 0.4)
+put(fx, 22.85, env(noise(0.3, 900, 6000), 0.12, 0.08), 0.3, 0.3)  # the watch swipes
+for i in range(26):  # typing the request
+    put(fx, 24.6 + i / 26, env(noise(0.05, 1800, 6000), 0.0005, 0.006), 0.3, rng.uniform(-0.2, 0.2))
+for i, at in enumerate((26.0, 26.5, 27.0)):  # each match lands on the schedule
     t = span(0.5)
     f = note(("E5", "G5", "B5")[i])
     put(fx, at, (np.sin(2 * np.pi * f * t) + 0.4 * np.sin(4 * np.pi * f * t)) * np.exp(-t / 0.12), 0.35, (i - 1) * 0.5)
-for at in (22.5, 23.0):
-    put(fx, at, smack(0.6), 0.5)
 
-# 24-26 s: set point. Everything stops but a heartbeat.
-for at in (24.0, 25.0):
+# 28-30 s: set point. Everything stops but a heartbeat.
+for at in (28.0, 29.0):
     put(drums, at, kick(1.6), 0.95)
     put(drums, at + 0.22, kick(1.2), 0.55)
-put(fx, 24.0, crowd(1.8, 1.4, 0.4), 0.1)
-put(fx, 24.0, env(noise(2.0, 200, 900), 0.3, 3.0), 0.03)
-put(fx, 24.6, riser(1.4), 0.65)
-put(fx, 25.7, smack(1.5), 1.1)
+put(fx, 28.0, crowd(1.8, 1.4, 0.4), 0.1)
+put(fx, 28.0, env(noise(2.0, 200, 900), 0.3, 3.0), 0.03)
+put(fx, 28.6, riser(1.4), 0.65)
+put(fx, 29.7, smack(1.5), 1.1)
 
-# 26 s: the point, the gym, Grandma.
-put(fx, 26.0, boom(), 1.15)
-put(fx, 26.0, crowd(5.0, 0.1, 1.5), 0.62)
-put(fx, 26.15, whistle(0.55), 0.22, 0.2)
-for at, f in ((27.0, "B5"), (27.75, "E5")):
+# 30 s: the point, the gym, Grandma.
+put(fx, 30.0, boom(), 1.15)
+put(fx, 30.0, crowd(5.0, 0.1, 1.5), 0.62)
+put(fx, 30.15, whistle(0.55), 0.22, 0.2)
+for at, f in ((31.0, "B5"), (31.75, "E5")):
     t = span(0.4)
     blip = np.sin(2 * np.pi * note(f) * t) * np.exp(-t / 0.07)
     put(fx, at, blip, 0.5)
     put(fx, at + 0.08, np.sin(2 * np.pi * note(f) * 1.335 * t) * np.exp(-t / 0.09), 0.5)
-for bar, k in ((13, 2), (14, 1)):
+for bar, k in ((15, 2), (16, 1)):
     t0 = bar * 2.0
     root, voicing = progression[k]
-    for b in range(4 if bar == 13 else 2):
+    for b in range(4 if bar == 15 else 2):
         put(drums, t0 + beat(b), kick(), 0.95)
         put(drums, t0 + beat(b + 0.5), hat(0.06), 0.28)
         if b % 2:
             put(drums, t0 + beat(b), clap(), 0.7)
-    for s in range(8 if bar == 13 else 4):
+    for s in range(8 if bar == 15 else 4):
         put(bass, t0 + s * BEAT / 2, env(np.tanh(1.6 * band(saw(note(root), 0.24), 30, 620)), 0.003, 0.16), 0.8)
     bright = [n[:-1] + str(int(n[-1]) + 1) for n in voicing]
-    put(synth, t0, chord(list(voicing) + bright, 2.0 if bar == 13 else 1.0, 1.2, 3600), 1.0)
+    put(synth, t0, chord(list(voicing) + bright, 2.0 if bar == 15 else 1.0, 1.2, 3600), 1.0)
 for i in range(8):
-    put(drums, 28.5 + i * 0.0625, snare(0.04), 0.2 + i * 0.05, -0.2)
+    put(drums, 32.5 + i * 0.0625, snare(0.04), 0.2 + i * 0.05, -0.2)
 
-# 29 s: the name. One hit for the icon, one for each line, and it rings out.
-put(fx, 29.0, boom(), 1.0)
-put(drums, 29.0, kick(1.5), 0.9)
-put(synth, 29.0, chord(["E2", "B2", "E3", "G3", "B3", "E4"], 4.0, 2.2, 3400), 1.25)
-put(bass, 29.0, env(band(saw(note("E1"), 4.0), 30, 300), 0.004, 1.3), 0.9)
-for at in (29.5, 30.0, 30.5):
+# 33 s: the name. One hit for the icon, one for each line, and it rings out.
+put(fx, 33.0, boom(), 1.0)
+put(drums, 33.0, kick(1.5), 0.9)
+put(synth, 33.0, chord(["E2", "B2", "E3", "G3", "B3", "E4"], 4.0, 2.2, 3400), 1.25)
+put(bass, 33.0, env(band(saw(note("E1"), 4.0), 30, 300), 0.004, 1.3), 0.9)
+for at in (33.5, 34.0, 34.5):
     put(drums, at, kick(1.2), 0.8)
     put(drums, at, clap(), 0.6)
 for i, n in enumerate(("E5", "G5", "B5", "E6")):
     t = span(1.6)
-    put(synth, 30.5 + i * 0.125, np.sin(2 * np.pi * note(n) * t) * np.exp(-t / 0.4), 0.22, (i - 1.5) * 0.3)
+    put(synth, 34.5 + i * 0.125, np.sin(2 * np.pi * note(n) * t) * np.exp(-t / 0.4), 0.22, (i - 1.5) * 0.3)
 
 # The kick ducks the bass and synths.
 duck = np.ones(N)
-for at in [2.0 * bar + beat(b) for bar in range(2, 12) for b in (0, 0.75, 1.5, 2, 2.75)] + [26 + b / 2 for b in range(6)]:
+for at in [2.0 * bar + beat(b) for bar in (2, 3, 4, 5, 8, 9, 10, 11, 12, 13) for b in (0, 0.75, 1.5, 2, 2.75)] + [30 + b / 2 for b in range(6)]:
     i = int(at * SR)
     d = 1 - 0.6 * np.exp(-span(0.3) / 0.09)
     duck[i : i + len(d)] = np.minimum(duck[i : i + len(d)], d[: N - i])
 bass *= duck[:, None]
 synth *= (0.35 + 0.65 * duck)[:, None]
+
+
+# The signal drops at 9 s: the band goes behind a wall, keeps time, and comes back at 11.
+gone = np.clip(np.minimum((np.arange(N) / SR - 9) / 0.03, (11 - np.arange(N) / SR) / 0.03), 0, 1)[:, None]
+for bus in (drums, bass, synth):
+    bus += gone * (band(bus, 20, 380) * 0.8 - bus)
 
 
 def room(x, seconds, gain):

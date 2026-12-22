@@ -31,10 +31,11 @@ describe('home page', () => {
     expect(body).toContain('Scorebug is free to download');
     expect(body).toContain('Team Streaming');
     expect(body).toContain('Apple');
-    expect(body).toContain('Scorebug Live · Volleyball streaming and scoring');
-    expect(body).toContain('Share one watch link');
+    expect(body).toContain('Scorebug Live · Volleyball streaming built for tournament day');
+    expect(body).toContain('One stream, all day');
+    expect(body).toContain('The signal drops. You stay on.');
     expect(body).toMatch(/YouTube and\s+Apple Watch\s+are optional/);
-    expect(body).toContain('Film on your iPhone');
+    expect(body).toContain('streams your volleyball team from an iPhone');
     expect(body).toMatch(/Apple Watch/);
     expect(body).toMatch(/YouTube/);
     // Google verification follows these links from the home page.
@@ -56,19 +57,20 @@ describe('home page', () => {
         'film.mp4',
         'film.jpg',
         'og-home.jpg',
-        'stream.mp4',
-        'stream.jpg',
+        ...['signal', 'between'].flatMap((name) => [`${name}.mp4`, `${name}.jpg`]),
+        'court.jpg',
+        'court@2x.jpg',
         'app.mp4',
         'app.jpg',
         'watch.webp',
         'watch.png',
-        ...['app-scorer', 'style-bar', 'style-lowerThird', 'style-setCard'].flatMap((name) =>
+        ...['style-bar', 'style-lowerThird', 'style-setCard'].flatMap((name) =>
           ['webp', 'jpg'].flatMap((ext) => [`${name}.${ext}`, `${name}@2x.${ext}`]),
         ),
       ]),
     );
     expect(body).toMatch(/<video[^>]*src="\/media\/film\.mp4"[^>]*muted[^>]*controls/);
-    expect(body).toMatch(/<video[^>]*src="\/media\/stream\.mp4"[^>]*muted/);
+    expect(body).toMatch(/<video[^>]*src="\/media\/signal\.mp4"[^>]*muted/);
     expect(body).toContain('content="https://scorebug.live/media/og-home.jpg"');
   });
 
@@ -259,26 +261,26 @@ it('serves the public pages even when SERVER_SECRET is missing', async () => {
 
 describe('media clips', () => {
   it('answers byte ranges, which Safari needs to play video', async () => {
-    const whole = await get('/media/stream.mp4');
+    const whole = await get('/media/signal.mp4');
     expect(whole.status).toBe(200);
     expect(whole.headers.get('accept-ranges')).toBe('bytes');
     const size = (await whole.arrayBuffer()).byteLength;
     expect(size).toBeGreaterThan(1000);
 
-    const first = await SELF.fetch('https://scorebug.live/media/stream.mp4', {
+    const first = await SELF.fetch('https://scorebug.live/media/signal.mp4', {
       headers: { Range: 'bytes=0-1' },
     });
     expect(first.status).toBe(206);
     expect(first.headers.get('content-range')).toBe(`bytes 0-1/${size}`);
     expect((await first.arrayBuffer()).byteLength).toBe(2);
 
-    const open = await SELF.fetch('https://scorebug.live/media/stream.mp4', {
+    const open = await SELF.fetch('https://scorebug.live/media/signal.mp4', {
       headers: { Range: 'bytes=100-' },
     });
     expect(open.headers.get('content-range')).toBe(`bytes 100-${size - 1}/${size}`);
     await open.arrayBuffer();
 
-    const past = await SELF.fetch('https://scorebug.live/media/stream.mp4', {
+    const past = await SELF.fetch('https://scorebug.live/media/signal.mp4', {
       headers: { Range: `bytes=${size}-` },
     });
     expect(past.status).toBe(416);

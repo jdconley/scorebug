@@ -1,9 +1,9 @@
 [
-  { "shot": "live", "title": "Stream live volleyball", "line": "Your team’s score stays on the video" },
-  { "shot": "scorer", "title": "Tap to score", "line": "Use a second phone or Apple Watch" },
-  { "shot": "home", "title": "One link all season", "line": "Share the schedule and live stream" },
-  { "shot": "camera", "title": "Keep a clean recording", "line": "Save each match to Photos without the score" },
-  { "shot": "new-match", "title": "Your team colors", "line": "Make both teams easy to spot" },
-  { "shot": "styles", "title": "Pick a scoreboard", "line": "Choose from three layouts" },
-  { "shot": "set-point", "title": "Check the final point", "line": "Confirm the set or undo the last tap" }
+  { "shot": "live", "title": "Built for tournament day", "line": "One stream all day, even when the signal drops" },
+  { "shot": "home", "title": "One link all season", "line": "Families watch every match in a browser" },
+  { "shot": "scorer", "title": "One person runs it", "line": "Score from a second phone or Apple Watch" },
+  { "shot": "camera", "title": "Every match saves itself", "line": "In Photos, without the scoreboard" },
+  { "shot": "new-match", "title": "Set up the whole day", "line": "Add matches yourself or ask your AI agent" },
+  { "shot": "set-point", "title": "Never end a set by accident", "line": "Confirm the final point or undo it" },
+  { "shot": "styles", "title": "Pick a scoreboard", "line": "Three looks in your team colors" }
 ]

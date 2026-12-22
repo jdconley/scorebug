@@ -4,6 +4,9 @@ import { Ball } from './ball.js';
 
 const MARK = '<img src="assets/icon.png" alt="">SCOREBUG <b>LIVE</b>';
 const FREE = 'Free on the App Store';
+const LINE = 'One stream all day. It stays on when the signal doesn’t.';
+const status = (label, color, size, x, y) =>
+  `<div class="health" style="font-size:${size}px;left:${x}px;top:${y}px"><b>LIVE</b>7:34:41<i style="background:${color}"></i>${label}</div>`;
 const text = (html, x, y, size, cls = 't') =>
   `<div class="${cls}" style="font-size:${size}px;top:${y}px;${x === null ? '' : `left:${x}px`}">${html}</div>`;
 const phone = (cx, cy, w, turn = 'rotateY(-14deg) rotateX(7deg) rotateZ(-3deg)') => {
@@ -23,19 +26,34 @@ const CARDS = {
     1080,
     '<img src="assets/icon.png" alt="" style="left:190px;top:190px;width:700px;border-radius:157px;box-shadow:0 40px 90px rgba(0,0,0,.6)">',
   ],
-  'post-grandma-4x5': [
+  'post-signal-4x5': [
     1080,
     1350,
-    text('GRANDMA’S<br><span class="or">800 MILES</span><br>AWAY.', 70, 70, 222) +
-      text('SHE’S NOT<br>MISSING<br><span class="red">A POINT.</span>', 70, 700, 150) +
-      `<div style="left:70px;top:1210px">${mark(64)}</div>`,
-    [850, 880, 165, 2.1],
+    text('THE GYM’S<br>SIGNAL<br>DROPS.', 70, 70, 222) +
+      text('YOUR STREAM<br><span class="or">STAYS ON.</span>', 70, 740, 178) +
+      status('No signal', '#ff453a', 42, 70, 1100) +
+      `<div style="left:70px;top:1220px">${mark(64)}</div>`,
+    [850, 560, 165, 2.1],
+  ],
+  'post-corner-1x1': [
+    1080,
+    1080,
+    text('MIC’S OFF. <span class="or">SHOW’S ON.</span>', null, 76, 122, 't c') +
+      '<img src="assets/break/072.jpg" alt="" style="left:40px;top:222px;width:1000px;border-radius:28px;box-shadow:0 0 0 3px #2a3038,0 40px 90px rgba(0,0,0,.6)">' +
+      text(
+        'What families see between matches.<br>Yes, it can hit the corner.',
+        null,
+        820,
+        40,
+        'sub c',
+      ) +
+      center(mark(58), 962, 58),
   ],
   'post-launch-1x1': [
     1080,
     1080,
     center('<span class="tag">NOW ON THE APP STORE</span>', 70, 52) +
-      text('LIVE VOLLEYBALL.<br><span class="or">SCORE ON SCREEN.</span>', null, 186, 144, 't c') +
+      text('BUILT FOR<br><span class="or">TOURNAMENT DAY.</span>', null, 186, 144, 't c') +
       phone(540, 705, 920) +
       center(mark(58), 972, 58),
   ],
@@ -43,13 +61,7 @@ const CARDS = {
     1080,
     1920,
     center('<span class="tag">NOW ON THE APP STORE</span>', 290, 60) +
-      text(
-        'LIVE<br>VOLLEYBALL.<br><span class="or">SCORE ON<br>SCREEN.</span>',
-        null,
-        420,
-        188,
-        't c',
-      ) +
+      text('BUILT FOR<br>TOURNAMENT<br><span class="or">DAY.</span>', null, 420, 188, 't c') +
       phone(540, 1375, 940) +
       center(mark(72), 1660, 72),
   ],
@@ -57,45 +69,44 @@ const CARDS = {
     1200,
     630,
     `<div style="left:64px;top:56px">${mark(50)}</div>` +
-      text('LIVE VOLLEYBALL.<br><span class="or">SCORE ON SCREEN.</span>', 64, 160, 124) +
-      text('One link. Every match. All season.', 66, 432, 32, 'sub') +
-      text(FREE, 66, 490, 32, 'sub') +
+      text('BUILT FOR<br><span class="or">TOURNAMENT DAY.</span>', 64, 160, 124) +
+      text('One stream all day. It stays on<br>when the signal doesn’t.', 66, 418, 32, 'sub') +
+      text(FREE, 66, 526, 32, 'sub') +
       phone(925, 505, 520, 'rotateY(-22deg) rotateX(8deg) rotateZ(-4deg)'),
   ],
   'youtube-thumbnail': [
     1280,
     720,
-    text('GRANDMA’S 800 MILES AWAY.', 56, 58, 92, 't or') +
-      text('SHE’S NOT<br>MISSING<br><span class="red">A POINT.</span>', 56, 168, 180),
-    [1010, 420, 190, 2.1],
+    text('THREE MATCHES.<br>BAD SIGNAL.<br><span class="or">ONE STREAM.</span>', 56, 92, 184),
+    [1090, 520, 140, 2.1],
   ],
   'x-header-1500x500': [
     1500,
     500,
-    text('LIVE VOLLEYBALL.<br><span class="or">SCORE ON SCREEN.</span>', 440, 128, 110) +
-      text(`${FREE} · scorebug.live`, 444, 352, 30, 'sub'),
+    text('BUILT FOR<br><span class="or">TOURNAMENT DAY.</span>', 440, 128, 110) +
+      text(LINE, 444, 352, 30, 'sub'),
     [1290, 250, 105, 2.1],
   ],
   'youtube-banner-2560x1440': [
     2560,
     1440,
-    text('LIVE VOLLEYBALL.<br><span class="or">SCORE ON SCREEN.</span>', 530, 570, 140) +
-      text(`${FREE} · scorebug.live`, 535, 850, 36, 'sub') +
+    text('BUILT FOR<br><span class="or">TOURNAMENT DAY.</span>', 530, 570, 140) +
+      text(LINE, 535, 850, 36, 'sub') +
       bug(1570, 600, 460),
     [2290, 720, 170, 2.1],
   ],
   'facebook-cover-1640x624': [
     1640,
     624,
-    text('LIVE VOLLEYBALL.<br><span class="or">SCORE ON SCREEN.</span>', 250, 176, 116) +
-      text(`${FREE} · scorebug.live`, 254, 414, 32, 'sub') +
+    text('BUILT FOR<br><span class="or">TOURNAMENT DAY.</span>', 250, 176, 116) +
+      text(LINE, 254, 414, 32, 'sub') +
       bug(1050, 200, 350),
   ],
   'linkedin-cover-2256x382': [
     2256,
     382,
-    text('LIVE VOLLEYBALL. <span class="or">SCORE ON SCREEN.</span>', 560, 104, 100) +
-      text(`${FREE} · scorebug.live`, 564, 226, 34, 'sub'),
+    text('BUILT FOR <span class="or">TOURNAMENT DAY.</span>', 560, 104, 100) +
+      text(LINE, 564, 226, 34, 'sub'),
     [2090, 191, 110, 2.1],
   ],
 };
