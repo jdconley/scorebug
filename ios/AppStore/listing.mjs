@@ -1,7 +1,7 @@
 // node ios/AppStore/listing.mjs [--dry-run] [--copy-only]
 // Puts listing.json and the answers below into App Store Connect for the version in
-// "Prepare for Submission": name, subtitle, categories, URLs, description, keywords, copyright,
-// price (free), availability and App Review details. Idempotent.
+// "Prepare for Submission": name, subtitle, categories, URLs, description, What's New, keywords,
+// copyright, price (free), availability and App Review details. Idempotent.
 // Screenshots, the preview and the privacy label are separate (see README.md).
 import { readFileSync } from 'node:fs';
 import { asc } from './asc.mjs';
@@ -12,7 +12,7 @@ const dryRun = process.argv.includes('--dry-run');
 if (process.argv.slice(2).some(arg => !['--copy-only', '--dry-run'].includes(arg)))
   throw new Error('usage: listing.mjs [--copy-only] [--dry-run]');
 const copyOnly = process.argv.includes('--copy-only');
-for (const [key, max] of Object.entries({ name: 30, subtitle: 30, promotionalText: 170, description: 4000, keywords: 100 })) {
+for (const [key, max] of Object.entries({ name: 30, subtitle: 30, promotionalText: 170, whatsNew: 4000, description: 4000, keywords: 100 })) {
   const value = listing[key]?.trim();
   if (!value || (key === 'keywords' ? Buffer.byteLength(value) : [...value].length) > max)
     throw new Error(`Check ${key} (limit ${max})`);
@@ -50,6 +50,7 @@ if (!copyOnly) await call('PATCH', `/v1/appStoreVersions/${version.id}`, { data:
 const loc = (await one(`/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`)).find((l) => l.attributes.locale === 'en-US');
 await call('PATCH', `/v1/appStoreVersionLocalizations/${loc.id}`, { data: { type: 'appStoreVersionLocalizations', id: loc.id, attributes: {
   description: listing.description, keywords: listing.keywords, promotionalText: listing.promotionalText,
+  whatsNew: listing.whatsNew,
   supportUrl: listing.supportUrl, marketingUrl: listing.marketingUrl,
 } } });
 
