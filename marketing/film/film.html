@@ -15,9 +15,11 @@
         <div id="gym"><img src="assets/gym.jpg" alt="" /></div>
         <div id="gym-shade"></div>
         <img id="bug" alt="" />
-        <img id="style" alt="" />
-        <div id="live"><i></i>LIVE</div>
       </section>
+
+      <section id="s-break"><canvas id="break" width="1920" height="1080"></canvas></section>
+
+      <section id="s-save"></section>
 
       <section id="s-phone">
         <div id="phone" class="device">
@@ -25,40 +27,45 @@
         </div>
       </section>
 
-      <section id="s-split">
-        <div class="half blue"><span>WILDCATS</span><em id="home">23</em></div>
-        <div class="half orange"><span>MUSTANGS</span><em id="away">20</em></div>
-        <b class="ripple" id="ripple"></b>
-      </section>
-
       <section id="s-watch">
         <div id="watch">
           <i class="band top"></i><i class="band bottom"></i><i class="crown"></i>
           <div class="case">
             <div class="face">
-              <div class="bar">
-                <span class="round"
-                  ><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg
-                ></span>
-                <span class="time">9:41<small>Set 1</small></span>
-                <span class="round"
-                  ><svg viewBox="0 0 24 24" class="dots">
-                    <circle cx="5" cy="12" r="2" />
-                    <circle cx="12" cy="12" r="2" />
-                    <circle cx="19" cy="12" r="2" /></svg
-                ></span>
+              <div class="page" id="page-score">
+                <div class="bar">
+                  <span class="round"
+                    ><svg viewBox="0 0 24 24">
+                      <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg
+                  ></span>
+                  <span class="time">9:41<small>Set 1</small></span>
+                  <span class="round"
+                    ><svg viewBox="0 0 24 24" class="dots">
+                      <circle cx="5" cy="12" r="2" />
+                      <circle cx="12" cy="12" r="2" />
+                      <circle cx="19" cy="12" r="2" /></svg
+                  ></span>
+                </div>
+                <div class="tile blue"><span>WILDCATS</span><em id="wrist">23</em></div>
+                <div class="tile orange"><span>MUSTANGS</span><em>20</em></div>
+                <div class="foot">Live ›</div>
               </div>
-              <div class="tile blue"><span>WILDCATS</span><em>24</em></div>
-              <div class="tile orange"><span>MUSTANGS</span><em>22</em></div>
-              <div class="foot">Live ›</div>
+              <div class="page" id="page-stream">
+                <div class="head"><b>Stream</b><span>9:41</span></div>
+                <div class="shot"><img src="assets/gym.jpg" alt="" /><i>1s ago</i></div>
+                <div class="health"><i></i>Good<b>LIVE</b></div>
+                <p><small>Quality</small>1080p · 6 Mbps</p>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <section id="s-link">
-        <div id="pill"><i></i><span id="url"></span><u></u></div>
-        <div id="devices"></div>
+      <section id="s-agent">
+        <div id="ask">
+          <small>To your AI agent</small>
+          <p></p>
+        </div>
       </section>
 
       <canvas id="confetti"></canvas>
@@ -80,6 +87,7 @@
         <div id="offer">YOUR FIRST STREAM IS FREE</div>
         <div id="cta"><span>Free on the App Store</span><span>scorebug.live</span></div>
       </section>
+      <div id="status"><b>LIVE</b><span id="clock"></span><i></i><span id="health"></span></div>
       <div id="flash"></div>
     </div>
     <script type="module" src="film.js"></script>

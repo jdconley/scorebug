@@ -1,11 +1,19 @@
 # Scorebug Live
 
-Stream volleyball with the score on screen. Give families one [scorebug.live](https://scorebug.live)
-link to bookmark for the schedule, live video and scores. Anyone with the link can watch.
+Volleyball streaming built for tournament day. Start one stream in the morning and it runs through
+every match, even when the gym's signal drops. Families keep one
+[scorebug.live](https://scorebug.live) link all season.
 
-Film from an iPhone or iPad and save a clean recording of each match to Photos. Keep score
-on the camera device, a paired Apple Watch or a second phone. A team owner can connect a
-YouTube channel to broadcast publicly there too.
+- **One stream, all day.** It outlives matches, dropped signals and a change of camera phone, for up
+  to 14 hours. Viewers never reload.
+- **The signal drops, you stay on.** The iPhone resends what the network loses and lowers the
+  quality. Without a camera, the server holds the picture, keeps the score going and waits.
+- **Mic's off, show's on.** Between matches the camera and sound go off, and viewers get the next
+  match over original screensavers. The volleyball can hit the corner.
+- **Every match saves itself** to Photos as its own video, with no scoreboard, connected or not.
+- **One person can run it** from an iPhone on a tripod and an Apple Watch, or with a second phone.
+- **Paste the link, get the schedule.** An AI agent adds your matches through
+  [scorebug.live/mcp](https://scorebug.live/mcp).
 
 ## Status
 

@@ -49,7 +49,7 @@ struct WelcomeView: View {
                     .lineLimit(1).minimumScaleFactor(0.55)
                     .accessibilityLabel("Scorebug Live")
                     .accessibilityAddTraits(.isHeader)
-                Text("Stream volleyball with the score on screen. Share one link for every match your team plays.")
+                Text("Stream volleyball for the whole tournament day. One link for every match.")
                     .font(.body).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }

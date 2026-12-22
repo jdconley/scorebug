@@ -42,7 +42,7 @@ share card with [og-team-card.py](../../scripts/og-team-card.py) using its setup
       resolve that assignment with Support before enrollment. Never transfer ownership to a minor.
 - [ ] Verify [content rights and moderation](https://developer.apple.com/app-store/review/guidelines/#user-generated-content).
       Assign staff to monitor /admin and support email during streams. Check viewer reports,
-      stream termination, account suspension and restoration. Reports have no automatic alerts.
+      stream termination, account suspension and restoration. Reports email the owner.
       Confirm the policy for responding to reports and handling appeals and age corrections.
 - [ ] Review the published [App Privacy answers](https://developer.apple.com/app-store/app-privacy-details/)
       against [PrivacyInfo.xcprivacy](../Resources/PrivacyInfo.xcprivacy) and the privacy policy.
@@ -56,6 +56,8 @@ share card with [og-team-card.py](../../scripts/og-team-card.py) using its setup
       `https://apps.apple.com/us/app/id6835267544` and verify the home, invite and join buttons.
 
 ## Draft copy
+
+What to say, and in what order, comes from [marketing/message.md](../../marketing/message.md).
 
 [listing.json](listing.json) and [review-notes.txt](review-notes.txt) are the source for the
 English listing and review instructions. No demo login is needed. The scripts use the
@@ -89,7 +91,7 @@ swift ios/AppStore/frame.swift /tmp/raw-ipad ios/AppStore/screenshots ipad
 n=1; for s in score setpoint swap; do cp /tmp/raw-watch/$s.png ios/AppStore/screenshots/watch-$n.png; n=$((n+1)); done
 ios/AppStore/preview.sh <iphone-17-pro-max-udid> ios/AppStore/preview
 ios/AppStore/creative.sh ios/AppStore/creative
-scripts/build-site-media.sh /tmp/raw-iphone /tmp/raw-watch ios/AppStore/preview/iphone-preview.mp4
+scripts/build-site-media.sh /tmp/raw-watch ios/AppStore/preview/iphone-preview.mp4
 node ios/AppStore/check-media.mjs
 ```
 

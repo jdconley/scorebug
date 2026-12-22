@@ -329,9 +329,9 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
   return html`<div class="hero">
       <h1>Simple team &amp; club pricing</h1>
       <p class="lede">
-        Scoring, schedules, Apple Watch, local Photos recording, and your public watch link are
-        free. Upgrade for all-day live streaming — families always watch free. Available in the
-        United States (USD).
+        Stream every match of a tournament day on one pass, and every family watches free. Scoring,
+        schedules, Apple Watch and saving matches to Photos cost nothing. Available in the United
+        States (USD).
       </p>
       ${
         !configured
@@ -364,8 +364,8 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
         <ul class="features">
           <li>Live scorebug scoring &amp; match schedules</li>
           <li>Apple Watch remote scoring</li>
-          <li>Local Photos recordings on your iPhone</li>
-          <li>Unlisted public watch link</li>
+          <li>Every match saved to Photos</li>
+          <li>One watch link, all season</li>
           <li>1 free 720p trial stream (up to 6 hours)</li>
         </ul>
         ${
@@ -393,7 +393,7 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
           <p class="price-alt">Or $69.99/yr billed yearly</p>
         </div>
         <ul class="features">
-          <li>720p30 live streaming with scorebug overlay</li>
+          <li>All-day 720p30 streams, up to 14 hours</li>
           <li>Covers up to 3 teams (rolling 90 days)</li>
           <li>1 live stream at a time</li>
           <li>Optional YouTube Live simulcast</li>
@@ -425,7 +425,7 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
           <p class="price-alt">Or $129.99/yr billed yearly</p>
         </div>
         <ul class="features">
-          <li>Crisp 1080p30 Full HD live streaming</li>
+          <li>All-day 1080p30 streams, up to 14 hours</li>
           <li>Covers up to 3 teams (rolling 90 days)</li>
           <li>1 live stream at a time</li>
           <li>Optional YouTube Live simulcast</li>
@@ -454,7 +454,7 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
         </div>
         <p class="price-alt">Built for small clubs &amp; multi-team programs</p>
         <ul class="features">
-          <li>720p30 live streaming</li>
+          <li>All-day 720p30 streams, up to 14 hours</li>
           <li>Up to 5 concurrent live streams</li>
           <li>Up to 10 active teams</li>
           <li>Families &amp; fans watch free</li>
@@ -471,7 +471,7 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
         </div>
         <p class="price-alt">Full 1080p across 5 simultaneous courts</p>
         <ul class="features">
-          <li>1080p30 Full HD live streaming</li>
+          <li>All-day 1080p30 streams, up to 14 hours</li>
           <li>Up to 5 concurrent live streams</li>
           <li>Up to 10 active teams</li>
           <li>Families &amp; fans watch free</li>
@@ -488,7 +488,7 @@ function pricingContent(c: Context<AppEnv>, configured: boolean) {
         </div>
         <p class="price-alt">Full tournament &amp; club-wide coverage</p>
         <ul class="features">
-          <li>1080p30 Full HD live streaming</li>
+          <li>All-day 1080p30 streams, up to 14 hours</li>
           <li>Up to 10 concurrent live streams</li>
           <li>Unlimited teams (up to 100 active)</li>
           <li>Families &amp; fans watch free</li>

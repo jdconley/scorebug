@@ -85,6 +85,198 @@ canvas {
 .line > span {
   display: inline-block;
 }
+.red {
+  color: var(--live);
+}
+.or {
+  color: #ff8a3d;
+}
+.center {
+  text-align: center;
+  transform-origin: 50% 50%;
+}
+.shadow {
+  text-shadow: 0 0.03em 0.25em rgba(0, 0, 0, 0.55);
+}
+
+#gym {
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+#gym img {
+  display: block;
+  width: 1672px;
+  height: 941px;
+}
+/* The app's own status pill. Its clock runs through the whole film: one stream, all day. */
+#status {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.3em 0.75em 0.3em 0.3em;
+  border-radius: 0.62em;
+  background: rgba(11, 13, 16, 0.82);
+  font: 600 40px/1 system-ui;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#status b {
+  padding: 0.34em 0.5em;
+  border-radius: 0.38em;
+  background: var(--live);
+  letter-spacing: 0.05em;
+}
+#status i {
+  width: 0.36em;
+  height: 0.36em;
+  margin-right: -0.2em;
+  border-radius: 50%;
+}
+
+.clip,
+.match {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  background: #171b21;
+  box-shadow: 0 calc(var(--u) * 24) calc(var(--u) * 60) rgba(0, 0, 0, 0.45);
+}
+.clip {
+  overflow: hidden;
+  gap: calc(var(--u) * 34);
+  border-radius: calc(var(--u) * 30);
+}
+.clip .thumb {
+  flex: none;
+  position: relative;
+  height: 100%;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+}
+.clip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.clip .thumb i {
+  position: absolute;
+  right: 6%;
+  bottom: 9%;
+  font: 600 calc(var(--u) * 24) / 1 system-ui;
+  text-shadow: 0 0 6px #000;
+}
+.clip p,
+.match p {
+  white-space: nowrap;
+  line-height: 1.06;
+}
+.clip small {
+  display: block;
+  margin-bottom: 0.3em;
+  font: 500 0.52em/1 system-ui;
+  color: #aeb4bd;
+}
+.match {
+  border-radius: calc(var(--u) * 26);
+}
+.match time {
+  font: 600 0.62em/1 system-ui;
+  color: #aeb4bd;
+}
+.match p {
+  padding-left: 0.32em;
+  border-left: 0.12em solid var(--c);
+}
+.match small {
+  margin-left: auto;
+  font: 500 0.5em/1 system-ui;
+  color: #aeb4bd;
+}
+#ask {
+  font: 500 44px/1.3 system-ui;
+}
+#ask small {
+  display: block;
+  margin: 0 0 0.5em 1em;
+  font-size: 0.7em;
+  color: #aeb4bd;
+}
+#ask p {
+  padding: 0.7em 0.95em;
+  border-radius: 0.9em;
+  background: var(--blue);
+}
+#ask u {
+  text-underline-offset: 0.16em;
+}
+
+#s-phone,
+#s-watch {
+  perspective: calc(var(--u) * 2200);
+}
+.device {
+  background: #000;
+  box-shadow:
+    0 0 0 calc(var(--k) * 10) #14171b,
+    0 0 0 calc(var(--k) * 15) #59616c,
+    0 calc(var(--k) * 60) calc(var(--k) * 120) rgba(0, 0, 0, 0.6);
+}
+#phone {
+  width: calc(var(--k) * 1920);
+  height: calc(var(--k) * 886);
+  border-radius: calc(var(--k) * 110);
+  transform-style: preserve-3d;
+}
+#app {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+#tap {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  border: calc(var(--u) * 8) solid #fff;
+}
+
+.blue {
+  left: -45%;
+  bottom: -50%;
+  background: radial-gradient(closest-side, #1d4ed8, transparent);
+}
+.glow.orange {
+  right: -45%;
+  top: -50%;
+  background: radial-gradient(closest-side, #9a4208, transparent);
+}
+#lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#lines line {
+  stroke: #fff;
+  stroke-opacity: 0.13;
+}
+
+/* Kinetic type: each line rises out of its own mask. */
+.block {
+  position: absolute;
+  transform-origin: 0 50%;
+}
+.line {
+  display: block;
+  overflow: hidden;
+  padding: 0.02em 0.06em 0.05em;
+  margin: 0 -0.06em;
+  white-space: nowrap;
+  line-height: 0.92;
+}
+.line > span {
+  display: inline-block;
+}
 .pill .line {
   width: max-content;
   margin: 0 auto;
@@ -116,21 +308,106 @@ canvas {
   width: 1672px;
   height: 941px;
 }
-#live {
+/* The app's own status pill. Its clock runs through the whole film: one stream, all day. */
+#status {
   display: flex;
   align-items: center;
-  gap: 0.3em;
-  padding: 0.28em 0.5em 0.24em;
-  border-radius: 0.28em;
-  background: var(--live);
-  letter-spacing: 0.06em;
-  line-height: 1;
+  gap: 0.5em;
+  padding: 0.3em 0.75em 0.3em 0.3em;
+  border-radius: 0.62em;
+  background: rgba(11, 13, 16, 0.82);
+  font: 600 40px/1 system-ui;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-#live i {
-  width: 0.42em;
-  height: 0.42em;
+#status b {
+  padding: 0.34em 0.5em;
+  border-radius: 0.38em;
+  background: var(--live);
+  letter-spacing: 0.05em;
+}
+#status i {
+  width: 0.36em;
+  height: 0.36em;
+  margin-right: -0.2em;
   border-radius: 50%;
-  background: #fff;
+}
+
+.clip,
+.match {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  background: #171b21;
+  box-shadow: 0 calc(var(--u) * 24) calc(var(--u) * 60) rgba(0, 0, 0, 0.45);
+}
+.clip {
+  overflow: hidden;
+  gap: calc(var(--u) * 34);
+  border-radius: calc(var(--u) * 30);
+}
+.clip .thumb {
+  flex: none;
+  position: relative;
+  height: 100%;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+}
+.clip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.clip .thumb i {
+  position: absolute;
+  right: 6%;
+  bottom: 9%;
+  font: 600 calc(var(--u) * 24) / 1 system-ui;
+  text-shadow: 0 0 6px #000;
+}
+.clip p,
+.match p {
+  white-space: nowrap;
+  line-height: 1.06;
+}
+.clip small {
+  display: block;
+  margin-bottom: 0.3em;
+  font: 500 0.52em/1 system-ui;
+  color: #aeb4bd;
+}
+.match {
+  border-radius: calc(var(--u) * 26);
+}
+.match time {
+  font: 600 0.62em/1 system-ui;
+  color: #aeb4bd;
+}
+.match p {
+  padding-left: 0.32em;
+  border-left: 0.12em solid var(--c);
+}
+.match small {
+  margin-left: auto;
+  font: 500 0.5em/1 system-ui;
+  color: #aeb4bd;
+}
+#ask {
+  font: 500 44px/1.3 system-ui;
+}
+#ask small {
+  display: block;
+  margin: 0 0 0.5em 1em;
+  font-size: 0.7em;
+  color: #aeb4bd;
+}
+#ask p {
+  padding: 0.7em 0.95em;
+  border-radius: 0.9em;
+  background: var(--blue);
+}
+#ask u {
+  text-underline-offset: 0.16em;
 }
 
 #s-phone,
@@ -155,8 +432,7 @@ canvas {
   height: 100%;
   border-radius: inherit;
 }
-#tap,
-.ripple {
+#tap {
   position: absolute;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.22);
@@ -230,6 +506,69 @@ canvas {
 .band.bottom {
   top: 88%;
 }
+.face .page {
+  position: absolute;
+  inset: 0;
+}
+#page-stream {
+  padding: calc(var(--k) * 46) calc(var(--k) * 34);
+  font: 600 calc(var(--k) * 40) / 1.2 system-ui;
+}
+#page-stream .head {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 calc(var(--k) * 34) calc(var(--k) * 16);
+}
+#page-stream .head span {
+  font-weight: 500;
+}
+#page-stream .shot {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 16/9;
+  border-radius: calc(var(--k) * 28);
+}
+#page-stream img {
+  width: 100%;
+}
+#page-stream .shot i {
+  position: absolute;
+  left: calc(var(--k) * 12);
+  bottom: calc(var(--k) * 12);
+  padding: 0.12em 0.55em;
+  border-radius: 1em;
+  background: rgba(0, 0, 0, 0.6);
+  font-style: normal;
+  font-size: calc(var(--k) * 25);
+}
+#page-stream .health {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  margin-top: 0.35em;
+  font-weight: 700;
+}
+#page-stream .health i {
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 50%;
+  background: #34c759;
+}
+#page-stream .health b {
+  margin-left: auto;
+  font-size: 0.65em;
+  color: #ff453a;
+}
+#page-stream p {
+  margin-top: 0.2em;
+  font-size: 0.86em;
+}
+#page-stream small {
+  display: block;
+  font-size: 0.78em;
+  font-weight: 400;
+  color: #8a8a8e;
+}
 .face .bar {
   display: flex;
   align-items: center;
@@ -286,65 +625,6 @@ canvas {
   text-align: center;
   font: 500 calc(var(--k) * 27) / 1 system-ui;
   color: #aeb4bd;
-}
-
-#pill {
-  display: flex;
-  align-items: center;
-  gap: 0.35em;
-  padding: 0.34em 0.6em 0.36em;
-  border-radius: 0.34em;
-  background: #f2f4f7;
-  color: #0b0d10;
-  white-space: nowrap;
-  font: 600 100px/1 system-ui;
-  letter-spacing: -0.02em;
-  box-shadow: 0 0.4em 1.2em rgba(0, 0, 0, 0.5);
-}
-#pill i {
-  width: 0.5em;
-  height: 0.5em;
-  border-radius: 50%;
-  background: var(--live);
-}
-#pill u {
-  width: 0.06em;
-  height: 1em;
-  background: var(--blue);
-}
-.watcher {
-  position: absolute;
-}
-.watcher .screen {
-  position: relative;
-  overflow: hidden;
-  background: #000;
-  box-shadow:
-    0 0 0 calc(var(--u) * 9) #14171b,
-    0 0 0 calc(var(--u) * 12) #59616c,
-    0 calc(var(--u) * 40) calc(var(--u) * 80) rgba(0, 0, 0, 0.55);
-}
-.watcher .screen img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-.watcher.laptop::after {
-  content: '';
-  position: absolute;
-  left: -9%;
-  right: -9%;
-  top: calc(var(--sh) + var(--u) * 10);
-  height: calc(var(--u) * 20);
-  border-radius: 0 0 calc(var(--u) * 20) calc(var(--u) * 20);
-  background: linear-gradient(#8f969f, #4a5058);
-}
-.watcher p {
-  margin-top: calc(var(--u) * 46);
-  text-align: center;
-  white-space: nowrap;
-  font-size: calc(var(--u) * var(--label));
 }
 
 #chat {

@@ -87,24 +87,9 @@ const STYLE = raw(`${TOKENS}
   figure img, figure video { display: block; width: 100%; height: auto; border-radius: 16px;
     border: 1px solid var(--line); background: var(--surface); }
   figcaption { margin-top: 8px; font-size: 15px; color: var(--secondary); }
-  .phones { display: flex; justify-content: center; align-items: flex-end; gap: 14px; margin: 16px 0 4px; }
-  .phones img { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
-  .phones .phone { flex: 0 1 220px; } .phones .phone img { border-radius: 26px; }
-  .phones .watch { flex: 0 1 150px; } .phones .watch img { border-radius: 34px; }
-  ol.steps .shot { margin-top: 14px; }
-  ol.steps .shot img, ol.steps .shot video { display: block; width: 100%; height: auto;
-    border-radius: 12px; border: 1px solid var(--line); }
   .styles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
     margin: 16px 0 8px; }
   .styles figure { margin: 0; } .styles img { border-radius: 10px; }
-  ol.steps { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 12px; }
-  ol.steps li { display: flex; gap: 16px; align-items: flex-start; margin: 0; padding: 18px;
-    min-width: 0;
-    background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
-  ol.steps li > div { flex: 1; min-width: 0; }
-  ol.steps .n { flex: none; width: 40px; font: 700 40px/0.9 var(--display); color: var(--secondary); }
-  ol.steps h3 { margin: 0 0 4px; font-size: 24px; text-transform: uppercase; }
-  ol.steps p { margin: 0; color: var(--muted); }
   .code { display: inline-block; margin: 4px 0 8px; padding: 10px 16px; border-radius: 12px;
     background: var(--raised); border: 1px solid var(--line);
     font: 700 38px/1 var(--display); letter-spacing: 0.14em; }
@@ -131,6 +116,61 @@ const STYLE = raw(`${TOKENS}
     .hero .actions { flex-direction: column; margin: 20px 0 24px; }
     .hero video { width: 100vw; margin-left: -20px; border-radius: 0; border-width: 1px 0; }
     header.site .brand img { display: none; }
+  }
+
+  /* One tournament day on one stream: the red line runs through everything that happens. */
+  .full { width: min(1120px, 100vw - 40px); margin-left: 50%; transform: translateX(-50%); }
+  .full > h2, .feature h2 { font-size: clamp(34px, 5vw, 52px); line-height: 1; margin: 0 0 14px; text-wrap: balance; }
+  .full > p { max-width: 44em; color: var(--muted); }
+  .more { margin-bottom: 64px; }
+  @media (min-width: 860px) { .full .styles { gap: 20px; } .full .actions { grid-template-columns: 330px 220px; justify-content: start; } }
+  .day { margin-bottom: 88px; }
+  .day ol { list-style: none; margin: 26px 0 0; padding: 0; display: grid; }
+  .day li { position: relative; margin: 0; padding: 0 0 22px 34px; line-height: 1.35; color: var(--muted); }
+  .day li::before { content: ""; position: absolute; left: 6px; top: 8px; bottom: -8px; width: 4px; background: var(--live); }
+  .day li::after { content: ""; position: absolute; left: 0; top: 4px; width: 16px; height: 16px;
+    border-radius: 50%; background: var(--ground); border: 4px solid var(--live); }
+  .day li:last-child::before { display: none; }
+  .day li.off::after { border-color: var(--secondary); }
+  .day time { display: block; font-size: 14px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+  .day strong { display: block; color: var(--text); font: 700 24px/1.1 var(--display); }
+  .day li span { font-size: 15px; }
+  @media (min-width: 860px) {
+    .day ol { grid-template-columns: repeat(7, 1fr); }
+    .day li { padding: 34px 18px 0 0; }
+    .day li::before { left: 0; right: 0; top: 6px; bottom: auto; width: auto; height: 4px; }
+    .day li::after { top: 0; }
+  }
+  .feature { display: grid; gap: 22px; align-items: center; margin-bottom: 72px; }
+  .feature p { color: var(--muted); font-size: 18px; margin: 0; max-width: 34em; }
+  .feature p + p { margin-top: 12px; }
+  .feature video { display: block; width: 100%; height: auto; border-radius: 18px;
+    border: 1px solid var(--line); background: var(--surface); }
+  @media (min-width: 860px) {
+    .feature { grid-template-columns: 5fr 7fr; gap: 56px; margin-bottom: 104px; }
+    .feature.flip > div:first-child { order: 2; }
+    .feature.flip { grid-template-columns: 7fr 5fr; }
+  }
+  .rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .rows li { display: flex; align-items: center; gap: 16px; margin: 0; overflow: hidden; min-height: 68px;
+    padding: 0 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+  .rows strong { font: 700 25px/1.1 var(--display); border-left: 4px solid var(--c); padding-left: 12px; }
+  .rows time { width: 48px; color: var(--secondary); font-size: 16px; font-variant-numeric: tabular-nums; }
+  .rows span { margin-left: auto; color: var(--secondary); font-size: 15px; white-space: nowrap; }
+  .rows.clips li { padding: 0 18px 0 0; }
+  .rows.clips img { flex: none; width: 150px; height: 84px; object-fit: cover; }
+  .rows.clips strong { border: 0; padding: 0; }
+  .rows small { display: block; margin-bottom: 3px; color: var(--secondary); font: 15px/1.3 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums; }
+  .feature .ask { max-width: none; margin: 0 0 14px; color: #fff; padding: 14px 20px; border-radius: 20px; background: var(--blue); font-size: 18px; line-height: 1.4; }
+  .ask u { text-underline-offset: 3px; }
+  .solo { display: flex; align-items: center; gap: 18px; }
+  .solo video { flex: 1; min-width: 0; }
+  .solo picture { flex: none; width: 24%; } .solo img { display: block; width: 100%; height: auto; border-radius: 22%; }
+  @media (max-width: 560px) {
+    .rows.clips img { width: 112px; } .rows.clips { font-size: 15px; } .rows strong { font-size: 20px; padding-left: 10px; }
+    .rows li { gap: 12px; padding: 0 14px; } .rows time { width: 42px; }
+    .rows small { font-size: 13px; }
   }
 
   /* The agent API's consent page and the pages around it (agent-pages.ts). */
@@ -313,20 +353,31 @@ const clip = (name: string, label: string, width: number, height: number) =>
     aria-label="${label}"
   ></video>`;
 
+/** The day in the film: one stream from the first match to the last. */
+const DAY = [
+  ['8:50', 'Start the stream', 'Once. You’re live for the day.'],
+  ['9:00', 'vs Mustangs', 'The score is on the video.'],
+  ['9:17', 'The signal drops', 'Viewers stay connected.'],
+  ['10:42', 'Between matches', 'Camera and sound off. Next match on screen.'],
+  ['11:20', 'vs Cyclones', 'Same stream, same link.'],
+  ['3:45', 'vs Hawks', 'One link all season.'],
+  ['4:50', 'End the stream', 'Three matches, already in Photos.'],
+] as const;
+
 const home = (c: Context<AppEnv>) =>
   page(
     c,
     {
-      title: 'Scorebug Live · Volleyball streaming and scoring',
+      title: 'Scorebug Live · Volleyball streaming built for tournament day',
       description:
-        'Stream volleyball with the score on screen. Share one team watch link, score from your iPhone or Apple Watch and save each match to Photos.',
+        'Start one volleyball stream and leave it on all day, even when the gym’s signal drops. Families keep one watch link. Every match saves to Photos by itself.',
       path: '/',
     },
     html`<div class="hero">
-        <h1>Live volleyball with the score on screen</h1>
+        <h1>Built for tournament day</h1>
         <p class="lede">
-          Film from courtside with Scorebug Live. Families get one link to watch every match, all
-          season, in a browser.
+          Scorebug Live streams your volleyball team from an iPhone. Start once, and it runs through
+          every match, even when the gym’s signal drops.
         </p>
         <div class="actions">
           ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
@@ -342,89 +393,166 @@ const home = (c: Context<AppEnv>) =>
           controls
           playsinline
           preload="metadata"
-          aria-label="The Scorebug Live film: a match streamed from an iPhone, scored by tap and from an Apple Watch, and watched by Grandma 800 miles away"
+          aria-label="The Scorebug Live film: one stream runs through a three-match tournament day. It stays on when the signal drops, shows a bouncing volleyball between matches, and Grandma sees the winning point."
         ></video>
       </div>
-      <ol class="steps">
-        <li>
-          <span class="n">1</span>
-          <div>
-            <h3>Film on your iPhone</h3>
-            <p>
-              Add your matches to the schedule. Tap Start stream, open Camera and press the shutter.
-              Save each match to Photos in 1080p or 4K on supported devices.
-            </p>
-            <div class="shot">
-              ${clip('app', 'Scorebug filming a match while live: tapping a side of the screen adds a point', 1280, 591)}
-            </div>
-          </div>
-        </li>
-        <li>
-          <span class="n">2</span>
-          <div>
-            <h3>Keep score</h3>
-            <p>
-              Tap the left or right of the screen while you film, score from an Apple Watch, or hand
-              scoring to a second phone in the stands. Scorebug checks with you before a set ends.
-            </p>
-            <div class="phones">
-              <div class="phone">
-                ${picture('app-scorer', 'A second phone keeping score: Wildcats 21, Mustangs 19', 220, 478)}
-              </div>
-              <div class="watch">
-                ${picture('watch', 'The Apple Watch app: tap a team to add a point', 150, 183, 'png')}
-              </div>
-            </div>
-          </div>
-        </li>
-        <li>
-          <span class="n">3</span>
-          <div>
-            <h3>Share one watch link</h3>
-            <p>
-              Anyone with the link can watch. Keep the stream running between matches to show who
-              plays next. You can also broadcast publicly on your team’s YouTube channel.
-            </p>
-            <div class="shot">
-              ${clip('stream', 'A volleyball court on the team stream, with the Scorebug scoreboard counting up to 25–22', 1280, 720)}
-            </div>
-          </div>
-        </li>
-      </ol>
-      <h2>Pick a scoreboard</h2>
-      <p>Three looks for the stream, all in your team colors.</p>
-      <div class="styles">
-        <figure>
-          ${picture('style-bar', 'A compact scoreboard in the top corner', 320, 180)}
-          <figcaption>Bar</figcaption>
-        </figure>
-        <figure>
-          ${picture('style-lowerThird', 'Team names and the score across the bottom', 320, 180)}
-          <figcaption>Lower third</figcaption>
-        </figure>
-        <figure>
-          ${picture('style-setCard', 'Every set’s score in the top corner', 320, 180)}
-          <figcaption>Set card</figcaption>
-        </figure>
-      </div>
-      <h2>Get Scorebug Live</h2>
-      <p>
-        Scorebug is free to download on iPhone and iPad for scoring, schedules, and local match
-        recording. Every team includes a free trial stream; ongoing live streaming uses an optional
-        auto-renewing Team Streaming plan (HD 720p, Pro 1080p, or multi-court Club Packs) available
-        through Apple Subscriptions in the app or online at
-        <a href="/pricing">scorebug.live/pricing</a>. Adults can create teams, film and stream. Ages
-        13–17 can join and score with a parent or guardian’s permission. No account is needed to
-        watch in a browser. YouTube and Apple Watch are optional.
-      </p>
-      <div class="actions">
-        ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
-      </div>
-      <p class="muted">
-        Open source on <a href="${GITHUB_URL}">GitHub</a>. Questions? See
-        <a href="/support">support</a>, the <a href="/privacy">privacy policy</a> and the
-        <a href="/terms">terms of service</a>.
-      </p>`,
+      <section class="full day">
+        <h2>One stream, all day</h2>
+        <p>
+          A stream runs for up to 14 hours on a plan. Families keep one link all season, and it goes
+          from match to match without a reload.
+        </p>
+        <ol>
+          ${DAY.map(
+            ([time, title, line], i) =>
+              html`<li class="${i === DAY.length - 1 ? 'off' : ''}">
+                <time>${time}</time><strong>${title}</strong><span>${line}</span>
+              </li>`,
+          )}
+        </ol>
+      </section>
+      <section class="full feature">
+        <div>
+          <h2>The signal drops. You stay on.</h2>
+          <p>
+            Gyms are hard on a phone’s connection. Scorebug resends what the network loses and
+            lowers the quality before the picture breaks up.
+          </p>
+          <p>
+            If the signal goes completely, the last picture holds for a few seconds, then a
+            screensaver takes over. The stream stays up, the score keeps going, and the camera comes
+            back by itself.
+          </p>
+        </div>
+        ${clip('signal', 'A live match loses its signal. The picture holds, the score goes from 22 to 23, and the camera comes back.', 1280, 720)}
+      </section>
+      <section class="full feature flip">
+        <div>
+          <h2>Mic’s off. Show’s on.</h2>
+          <p>
+            Between matches the camera and sound turn off by themselves, so nobody’s sideline chat
+            goes out live. Families see who plays next over a bouncing volleyball, fireworks or one
+            of four other screensavers.
+          </p>
+          <p>Yes, it can hit the corner.</p>
+        </div>
+        ${clip('between', 'The screen between matches: Next, Wildcats vs Cyclones, Court 2. A bouncing volleyball hits the corner and confetti flies.', 1280, 720)}
+      </section>
+      <section class="full feature">
+        <div>
+          <h2>Every match saves itself</h2>
+          <p>
+            When a match ends, it lands in Photos as its own video, named by date, time and teams,
+            with no scoreboard on it. Recording doesn’t need a connection, and supported devices can
+            film in 4K.
+          </p>
+        </div>
+        <ul class="rows clips">
+          ${[
+            ['0904', 'Mustangs', '20% 60%'],
+            ['1121', 'Cyclones', '90% 40%'],
+            ['1546', 'Hawks', '50% 90%'],
+          ].map(
+            ([time, team, focus]) =>
+              html`<li>
+                <img
+                  src="/media/court.jpg"
+                  srcset="/media/court.jpg 1x, /media/court@2x.jpg 2x"
+                  alt=""
+                  width="150"
+                  height="84"
+                  loading="lazy"
+                  style="object-position:${focus}"
+                />
+                <div><small>2026-12-19 ${time}</small><strong>Wildcats vs ${team}</strong></div>
+              </li>`,
+          )}
+        </ul>
+      </section>
+      <section class="full feature flip">
+        <div>
+          <h2>One person can run it</h2>
+          <p>
+            Tap a side of the picture to score. Or put the iPhone up high, then score and check the
+            shot from your Apple Watch or a second phone. If you’re offline, points wait on the
+            phone and sync later.
+          </p>
+        </div>
+        <div class="solo">
+          ${clip('app', 'Scorebug filming a match while live: tapping a side of the screen adds a point', 1280, 591)}
+          ${picture('watch', 'The Apple Watch app: tap a team to add a point', 150, 183, 'png')}
+        </div>
+      </section>
+      <section class="full feature">
+        <div>
+          <h2>Paste the link, get the schedule</h2>
+          <p>
+            Connect Claude or another AI agent and give it the tournament page. It adds your team’s
+            matches, courts and start times. You can also type them in yourself.
+          </p>
+        </div>
+        <div>
+          <p class="ask">Add my team’s matches from <u>the tournament page</u> to Scorebug.</p>
+          <ul class="rows">
+            ${[
+              ['9:00', 'Mustangs', '#f97316', 'Court 4'],
+              ['11:20', 'Cyclones', '#22c55e', 'Court 2'],
+              ['3:45', 'Hawks', '#7c3aed', 'Court 1'],
+            ].map(
+              ([time, team, color, court]) =>
+                html`<li style="--c:${color}">
+                  <time>${time}</time><strong>Wildcats vs ${team}</strong><span>${court}</span>
+                </li>`,
+            )}
+          </ul>
+        </div>
+      </section>
+      <section class="full more">
+        <h2>Nobody has to sign up</h2>
+        <p>
+          Families open your link in a browser. There’s no app, account or fee to watch. You can set
+          up a team and film without signing in, too. If your team has a YouTube channel, you can
+          broadcast there as well.
+        </p>
+      </section>
+      <section class="full more">
+        <h2>Pick a scoreboard</h2>
+        <p>Three looks, all in your team colors.</p>
+        <div class="styles">
+          <figure>
+            ${picture('style-bar', 'A compact scoreboard in the top corner', 360, 203)}
+            <figcaption>Bar</figcaption>
+          </figure>
+          <figure>
+            ${picture('style-lowerThird', 'Team names and the score across the bottom', 360, 203)}
+            <figcaption>Lower third</figcaption>
+          </figure>
+          <figure>
+            ${picture('style-setCard', 'Every set’s score in the top corner', 360, 203)}
+            <figcaption>Set card</figcaption>
+          </figure>
+        </div>
+      </section>
+      <section class="full">
+        <h2>Get Scorebug Live</h2>
+        <p>
+          Scorebug is free to download on iPhone and iPad for scoring, schedules, and local match
+          recording. Every team includes a free trial stream; ongoing live streaming uses an
+          optional auto-renewing Team Streaming plan (HD 720p, Pro 1080p, or multi-court Club Packs)
+          available through Apple Subscriptions in the app or online at
+          <a href="/pricing">scorebug.live/pricing</a>. Adults can create teams, film and stream.
+          Ages 13–17 can join and score with a parent or guardian’s permission. No account is needed
+          to watch in a browser. YouTube and Apple Watch are optional.
+        </p>
+        <div class="actions">
+          ${appStoreButton(c)}<a class="button secondary" href="/pricing">View pricing</a>
+        </div>
+        <p class="muted">
+          Open source on <a href="${GITHUB_URL}">GitHub</a>. Questions? See
+          <a href="/support">support</a>, the <a href="/privacy">privacy policy</a> and the
+          <a href="/terms">terms of service</a>.
+        </p>
+      </section>`,
   );
 
 type LinkKind = 'invite' | 'join';

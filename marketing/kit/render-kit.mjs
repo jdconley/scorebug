@@ -9,7 +9,8 @@ const { chromium } = createRequire(join(process.env.PLAYWRIGHT_DIR ?? process.cw
 const [url, out] = process.argv.slice(2);
 const cards = {
   avatar: [1080, 1080],
-  'post-grandma-4x5': [1080, 1350],
+  'post-signal-4x5': [1080, 1350],
+  'post-corner-1x1': [1080, 1080],
   'post-launch-1x1': [1080, 1080],
   'story-launch-9x16': [1080, 1920],
   'og-home': [1200, 630],
@@ -20,12 +21,13 @@ const cards = {
   'linkedin-cover-2256x382': [2256, 382],
 };
 const slides = {
-  'carousel-2-score': 7.4,
-  'carousel-3-film': 9.8,
-  'carousel-4-tap': 14.9,
-  'carousel-5-wrist': 17.8,
-  'carousel-6-link': 21.9,
-  'carousel-7-get-it': 32,
+  'carousel-2-all-day': 7.4,
+  'carousel-3-signal': 10.6,
+  'carousel-4-between': 14.6,
+  'carousel-5-saved': 19.5,
+  'carousel-6-wrist': 23.8,
+  'carousel-7-schedule': 27.8,
+  'carousel-8-get-it': 36,
 };
 const browser = await chromium.launch({
   channel: 'chrome',

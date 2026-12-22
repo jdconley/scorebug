@@ -1,5 +1,5 @@
-// node render.mjs <served-url> <format> <silent.mp4> [fps]   or   --stills <dir> <t,t,...>
-// Steps film.html frame by frame in headless Chrome, in parallel slices, and joins them. Needs
+// node render.mjs <served-url> <format> <silent.mp4> [fps] [from to]   or   --stills <dir> <t,t,...>
+// With from and to, renders just that stretch without its words. Steps film.html frame by frame in headless Chrome, in parallel slices, and joins them. Needs
 // playwright-core (see README.md) and ffmpeg.
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -21,7 +21,7 @@ const browser = await chromium.launch({
 async function open() {
   const page = await browser.newPage({ viewport: { width, height } });
   page.on('pageerror', (e) => console.error('page:', e.message ?? e));
-  await page.goto(`${url}/film.html?format=${format}`);
+  await page.goto(`${url}/film.html?format=${format}${rest[1] ? '&clean' : ''}`);
   await page.evaluate(() => window.ready);
   return page;
 }
@@ -42,7 +42,10 @@ if (target === '--stills') {
     writeFileSync(join(dir, `${format}-${t}.jpg`), await shot(page, Number(t)));
 } else {
   const fps = Number(rest[0] ?? 60);
-  const frames = Math.round((await (await open()).evaluate(() => window.DURATION)) * fps);
+  const [start, end] = rest[1]
+    ? rest.slice(1).map(Number)
+    : [0, await (await open()).evaluate(() => window.DURATION)];
+  const frames = Math.round((end - start) * fps);
   const workers = Number(process.env.WORKERS ?? 6);
   const dir = mkdtempSync(join(tmpdir(), 'film-'));
   const parts = await Promise.all(
@@ -83,7 +86,7 @@ if (target === '--stills') {
       );
       const page = await open();
       for (let f = from; f < to; f++)
-        if (!ff.stdin.write(await shot(page, f / fps)))
+        if (!ff.stdin.write(await shot(page, start + f / fps)))
           await new Promise((r) => ff.stdin.once('drain', r));
       ff.stdin.end();
       await new Promise((r) => ff.once('close', r));
